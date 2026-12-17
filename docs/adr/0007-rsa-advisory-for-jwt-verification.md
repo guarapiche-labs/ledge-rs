@@ -1,6 +1,6 @@
 # 0007: Accept RUSTSEC-2023-0071 (`rsa`) for JWT signature verification
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-17, Gian)
 - **Date:** 2026-12-17
 
 ## Context
