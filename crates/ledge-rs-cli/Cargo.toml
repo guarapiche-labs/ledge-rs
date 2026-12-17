@@ -15,8 +15,17 @@ name = "ledge"
 path = "src/main.rs"
 
 [dependencies]
-ledge-rs-core.workspace = true
+bytes = "1"
 clap.workspace = true
+ledge-rs-core = { workspace = true, features = ["s3"] }
+object_store = { version = "0.14", features = ["aws"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "fs"] }
+
+[dev-dependencies]
+assert_cmd = "2"
+serde_json = "1"
+tempfile = "3"
 
 [lints]
 workspace = true

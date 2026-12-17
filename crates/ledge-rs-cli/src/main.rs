@@ -1,18 +1,550 @@
-//! `ledge`: command-line interface for ledge-rs.
+//! `ledge`: git-style command-line interface for ledge-rs repositories.
+//!
+//! The repository is given by `--repo` or `LEDGE_REPO`:
+//! - a local directory: `./data/lake`, `file:///srv/lake`
+//! - S3: `s3://bucket/prefix`, configured with the standard `AWS_*`
+//!   variables (`AWS_ENDPOINT_URL`, `AWS_REGION`, credentials, `AWS_ALLOW_HTTP`).
 
 #![forbid(unsafe_code)]
 
-use clap::Parser;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use bytes::Bytes;
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use ledge_rs_core::{
+    Change, Error, LocalStore, MergeOptions, MergeStrategy, ObjectOptions, RepoOptions, Repository,
+    ResetScope, TreeConfig,
+};
+use object_store::ObjectStore;
+use object_store::aws::AmazonS3Builder;
+use serde_json::json;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// Git-style version control for data lakes.
 #[derive(Debug, Parser)]
-#[command(name = "ledge", version = ledge_rs_core::VERSION, about)]
-struct Cli {}
+#[command(name = "ledge", version = ledge_rs_core::VERSION, about, propagate_version = true)]
+struct Cli {
+    /// Repository location: a directory, `file:///path`, or `s3://bucket/prefix`.
+    #[arg(long, env = "LEDGE_REPO", global = true, default_value = ".")]
+    repo: String,
+    /// Machine-readable JSON output.
+    #[arg(long, global = true)]
+    json: bool,
+    /// Committer name recorded in commits.
+    #[arg(
+        long,
+        env = "LEDGE_COMMITTER",
+        global = true,
+        default_value = "ledge-cli"
+    )]
+    committer: String,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
 
-fn main() {
-    let _cli = Cli::parse();
-    println!(
-        "ledge {} — nothing to do yet, see `ledge --help`",
-        ledge_rs_core::VERSION
-    );
+#[derive(Debug, Subcommand)]
+enum Cmd {
+    /// Create a repository.
+    Init {
+        /// Name of the default branch.
+        #[arg(long, default_value = "main")]
+        default_branch: String,
+    },
+    /// List branches, or create / delete one.
+    Branch(BranchArgs),
+    /// List tags, or create one.
+    Tag {
+        /// Tag to create (omit to list).
+        name: Option<String>,
+        /// Commit to tag.
+        #[arg(default_value = "main")]
+        reference: String,
+    },
+    /// Upload a local file (or `-` for stdin) to a path on a branch (uncommitted).
+    Put {
+        branch: String,
+        /// Local file, or `-` for stdin.
+        source: PathBuf,
+        /// Destination path in the repository.
+        path: String,
+        #[arg(long)]
+        content_type: Option<String>,
+        /// User metadata, `key=value` (repeatable).
+        #[arg(long = "meta", value_parser = parse_kv)]
+        metadata: Vec<(String, String)>,
+    },
+    /// Print an object's bytes: `ledge cat <ref> <path>`.
+    Cat { reference: String, path: String },
+    /// Show an object's metadata.
+    Stat { reference: String, path: String },
+    /// List paths at a ref (branch: including uncommitted changes).
+    Ls {
+        reference: String,
+        #[arg(default_value = "")]
+        prefix: String,
+    },
+    /// Delete a path on a branch (uncommitted).
+    Rm { branch: String, path: String },
+    /// Uncommitted changes on a branch.
+    Status { branch: String },
+    /// Commit uncommitted changes on a branch.
+    Commit {
+        branch: String,
+        #[arg(short, long)]
+        message: String,
+        /// Commit metadata, `key=value` (repeatable).
+        #[arg(long = "meta", value_parser = parse_kv)]
+        metadata: Vec<(String, String)>,
+    },
+    /// First-parent history.
+    Log {
+        #[arg(default_value = "main")]
+        reference: String,
+        #[arg(short = 'n', long, default_value_t = 20)]
+        max_count: usize,
+        /// One line per commit.
+        #[arg(long)]
+        oneline: bool,
+    },
+    /// Show one commit.
+    Show { reference: String },
+    /// Committed differences between two refs.
+    Diff { left: String, right: String },
+    /// Merge a ref into a (clean) branch.
+    Merge {
+        source: String,
+        dest: String,
+        #[arg(long, value_enum, default_value_t = StrategyArg::Fail)]
+        strategy: StrategyArg,
+        #[arg(short, long, default_value = "")]
+        message: String,
+    },
+    /// Discard uncommitted changes, or with --hard move the branch to a ref.
+    Reset {
+        branch: String,
+        /// With --hard: the commit to move to.
+        target: Option<String>,
+        /// Move the branch to TARGET and discard uncommitted changes.
+        #[arg(long, requires = "target")]
+        hard: bool,
+        /// Only discard changes under this prefix.
+        #[arg(long, conflicts_with_all = ["hard", "path"])]
+        prefix: Option<String>,
+        /// Only discard the change to this path.
+        #[arg(long, conflicts_with = "hard")]
+        path: Option<String>,
+    },
+    /// Record a commit that undoes another.
+    Revert {
+        branch: String,
+        reference: String,
+        /// Parent number for merge commits (git `-m`).
+        #[arg(short = 'm', long)]
+        mainline: Option<usize>,
+    },
+    /// Resolve a ref expression to a commit id.
+    RevParse { reference: String },
+}
+
+#[derive(Debug, Args)]
+struct BranchArgs {
+    /// Branch to create (omit to list).
+    name: Option<String>,
+    /// Where the new branch starts (default: the default branch).
+    start: Option<String>,
+    /// Delete the branch instead.
+    #[arg(short = 'd', long, requires = "name")]
+    delete: bool,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum StrategyArg {
+    Fail,
+    SourceWins,
+    DestWins,
+}
+
+fn parse_kv(s: &str) -> Result<(String, String), String> {
+    s.split_once('=')
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .ok_or_else(|| format!("expected key=value, got {s:?}"))
+}
+
+fn store_for(location: &str) -> Result<(Arc<dyn ObjectStore>, String), String> {
+    if let Some(rest) = location.strip_prefix("s3://") {
+        let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
+        let s3 = AmazonS3Builder::from_env()
+            .with_bucket_name(bucket)
+            .build()
+            .map_err(|e| e.to_string())?;
+        return Ok((Arc::new(s3), prefix.trim_matches('/').to_owned()));
+    }
+    let dir = location.strip_prefix("file://").unwrap_or(location);
+    Ok((
+        LocalStore::arc(dir).map_err(|e| e.to_string())?,
+        String::new(),
+    ))
+}
+
+fn kind(c: &Change) -> &'static str {
+    match (&c.left, &c.right) {
+        (None, Some(_)) => "added",
+        (Some(_), None) => "removed",
+        _ => "changed",
+    }
+}
+
+fn print_changes(json_out: bool, changes: &[Change]) {
+    if json_out {
+        let v: Vec<_> = changes
+            .iter()
+            .map(|c| json!({"path": c.path, "change": kind(c)}))
+            .collect();
+        println!("{}", serde_json::Value::Array(v));
+    } else {
+        for c in changes {
+            let mark = match kind(c) {
+                "added" => 'A',
+                "removed" => 'D',
+                _ => 'M',
+            };
+            println!("{mark}\t{}", c.path);
+        }
+    }
+}
+
+fn exit_code(e: &Error) -> u8 {
+    match e {
+        Error::NotFound(_) => 2,
+        Error::Conflict(_) => 3,
+        Error::DestinationDirty(_) => 4,
+        Error::NoChanges(_) | Error::NothingToMerge(_) => 5,
+        _ => 1,
+    }
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match run(cli).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(Failure::Ledge(e)) => {
+            eprintln!("ledge: {e}");
+            if let Error::Conflict(paths) = &e {
+                for p in paths {
+                    eprintln!("  conflict: {p}");
+                }
+            }
+            ExitCode::from(exit_code(&e))
+        }
+        Err(Failure::Other(msg)) => {
+            eprintln!("ledge: {msg}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+enum Failure {
+    Ledge(Error),
+    Other(String),
+}
+
+impl From<Error> for Failure {
+    fn from(e: Error) -> Self {
+        Self::Ledge(e)
+    }
+}
+
+impl From<String> for Failure {
+    fn from(e: String) -> Self {
+        Self::Other(e)
+    }
+}
+
+impl From<std::io::Error> for Failure {
+    fn from(e: std::io::Error) -> Self {
+        Self::Other(e.to_string())
+    }
+}
+
+#[allow(clippy::too_many_lines)] // one arm per subcommand
+async fn run(cli: Cli) -> Result<(), Failure> {
+    let (store, prefix) = store_for(&cli.repo)?;
+    let opts = RepoOptions {
+        committer: cli.committer.clone(),
+        ..RepoOptions::default()
+    };
+    if let Cmd::Init { default_branch } = &cli.cmd {
+        let r =
+            Repository::create(store, &prefix, default_branch, TreeConfig::default(), opts).await?;
+        let head = r.resolve(default_branch).await?;
+        if cli.json {
+            println!(
+                "{}",
+                json!({"default_branch": default_branch, "commit": head.to_string()})
+            );
+        } else {
+            println!(
+                "Initialized ledge repository at {} (branch {default_branch})",
+                cli.repo
+            );
+        }
+        return Ok(());
+    }
+    let r = Repository::open(store, &prefix, opts).await?;
+    let json_out = cli.json;
+    match cli.cmd {
+        Cmd::Init { .. } => unreachable!("handled above"),
+        Cmd::Branch(BranchArgs { name: None, .. }) => {
+            let branches = r.branches().await?;
+            if json_out {
+                println!("{}", json!(branches));
+            } else {
+                let default = &r.config().default_branch;
+                for b in branches {
+                    println!("{} {b}", if &b == default { '*' } else { ' ' });
+                }
+            }
+        }
+        Cmd::Branch(BranchArgs {
+            name: Some(name),
+            delete: true,
+            ..
+        }) => {
+            r.delete_branch(&name).await?;
+            println!("Deleted branch {name}");
+        }
+        Cmd::Branch(BranchArgs {
+            name: Some(name),
+            start,
+            ..
+        }) => {
+            let start = start.unwrap_or_else(|| r.config().default_branch.clone());
+            let c = r.create_branch(&name, &start).await?;
+            if json_out {
+                println!("{}", json!({"branch": name, "commit": c.to_string()}));
+            } else {
+                println!("Created branch {name} at {}", &c.to_string()[..12]);
+            }
+        }
+        Cmd::Tag { name: None, .. } => {
+            let tags = r.tags().await?;
+            if json_out {
+                let v: BTreeMap<_, _> = tags.into_iter().map(|(n, c)| (n, c.to_string())).collect();
+                println!("{}", json!(v));
+            } else {
+                for (n, _) in tags {
+                    println!("{n}");
+                }
+            }
+        }
+        Cmd::Tag {
+            name: Some(name),
+            reference,
+        } => {
+            let c = r.create_tag(&name, &reference).await?;
+            println!(
+                "{}",
+                if json_out {
+                    json!({"tag": name, "commit": c.to_string()}).to_string()
+                } else {
+                    c.to_string()
+                }
+            );
+        }
+        Cmd::Put {
+            branch,
+            source,
+            path,
+            content_type,
+            metadata,
+        } => {
+            let bytes = if source.as_os_str() == "-" {
+                let mut buf = Vec::new();
+                tokio::io::stdin().read_to_end(&mut buf).await?;
+                buf
+            } else {
+                tokio::fs::read(&source).await?
+            };
+            let o = ObjectOptions {
+                content_type,
+                metadata: metadata.into_iter().collect(),
+            };
+            let e = r.put_with(&branch, &path, Bytes::from(bytes), &o).await?;
+            if json_out {
+                println!(
+                    "{}",
+                    json!({"path": path, "size": e.size, "checksum": e.checksum})
+                );
+            }
+        }
+        Cmd::Cat { reference, path } => {
+            let data = r
+                .get(&reference, &path)
+                .await?
+                .ok_or_else(|| Error::NotFound(format!("{reference}:{path}")))?;
+            let mut out = tokio::io::stdout();
+            out.write_all(&data).await?;
+            out.flush().await?;
+        }
+        Cmd::Stat { reference, path } => {
+            let e = r
+                .stat(&reference, &path)
+                .await?
+                .ok_or_else(|| Error::NotFound(format!("{reference}:{path}")))?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({"path": path, "entry": e}))
+                    .expect("serializable")
+            );
+        }
+        Cmd::Ls { reference, prefix } => {
+            let entries = r.list(&reference, &prefix).await?;
+            if json_out {
+                let v: Vec<_> = entries
+                    .iter()
+                    .map(|(p, e)| json!({"path": p, "size": e.size}))
+                    .collect();
+                println!("{}", serde_json::Value::Array(v));
+            } else {
+                for (p, e) in entries {
+                    println!("{:>12}  {p}", e.size);
+                }
+            }
+        }
+        Cmd::Rm { branch, path } => r.delete(&branch, &path).await?,
+        Cmd::Status { branch } => print_changes(json_out, &r.uncommitted(&branch).await?),
+        Cmd::Commit {
+            branch,
+            message,
+            metadata,
+        } => {
+            let c = r
+                .commit(&branch, &message, metadata.into_iter().collect())
+                .await?;
+            println!(
+                "{}",
+                if json_out {
+                    json!({"commit": c.to_string()}).to_string()
+                } else {
+                    c.to_string()
+                }
+            );
+        }
+        Cmd::Log {
+            reference,
+            max_count,
+            oneline,
+        } => {
+            let log = r.log(&reference, max_count).await?;
+            if json_out {
+                let v: Vec<_> = log
+                    .iter()
+                    .map(|(id, c)| json!({"id": id.to_string(), "commit": c}))
+                    .collect();
+                println!("{}", serde_json::Value::Array(v));
+            } else {
+                for (id, c) in log {
+                    if oneline {
+                        println!(
+                            "{} {}",
+                            &id.to_string()[..12],
+                            c.message.lines().next().unwrap_or("")
+                        );
+                    } else {
+                        println!("commit {id}");
+                        if c.parents.len() > 1 {
+                            let ps: Vec<_> = c
+                                .parents
+                                .iter()
+                                .map(|p| p.to_string()[..12].to_owned())
+                                .collect();
+                            println!("Merge: {}", ps.join(" "));
+                        }
+                        println!("Author: {}\nDate:   {} (unix ms)\n", c.committer, c.time_ms);
+                        for line in c.message.lines() {
+                            println!("    {line}");
+                        }
+                        println!();
+                    }
+                }
+            }
+        }
+        Cmd::Show { reference } => {
+            let id = r.resolve(&reference).await?;
+            let c = r.commit_info(id).await?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({"id": id.to_string(), "commit": c}))
+                    .expect("serializable")
+            );
+        }
+        Cmd::Diff { left, right } => print_changes(json_out, &r.diff(&left, &right).await?),
+        Cmd::Merge {
+            source,
+            dest,
+            strategy,
+            message,
+        } => {
+            let o = MergeOptions {
+                strategy: match strategy {
+                    StrategyArg::Fail => MergeStrategy::Fail,
+                    StrategyArg::SourceWins => MergeStrategy::SourceWins,
+                    StrategyArg::DestWins => MergeStrategy::DestWins,
+                },
+                message,
+                metadata: BTreeMap::new(),
+            };
+            let c = r.merge(&source, &dest, &o).await?;
+            println!(
+                "{}",
+                if json_out {
+                    json!({"commit": c.to_string()}).to_string()
+                } else {
+                    c.to_string()
+                }
+            );
+        }
+        Cmd::Reset {
+            branch,
+            target,
+            hard,
+            prefix,
+            path,
+        } => {
+            if hard {
+                let c = r
+                    .reset_hard(&branch, target.as_deref().unwrap_or_default())
+                    .await?;
+                println!("HEAD of {branch} is now {}", &c.to_string()[..12]);
+            } else {
+                let scope = match (prefix, path) {
+                    (Some(p), _) => ResetScope::Prefix(p),
+                    (_, Some(p)) => ResetScope::Path(p),
+                    _ => ResetScope::All,
+                };
+                r.reset(&branch, scope).await?;
+            }
+        }
+        Cmd::Revert {
+            branch,
+            reference,
+            mainline,
+        } => {
+            let c = r.revert(&branch, &reference, mainline).await?;
+            println!(
+                "{}",
+                if json_out {
+                    json!({"commit": c.to_string()}).to_string()
+                } else {
+                    c.to_string()
+                }
+            );
+        }
+        Cmd::RevParse { reference } => println!("{}", r.resolve(&reference).await?),
+    }
+    Ok(())
 }
