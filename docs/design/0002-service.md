@@ -6,9 +6,12 @@
 - **Decisions this builds on** (2026-12-17, Gian):
   - the API mimics **git** semantics and vocabulary;
   - the public APIs work both **embedded** and **through the service**, behind one interface;
-  - **OIDC** authentication, no RBAC;
+  - **OIDC** authentication, plus ledge-managed **service principals** with access keys;
+  - **no RBAC for now**; it is planned for later and the design leaves room for it;
+  - **branch protection** as a ledge feature: on by default for the default branch, configurable;
+  - commits record **author and committer** separately, as git does;
   - **GHCR** and the GitHub ecosystem;
-  - stay **cost-free** (anything that costs money is raised first).
+  - choices stay **cost-free where possible**. The one paid option under consideration is a GitHub Team organization (see "Cost"). Anything else that costs money is raised first.
 
 ## Problem
 
@@ -75,6 +78,8 @@ Base path `/api/v1`. The body is JSON unless it is object content. This is not g
 | `git merge` | `POST /repos/{repo}/branches/{dest}/merge` `{source, strategy, message}` | 409 with paths on conflict; 409 dirty |
 | `git revert` | `POST /repos/{repo}/branches/{branch}/revert` `{commit, parent?}` | |
 | `git gc` | `POST /repos/{repo}/gc` `{grace_seconds, dry_run}` | normally run as a CronJob instead |
+| (settings) | `GET/PUT /repos/{repo}/settings` | e.g. `protected_branches`; PUT is admin-only |
+| `git commit --author` | `author` field on the commit endpoints | committer is always the authenticated principal |
 
 **Object paths** are the remainder of the URL (`{*path}`), percent-decoded, so `a/b/c.parquet` needs no escaping. **Ref expressions** in the path must be percent-encoded (`~` is safe; `^` becomes `%5E`). Branch writes use `/branches/`, reads use `/refs/`, so the URL shows whether an operation can change state.
 
@@ -89,30 +94,97 @@ Base path `/api/v1`. The body is JSON unless it is object content. This is not g
 | `NoChanges`, `NothingToMerge` | 409 | `no-changes`, `nothing-to-merge` |
 | `ConcurrentUpdate` | 503 + `Retry-After` | `concurrent-update` |
 | `Invalid` | 422 | `invalid-argument` |
+| `BranchProtected` | 403 | `branch-protected` |
+| not an admin (principals, settings) | 403 | `forbidden` |
 | unauthenticated / bad token | 401 + `WWW-Authenticate: Bearer` | `unauthenticated` |
 | store failure | 502 | `storage-error` |
 
 **Contract.** The OpenAPI document is generated from the code (`utoipa`, MIT/Apache-2.0) and served at `/api/v1/openapi.json`. Clients are written by hand against it. (lakeFS's own spec is off-limits under the clean-room rules; ours is our own.)
 
-**Not now:**
-- presigned URLs for direct-to-S3 data transfer (the server streams bytes in v1);
-- multipart uploads larger than one request;
-- an async merge API.
+**Not now:** an async merge API. Large-object transfer is discussed below.
 
-## Authentication: OIDC bearer tokens, no RBAC
+## Large objects: how bytes travel
 
-- Every `/api/v1` request needs `Authorization: Bearer <JWT>`.
+Three ways a file's bytes can reach the bucket. They differ in who carries the data.
+
+| | A. Stream through the server | B. Presigned URLs | C. Embedded client |
+| --- | --- | --- | --- |
+| Data path | client → ledge pod → S3 | client → S3 directly; ledge only signs URLs and commits metadata | client → S3 directly, with no server |
+| Client needs | the ledge URL and a token | the ledge URL, a token, **and network access to the S3 endpoint** | **bucket credentials** |
+| Server load | carries every byte; throughput scales with replicas | metadata only | none |
+| Auth and audit | ledge sees and authorizes every byte | ledge authorizes each URL (short-lived, e.g. 15 min); S3 sees the transfer | bucket IAM only |
+| Very large files | streamed with S3 multipart (parts of 5 MiB–5 GiB, up to 10,000 parts ≈ 5 TiB), constant memory | the client uploads presigned parts, then ledge completes the upload | `object_store` multipart |
+| Complexity | lowest | medium: part signing, completion, checksum verification | already exists |
+| Works from a laptop without S3 access | yes | no | no |
+
+**Notes:**
+- S3 accepts at most 5 GiB per single PUT; anything larger needs multipart in every option.
+- `object_store` can sign URLs for S3, GCS and Azure, so B stays portable.
+- Option B is how lakeFS describes its native clients working (they get locations, then talk to the object store directly), per its [architecture page](https://docs.lakefs.io/concepts/architecture/).
+- Inside one cloud region, A and B transfer the same bytes. A uses more pod CPU and network but needs no extra network paths.
+
+**Recommendation:**
+- **v1: A**, with streaming multipart, so there is no size limit and memory stays constant.
+- **Presigned downloads (B for reads)** soon after. They are cheap and safe, and offload the most common heavy path.
+- **Presigned uploads (B for writes)** when a workload needs more throughput than a few pods can carry.
+- **C** remains available to trusted batch jobs inside the cloud.
+
+**Decision pending:** the choice of timing for B is open.
+
+## Identity and authentication
+
+No RBAC for now; it is planned for later. Every authenticated principal can do everything, with two exceptions reserved for admins: managing principals, and changing repository settings (below). Two kinds of principals exist.
+
+### OIDC identities (humans and platform workloads)
+
+- Requests carry `Authorization: Bearer <JWT>`.
 - The server validates the token against configured **issuers**: discovery via `/.well-known/openid-configuration`, then JWKS. It checks signature, `iss`, `aud` (configured audience), `exp` and `nbf`. Keys are cached and refreshed on an unknown `kid`. Several issuers may be configured: for example, the cluster's issuer for workloads plus a company IdP for humans.
-- **Identity → committer.** The committer is taken from a configurable claim (default `email`, falling back to `sub`) and recorded in commits. Clients cannot choose a committer when using the service.
-- **No RBAC.** A valid token from a trusted issuer grants full access. A coarse gate is optional: `allowed_subjects` / `required_claims` (e.g. `groups` contains `data-eng`).
-- **Who gets tokens, at no cost:**
-  - *Workloads in Kubernetes:* projected service-account tokens, with the cluster as the OIDC issuer (standard, no extra infrastructure).
-  - *CI:* GitHub Actions OIDC tokens (`token.actions.githubusercontent.com`).
-  - *Humans:* any OIDC IdP the team already has (Google, Entra ID, Keycloak, Dex). The CLI takes a token from `LEDGE_TOKEN`; an OIDC device-flow login (`ledge login`) comes later.
-- **Local development:** `auth.mode = "none"` must be set explicitly, and the server logs a warning on every start.
-- Probes (`/healthz`, `/readyz`) and `/metrics` are unauthenticated, but can be served on a separate port so they stay inside the cluster.
+- The principal name comes from a configurable claim: default `email`, falling back to `sub`.
+- An optional coarse gate (`allowed_subjects` / `required_claims`, e.g. `groups` contains `data-eng`) limits who gets in at all. This is not RBAC: it is an entry check.
+- **Cost-free token sources:**
+  - *Kubernetes workloads:* projected service-account tokens, with the cluster as the OIDC issuer.
+  - *CI:* GitHub Actions OIDC tokens.
+  - *Humans:* any IdP the team already has (Google, Entra ID, Keycloak, Dex). The CLI takes a token from `LEDGE_TOKEN`; `ledge login` (OIDC device flow) comes later.
 
-Library: `jsonwebtoken` (MIT) for validation; discovery and JWKS fetched with the HTTP client already in the dependency tree.
+### Service principals with access keys (ledge-managed identities)
+
+The equivalent of a cloud "service principal" or "managed identity": an identity that ledge itself creates, for pipelines and CI/CD, and for early testing before an IdP is wired up.
+
+- A service principal has a **name** and one or more **access keys**. A key is an `access_key_id` (public, like a username) plus a `secret` (like a password). The secret is shown **once** at creation and stored only as an Argon2id hash.
+- **Use:** `Authorization: Basic base64(access_key_id:secret)` on any request. Verification results are cached in memory for a short time, so Argon2 does not run on every request.
+- **Storage:** in the bucket, under `<root>/_ledge-server/principals/<name>.json`, written with the same create-only and compare-and-swap rules as refs. No database is needed. Keys can be created, listed (id, creation time, last four characters) and revoked. A revoked key stops working within the cache lifetime (default 60 s).
+- **Admin flag.** Some principals are **admins**: they may create and delete principals and keys, and change repository settings such as branch protection. Everything else is open to every authenticated principal. This is the minimum needed to stop any user from minting identities; it is the hook where RBAC will attach later.
+- **Bootstrap:** the first admin service principal comes from configuration, for example a Kubernetes Secret holding `LEDGE_BOOTSTRAP_ADMIN_KEY_ID` / `LEDGE_BOOTSTRAP_ADMIN_SECRET`. It is created on first start if missing and acts as the CI/CD identity. OIDC identities become admins through a configured list (`admins = ["alice@example.com"]`).
+- **Endpoints:** `GET/POST /api/v1/principals`, `DELETE /api/v1/principals/{name}`, `POST/GET /api/v1/principals/{name}/keys`, `DELETE /api/v1/principals/{name}/keys/{id}`, and `GET /api/v1/whoami`.
+
+### Author and committer
+
+Commits record both, as git does:
+- **committer**: always the authenticated principal (OIDC identity or service principal). It cannot be chosen by the client.
+- **author**: optional, set by the client; defaults to the committer.
+
+Typical use: a CI/CD service principal commits a pipeline run's outputs (committer `ci-pipeline`) with the run's triggering user as author. Like git, the author is a claim rather than a verified identity, and the committer is what auditing relies on. This adds an `author` field to the core `Commit`; that is a format change, and the format is not yet stable.
+
+### Local development
+
+`auth.mode = "none"` must be set explicitly. The server then logs a warning on every start and records the committer as `anonymous`.
+
+Probes (`/healthz`, `/readyz`) and `/metrics` are unauthenticated, but can be served on a separate port so they stay inside the cluster.
+
+**Libraries:**
+- `jsonwebtoken` (MIT) for JWT validation;
+- `argon2` (MIT/Apache-2.0) for secrets;
+- discovery and JWKS fetched with the HTTP client already in the dependency tree.
+
+## Branch protection
+
+A ledge feature, separate from GitHub's own branch protection on this repository.
+
+- **Repository setting** `protected_branches`: a list of glob patterns. The default is the default branch (`["main"]`). Admins change it with `PUT /api/v1/repos/{repo}/settings`. It is stored in the repository's settings object and updated by compare-and-swap.
+- **A protected branch accepts only merges.** It refuses direct writes (`put`, `delete`), `commit`, `commit_changes`, `reset`, `reset --hard` and `revert`. To revert on `main`, revert on a branch and merge it. A protected branch also cannot be deleted.
+- **Enforced in the core,** so embedded clients honor it too. Embedded clients have bucket credentials and could bypass it by writing raw objects, so for them it is a guardrail, not a security boundary. Through the service it is enforced.
+- **Error:** `BranchProtected` → HTTP 403, `type: branch-protected`.
+- **This matches the run-branch pattern exactly:** runs write to their own branch and land on `main` only by merge.
 
 ## Public APIs: one interface, two backends
 
@@ -141,20 +213,35 @@ Library: `jsonwebtoken` (MIT) for validation; discovery and JWKS fetched with th
   - optional GC CronJob (`ledge gc --delete --grace 24h`).
 - **End-to-end test in CI:** a `kind` cluster runs RustFS as a pod (its official container image) and the chart installs the freshly built image. Then `ledge` and `ledgers` run the milestone workflow through the Service, with OIDC tokens from the cluster's own service-account issuer. Everything is free on GitHub-hosted runners.
 - **Releases:** release-please or a tag workflow later, publishing crates.io, PyPI (trusted publishing via OIDC, no stored secrets) and GHCR.
-- **Cost watch:** Actions minutes and GHCR storage are free for public repositories, and limited (2,000 min/month, 500 MB) for private ones. Image builds and the kind job will consume most of that. If the limit becomes a problem, the free options are making the repository public or running heavy jobs only on PRs and `main`.
+- **Cost** (checked against GitHub's docs on 2026-12-17):
+
+  | Item | Private repo (current) | Public repo |
+  | --- | --- | --- |
+  | Actions, standard runners | included compute of **$12/month** on Free ($18 on Pro/Team), i.e. about **2,000 Linux minutes** at $0.006/min; usage is **blocked** (not billed) at the quota when no payment method is on file | **free** |
+  | GHCR container images | storage and bandwidth **currently free** (GitHub promises at least one month's notice before changing this) | free |
+  | Other GitHub Packages (e.g. npm, Maven) | 500 MB on Free, 2 GB on Pro/Team | free |
+  | Branch protection / rulesets on this repo | needs **Pro** (personal) or **Team** (organization, **$4 per user/month**) | free on every plan |
+
+  Today a push costs about 6–8 job-minutes. Image builds and the kind job will add more, so a busy month on a private repository can reach the quota. **The paid option under consideration is a GitHub Team organization**, discussed on PR #6. Everything else in this design is free.
 
 ## Alternatives considered
 
 - **git smart-HTTP protocol** (so `git clone` works): it would force git's object model (blobs, trees, packfiles) onto data-lake objects of many GBs. Rejected; we keep git's *semantics*.
 - **gRPC:** an efficient, typed contract, but less accessible from curl, browsers and the generic HTTP tooling data teams use. It could be added later next to REST.
-- **API keys instead of OIDC:** simpler, but secrets to rotate and no identity. OIDC reuses identities the organization already has.
+- **Only API keys, or only OIDC:** keys alone mean secrets to rotate and no link to the organization's identities; OIDC alone makes early testing and CI/CD service identities depend on an IdP. We do both: OIDC for people and platform workloads, access keys for ledge-managed service principals.
 - **Server-side catalog in a database:** unnecessary, because the storage layout is the catalog.
 
-## Open questions
+## Resolved and open questions
 
-1. A **`main` protection** option: refuse direct commits to the default branch so only merges land? It is cheap to add and is a common git-hosting feature (the lakeFS docs list a "protect branches" guide; we have not read it). Proposed as an opt-in repository setting.
-2. **Commit signing and author vs committer:** git separates them. We could record the token identity as committer and accept an optional `author` from trusted service accounts.
-3. **Server-side streaming of very large objects:** v1 streams through memory chunks. Multi-GB objects need multipart upload to S3; planned with presigned URLs.
+Resolved 2026-12-17 (Gian):
+1. **Branch protection** in ledge: yes, on by default for the default branch, configurable (see "Branch protection").
+2. **Author vs committer:** yes, including service principals as CI/CD identities (see "Identity and authentication").
+3. **RBAC:** not for now; planned later.
+4. **Access keys** (username/password-like) next to OIDC: yes.
+
+Open:
+1. **Large objects:** when to add presigned URLs (see "Large objects"). The recommendation is presigned downloads soon, presigned uploads on demand.
+2. **Admin flag scope:** principals and repository settings only (proposed). Confirm that this minimal admin distinction is acceptable before RBAC exists.
 
 ## Sources
 
@@ -164,6 +251,8 @@ Library: `jsonwebtoken` (MIT) for validation; discovery and JWKS fetched with th
 | GitHub REST API conventions (docs.github.com) | general knowledge | resource layout, compare path `base...head` |
 | RFC 9457 (Problem Details for HTTP APIs) | general knowledge | error format |
 | OpenID Connect Core / Discovery, RFC 7519 (JWT) | general knowledge | token validation |
+| <https://docs.github.com/en/get-started/learning-about-github/githubs-plans>, <https://docs.github.com/en/billing/concepts/product-billing/github-actions>, <https://docs.github.com/en/billing/concepts/product-billing/github-packages>, <https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches>, <https://github.com/pricing> | 2026-12-17 | cost table |
+| <https://docs.lakefs.io/concepts/architecture/> | 2026-10-17 | presigned-URL data path of lakeFS's native clients |
 | Kubernetes service-account token projection, GitHub Actions OIDC | general knowledge | cost-free token sources |
 | <https://docs.lakefs.io/concepts/internals/> | 2026-12-17 | (only via design 0001; nothing new from lakeFS here) |
 
