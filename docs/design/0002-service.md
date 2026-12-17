@@ -7,7 +7,7 @@
   - the API mimics **git** semantics and vocabulary;
   - the public APIs work both **embedded** and **through the service**, behind one interface;
   - **OIDC** authentication, plus ledge-managed **service principals** with access keys;
-  - **no RBAC for now**; it is planned for later and the design leaves room for it;
+  - **no general RBAC for now**; it is planned for later. The one exception, decided up front, is an **admin** role: only admins create identities and change repository settings;
   - **branch protection** as a ledge feature: on by default for the default branch, configurable;
   - commits record **author and committer** separately, as git does;
   - **GHCR** and the GitHub ecosystem;
@@ -129,7 +129,7 @@ Three ways a file's bytes can reach the bucket. They differ in who carries the d
 - **Presigned uploads (B for writes)** when a workload needs more throughput than a few pods can carry.
 - **C** remains available to trusted batch jobs inside the cloud.
 
-**Decision pending:** the choice of timing for B is open.
+**Decided 2026-12-17 (Gian):** follow the recommendation: A in v1, B for reads and then for writes, C available. **When B is built is not decided yet.**
 
 ## Identity and authentication
 
@@ -239,9 +239,11 @@ Resolved 2026-12-17 (Gian):
 3. **RBAC:** not for now; planned later.
 4. **Access keys** (username/password-like) next to OIDC: yes.
 
+5. **Admin role:** only admins create identities (principals and keys), and admins change repository settings. This is the first, deliberately minimal piece of RBAC.
+6. **Large objects:** stream through the server in v1; presigned URLs for reads, then writes; embedded clients as they are now.
+
 Open:
-1. **Large objects:** when to add presigned URLs (see "Large objects"). The recommendation is presigned downloads soon, presigned uploads on demand.
-2. **Admin flag scope:** principals and repository settings only (proposed). Confirm that this minimal admin distinction is acceptable before RBAC exists.
+1. **When to build presigned URLs** (option B in "Large objects"): not decided yet.
 
 ## Sources
 
