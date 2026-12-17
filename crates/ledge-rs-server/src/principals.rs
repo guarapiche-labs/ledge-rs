@@ -357,6 +357,9 @@ impl PrincipalStore {
 
     /// Make sure an admin principal `name` exists with key `id`/`secret`
     /// (from configuration). Rotating the secret in configuration rotates it here.
+    ///
+    /// Idempotent and safe when several replicas start at once: each one
+    /// converges on the same state instead of failing when a peer wins a race.
     pub async fn bootstrap_admin(&self, name: &str, id: &str, secret: &str) -> Result<(), Error> {
         validate_key_id(id)?;
         if secret.len() < 16 {
@@ -374,22 +377,47 @@ impl PrincipalStore {
             Ok(())
         })
         .await?;
-        if self
-            .verify(id, secret)
-            .await?
-            .is_some_and(|p| p.name == name)
-        {
-            return Ok(());
+        for attempt in 0..50u32 {
+            if attempt > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(
+                    20 * u64::from(attempt.min(10)),
+                ))
+                .await;
+            }
+            if self
+                .verify(id, secret)
+                .await?
+                .is_some_and(|p| p.name == name)
+            {
+                return Ok(());
+            }
+            let p = self.get(name).await?;
+            if p.keys.iter().any(|k| k.id == id) {
+                // Our key with another secret: rotation. Replace it (a peer may race; loop).
+                match self.delete_key(name, id).await {
+                    Ok(()) | Err(Error::NotFound(_)) => {}
+                    Err(e) => return Err(e),
+                }
+                continue;
+            }
+            match self.store.get(&Self::key_index(id)).await? {
+                Some((b, _)) => {
+                    let index: KeyIndex = serde_json::from_slice(&b).map_err(|e| corrupt(id, e))?;
+                    if index.principal != name {
+                        return Err(Error::AlreadyExists(format!(
+                            "access key {id} belongs to another principal"
+                        )));
+                    }
+                    // A peer is between writing the index and the principal: wait.
+                }
+                None => match self.add_key(name, id, secret).await {
+                    Ok(()) | Err(Error::AlreadyExists(_)) => {} // a peer won; verify next round
+                    Err(e) => return Err(e),
+                },
+            }
         }
-        // Different secret (rotation) or missing key: replace it.
-        let p = self.get(name).await?;
-        if p.keys.iter().any(|k| k.id == id) {
-            self.delete_key(name, id).await?;
-        } else if self.store.get(&Self::key_index(id)).await?.is_some() {
-            return Err(Error::AlreadyExists(format!(
-                "access key {id} belongs to another principal"
-            )));
-        }
-        self.add_key(name, id, secret).await
+        Err(Error::ConcurrentUpdate(format!(
+            "bootstrap of principal {name}"
+        )))
     }
 }

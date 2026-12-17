@@ -36,3 +36,8 @@ codegen-units = 1
 opt-level = 3
 [profile.dev.package.rsa]
 opt-level = 3
+# Argon2 is deliberately expensive; unoptimised it makes auth tests crawl.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

@@ -461,3 +461,24 @@ async fn oidc_tokens() {
         assert_eq!(st, StatusCode::UNAUTHORIZED, "{why}: {p}");
     }
 }
+
+/// Several replicas start at once and all bootstrap the same admin: every one
+/// must succeed (found by the kind e2e test: a replica crashed once on startup).
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn concurrent_bootstrap_is_idempotent() {
+    for trial in 0..8 {
+        let store: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
+        let results = futures::future::join_all((0..8).map(|_| {
+            let p = PrincipalStore::new(store.clone(), "lake");
+            async move { p.bootstrap_admin("admin", ADMIN_ID, ADMIN_SECRET).await }
+        }))
+        .await;
+        for r in &results {
+            assert!(r.is_ok(), "trial {trial}: {r:?}");
+        }
+        let p = PrincipalStore::new(store.clone(), "lake");
+        let admin = p.get("admin").await.unwrap();
+        assert_eq!(admin.keys.len(), 1, "trial {trial}: exactly one key");
+        assert!(p.verify(ADMIN_ID, ADMIN_SECRET).await.unwrap().is_some());
+    }
+}
