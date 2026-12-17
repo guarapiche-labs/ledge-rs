@@ -91,6 +91,15 @@ jobs:
         run: uv run --with boto3 scripts/verify-conditional-writes.py
       - name: Integration tests
         run: cargo test -p ledge-rs-core --features s3 --test s3 --locked
+      - name: Rust <-> Python round trip
+        working-directory: crates/ledge-rs-py
+        env:
+          LEDGE_REQUIRE_S3: "1"
+        run: |
+          uv venv --python 3.12
+          uv pip install maturin pytest
+          .venv/bin/maturin develop --locked
+          .venv/bin/pytest -q -rs tests
       - name: RustFS log on failure
         if: failure()
         run: tail -100 /tmp/rustfs.log

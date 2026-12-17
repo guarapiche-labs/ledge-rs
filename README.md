@@ -48,6 +48,20 @@ The full policy, including what is allowed, what is forbidden and what to do if 
 | `docs/design/` | Design notes, each citing the public sources it was built from |
 | `tools/clean-room/` | The clean-room wall engine and its tests |
 
+## Quick look (prototype)
+
+```python
+import ledgers
+
+repo = ledgers.Repository.in_memory()        # or Repository.s3(bucket, prefix, endpoint=..., create=True)
+repo.create_branch("run-42")
+repo.commit_files("run-42", {"out/part-0.parquet": b"..."}, "run 42 outputs")
+repo.merge("run-42", "main")                 # one commit on main; ConflictError if paths clash
+repo.get("main", "out/part-0.parquet")
+```
+
+The design and its measurements are in [docs/design/0001](docs/design/0001-core-data-model.md) and [docs/verification/2026-12-17-core-prototype.md](docs/verification/2026-12-17-core-prototype.md).
+
 ## Development
 
 ```sh

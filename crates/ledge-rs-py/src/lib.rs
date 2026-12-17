@@ -1,14 +1,447 @@
 //! Python bindings for ledge-rs, built with `PyO3` and maturin.
 //!
 //! The compiled module is `ledgers._ledgers`; the public Python API is
-//! re-exported from `python/ledgers/__init__.py`.
+//! re-exported from `python/ledgers/__init__.py`. The API is synchronous:
+//! each call runs the async core on a shared Tokio runtime with the GIL
+//! released.
 
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::sync::{Arc, OnceLock};
+
+use bytes::Bytes;
+use ledge_rs_core as core;
+use object_store::ObjectStore;
+use object_store::aws::AmazonS3Builder;
+use object_store::memory::InMemory;
+use pyo3::create_exception;
+use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
+use pyo3::types::PyBytes;
+
+create_exception!(
+    ledgers,
+    LedgeError,
+    PyException,
+    "Base class for ledge errors."
+);
+create_exception!(
+    ledgers,
+    NotFoundError,
+    LedgeError,
+    "Repository, branch, ref or path not found."
+);
+create_exception!(
+    ledgers,
+    AlreadyExistsError,
+    LedgeError,
+    "Repository, branch or tag already exists."
+);
+create_exception!(
+    ledgers,
+    InvalidArgumentError,
+    LedgeError,
+    "Malformed name, path or ref."
+);
+create_exception!(
+    ledgers,
+    ConflictError,
+    LedgeError,
+    "Merge conflict; `args[1]` lists the paths."
+);
+create_exception!(
+    ledgers,
+    ConcurrentUpdateError,
+    LedgeError,
+    "The branch moved concurrently; retry."
+);
+create_exception!(ledgers, NoChangesError, LedgeError, "Nothing to commit.");
+create_exception!(
+    ledgers,
+    NothingToMergeError,
+    LedgeError,
+    "The destination already contains the source."
+);
+create_exception!(
+    ledgers,
+    DirtyBranchError,
+    LedgeError,
+    "Destination branch has uncommitted changes."
+);
+
+#[allow(clippy::needless_pass_by_value)] // used as `map_err(to_py)`
+fn to_py(e: core::Error) -> PyErr {
+    let msg = e.to_string();
+    match e {
+        core::Error::NotFound(_) => NotFoundError::new_err(msg),
+        core::Error::AlreadyExists(_) => AlreadyExistsError::new_err(msg),
+        core::Error::Invalid { .. } => InvalidArgumentError::new_err(msg),
+        core::Error::Conflict(paths) => ConflictError::new_err((msg, paths)),
+        core::Error::ConcurrentUpdate(_) => ConcurrentUpdateError::new_err(msg),
+        core::Error::NoChanges(_) => NoChangesError::new_err(msg),
+        core::Error::NothingToMerge(_) => NothingToMergeError::new_err(msg),
+        core::Error::DestinationDirty(_) => DirtyBranchError::new_err(msg),
+        _ => LedgeError::new_err(msg),
+    }
+}
+
+fn runtime() -> &'static tokio::runtime::Runtime {
+    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .thread_name("ledgers")
+            .build()
+            .expect("tokio runtime")
+    })
+}
+
+/// Run a core future to completion with the GIL released.
+fn block<T: Send, F: Future<Output = core::Result<T>> + Send>(
+    py: Python<'_>,
+    fut: F,
+) -> PyResult<T> {
+    py.detach(|| runtime().block_on(fut)).map_err(to_py)
+}
+
+fn strategy(s: &str) -> PyResult<core::MergeStrategy> {
+    match s {
+        "fail" => Ok(core::MergeStrategy::Fail),
+        "source-wins" | "source_wins" => Ok(core::MergeStrategy::SourceWins),
+        "dest-wins" | "dest_wins" => Ok(core::MergeStrategy::DestWins),
+        other => Err(InvalidArgumentError::new_err(format!(
+            "unknown strategy {other:?}; use 'fail', 'source-wins' or 'dest-wins'"
+        ))),
+    }
+}
+
+fn change_kind(c: &core::Change) -> &'static str {
+    match (&c.left, &c.right) {
+        (None, Some(_)) => "added",
+        (Some(_), None) => "removed",
+        _ => "changed",
+    }
+}
+
+/// A ledge repository: Git-style branches, commits and merges over object storage.
+#[pyclass(frozen, module = "ledgers")]
+struct Repository {
+    inner: core::Repository,
+}
+
+impl Repository {
+    fn open_or_create(
+        py: Python<'_>,
+        store: Arc<dyn ObjectStore>,
+        prefix: &str,
+        create: bool,
+        default_branch: &str,
+        committer: &str,
+    ) -> PyResult<Self> {
+        let opts = core::RepoOptions {
+            committer: committer.to_owned(),
+            ..core::RepoOptions::default()
+        };
+        let inner = if create {
+            block(
+                py,
+                core::Repository::create(
+                    store,
+                    prefix,
+                    default_branch,
+                    core::TreeConfig::default(),
+                    opts,
+                ),
+            )?
+        } else {
+            block(py, core::Repository::open(store, prefix, opts))?
+        };
+        Ok(Self { inner })
+    }
+}
+
+#[pymethods]
+impl Repository {
+    /// A new, empty repository held in memory (for tests and experiments).
+    #[staticmethod]
+    #[pyo3(signature = (default_branch = "main", committer = "ledgers"))]
+    fn in_memory(py: Python<'_>, default_branch: &str, committer: &str) -> PyResult<Self> {
+        Self::open_or_create(
+            py,
+            Arc::new(InMemory::new()),
+            "",
+            true,
+            default_branch,
+            committer,
+        )
+    }
+
+    /// Open (or, with `create=True`, create) a repository in an S3 bucket under `prefix`.
+    ///
+    /// Unset arguments fall back to the standard `AWS_*` environment variables.
+    #[staticmethod]
+    #[pyo3(signature = (
+        bucket, prefix, *, create = false, endpoint = None, region = None,
+        access_key_id = None, secret_access_key = None, allow_http = false,
+        default_branch = "main", committer = "ledgers"
+    ))]
+    #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
+    fn s3(
+        py: Python<'_>,
+        bucket: &str,
+        prefix: &str,
+        create: bool,
+        endpoint: Option<&str>,
+        region: Option<&str>,
+        access_key_id: Option<&str>,
+        secret_access_key: Option<&str>,
+        allow_http: bool,
+        default_branch: &str,
+        committer: &str,
+    ) -> PyResult<Self> {
+        let mut b = AmazonS3Builder::from_env()
+            .with_bucket_name(bucket)
+            .with_allow_http(allow_http);
+        if let Some(v) = endpoint {
+            b = b.with_endpoint(v);
+        }
+        if let Some(v) = region {
+            b = b.with_region(v);
+        }
+        if let Some(v) = access_key_id {
+            b = b.with_access_key_id(v);
+        }
+        if let Some(v) = secret_access_key {
+            b = b.with_secret_access_key(v);
+        }
+        let store = b.build().map_err(|e| LedgeError::new_err(e.to_string()))?;
+        Self::open_or_create(
+            py,
+            Arc::new(store),
+            prefix,
+            create,
+            default_branch,
+            committer,
+        )
+    }
+
+    /// Name of the default branch.
+    #[getter]
+    fn default_branch(&self) -> String {
+        self.inner.config().default_branch.clone()
+    }
+
+    /// Branch names, sorted.
+    fn branches(&self, py: Python<'_>) -> PyResult<Vec<String>> {
+        block(py, self.inner.branches())
+    }
+
+    /// Create `name` at the commit `source` points to. Returns that commit id.
+    #[pyo3(signature = (name, source = None))]
+    fn create_branch(&self, py: Python<'_>, name: &str, source: Option<&str>) -> PyResult<String> {
+        let source =
+            source.map_or_else(|| self.inner.config().default_branch.clone(), str::to_owned);
+        Ok(block(py, self.inner.create_branch(name, &source))?.to_string())
+    }
+
+    /// Delete a branch and its uncommitted changes.
+    fn delete_branch(&self, py: Python<'_>, name: &str) -> PyResult<()> {
+        block(py, self.inner.delete_branch(name))
+    }
+
+    /// Tag the commit `reference` points to.
+    fn create_tag(&self, py: Python<'_>, name: &str, reference: &str) -> PyResult<String> {
+        Ok(block(py, self.inner.create_tag(name, reference))?.to_string())
+    }
+
+    /// Commit id a branch, tag or commit id resolves to.
+    fn resolve(&self, py: Python<'_>, reference: &str) -> PyResult<String> {
+        Ok(block(py, self.inner.resolve(reference))?.to_string())
+    }
+
+    /// Write `data` to `path` on `branch` (uncommitted until `commit`).
+    fn put(&self, py: Python<'_>, branch: &str, path: &str, data: &[u8]) -> PyResult<()> {
+        let bytes = Bytes::copy_from_slice(data);
+        block(py, self.inner.put(branch, path, bytes)).map(|_| ())
+    }
+
+    /// Delete `path` on `branch` (uncommitted until `commit`).
+    fn delete(&self, py: Python<'_>, branch: &str, path: &str) -> PyResult<()> {
+        block(py, self.inner.delete(branch, path))
+    }
+
+    /// Bytes at `path` on `reference` (a branch includes uncommitted changes), or `None`.
+    fn get<'py>(
+        &self,
+        py: Python<'py>,
+        reference: &str,
+        path: &str,
+    ) -> PyResult<Option<Bound<'py, PyBytes>>> {
+        let data = block(py, self.inner.get(reference, path))?;
+        Ok(data.map(|b| PyBytes::new(py, &b)))
+    }
+
+    /// Paths under `prefix` on `reference`, sorted.
+    #[pyo3(signature = (reference, prefix = ""))]
+    fn list(&self, py: Python<'_>, reference: &str, prefix: &str) -> PyResult<Vec<String>> {
+        Ok(block(py, self.inner.list(reference, prefix))?
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect())
+    }
+
+    /// Commit uncommitted changes on `branch`. Returns the commit id.
+    #[pyo3(signature = (branch, message, metadata = None))]
+    fn commit(
+        &self,
+        py: Python<'_>,
+        branch: &str,
+        message: &str,
+        metadata: Option<BTreeMap<String, String>>,
+    ) -> PyResult<String> {
+        Ok(block(
+            py,
+            self.inner
+                .commit(branch, message, metadata.unwrap_or_default()),
+        )?
+        .to_string())
+    }
+
+    /// Upload `files` and commit them to `branch` in one atomic step,
+    /// bypassing staging. A value of `None` deletes the path. Returns the commit id.
+    #[pyo3(signature = (branch, files, message, metadata = None))]
+    fn commit_files(
+        &self,
+        py: Python<'_>,
+        branch: &str,
+        files: BTreeMap<String, Option<Vec<u8>>>,
+        message: &str,
+        metadata: Option<BTreeMap<String, String>>,
+    ) -> PyResult<String> {
+        let repo = self.inner.clone();
+        let fut = async move {
+            let mut changes = BTreeMap::new();
+            for (path, data) in files {
+                let entry = match data {
+                    Some(d) => Some(repo.upload(Bytes::from(d)).await?),
+                    None => None,
+                };
+                changes.insert(path, entry);
+            }
+            repo.commit_changes(branch, changes, message, metadata.unwrap_or_default())
+                .await
+        };
+        Ok(block(py, fut)?.to_string())
+    }
+
+    /// Merge `source` into branch `dest`. `strategy`: 'fail', 'source-wins' or 'dest-wins'.
+    #[pyo3(signature = (source, dest, strategy = "fail", message = ""))]
+    fn merge(
+        &self,
+        py: Python<'_>,
+        source: &str,
+        dest: &str,
+        strategy: &str,
+        message: &str,
+    ) -> PyResult<String> {
+        let opts = core::MergeOptions {
+            strategy: self::strategy(strategy)?,
+            message: message.to_owned(),
+            metadata: BTreeMap::new(),
+        };
+        Ok(block(py, self.inner.merge(source, dest, &opts))?.to_string())
+    }
+
+    /// Committed differences between two refs: list of `(path, 'added'|'removed'|'changed')`.
+    fn diff(
+        &self,
+        py: Python<'_>,
+        left: &str,
+        right: &str,
+    ) -> PyResult<Vec<(String, &'static str)>> {
+        Ok(block(py, self.inner.diff(left, right))?
+            .into_iter()
+            .map(|c| {
+                let k = change_kind(&c);
+                (c.path, k)
+            })
+            .collect())
+    }
+
+    /// Uncommitted changes on `branch`: list of `(path, kind)`.
+    fn uncommitted(&self, py: Python<'_>, branch: &str) -> PyResult<Vec<(String, &'static str)>> {
+        Ok(block(py, self.inner.uncommitted(branch))?
+            .into_iter()
+            .map(|c| {
+                let k = change_kind(&c);
+                (c.path, k)
+            })
+            .collect())
+    }
+
+    /// First-parent history: list of dicts with `id`, `message`, `parents`, `committer`, `time_ms`, `metadata`.
+    #[pyo3(signature = (reference, limit = 100))]
+    fn log<'py>(
+        &self,
+        py: Python<'py>,
+        reference: &str,
+        limit: usize,
+    ) -> PyResult<Vec<Bound<'py, pyo3::types::PyDict>>> {
+        let commits = block(py, self.inner.log(reference, limit))?;
+        commits
+            .into_iter()
+            .map(|(id, c)| {
+                let d = pyo3::types::PyDict::new(py);
+                d.set_item("id", id.to_string())?;
+                d.set_item("message", c.message)?;
+                d.set_item(
+                    "parents",
+                    c.parents
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>(),
+                )?;
+                d.set_item("committer", c.committer)?;
+                d.set_item("time_ms", c.time_ms)?;
+                d.set_item("metadata", c.metadata)?;
+                Ok(d)
+            })
+            .collect()
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "<ledgers.Repository default_branch={:?}>",
+            self.inner.config().default_branch
+        )
+    }
+}
 
 /// Native extension module.
 #[pymodule]
 #[pyo3(name = "_ledgers")]
 fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("__version__", ledge_rs_core::VERSION)?;
+    let py = m.py();
+    m.add("__version__", core::VERSION)?;
+    m.add_class::<Repository>()?;
+    for (name, ty) in [
+        ("LedgeError", py.get_type::<LedgeError>()),
+        ("NotFoundError", py.get_type::<NotFoundError>()),
+        ("AlreadyExistsError", py.get_type::<AlreadyExistsError>()),
+        (
+            "InvalidArgumentError",
+            py.get_type::<InvalidArgumentError>(),
+        ),
+        ("ConflictError", py.get_type::<ConflictError>()),
+        (
+            "ConcurrentUpdateError",
+            py.get_type::<ConcurrentUpdateError>(),
+        ),
+        ("NoChangesError", py.get_type::<NoChangesError>()),
+        ("NothingToMergeError", py.get_type::<NothingToMergeError>()),
+        ("DirtyBranchError", py.get_type::<DirtyBranchError>()),
+    ] {
+        m.add(name, ty)?;
+    }
     Ok(())
 }

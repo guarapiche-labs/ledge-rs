@@ -85,7 +85,7 @@ See the [raw output](2026-12-17-core-prototype/e4-e7-s3-rustfs.md) for all table
 
 ## Not done / next steps
 
-- **Rust ↔ Python round trip** (milestone criterion): needs PyO3 bindings over the async core, plus a persistent store usable from both. `LocalFileSystem` has no CAS (see the design note, limitation 5), so this should run against RustFS, or we need a local CAS store.
+- ~~**Rust ↔ Python round trip**~~ **Done later the same day.** `ledgers.Repository` (PyO3) exposes the core with typed exceptions, and `tests/test_roundtrip_s3.py` writes from Python and reads from Rust, and the reverse, through RustFS. This runs in CI. A local, database-free store with CAS is still missing (`LocalFileSystem` has none; see the design note, limitation 5).
 - **Demo:** rivers IO handler and `dagster-ledge`, using `upload` + `commit_changes` for runs.
-- **CI with RustFS** (milestone criterion): RustFS ships a static binary, so CI can download and start it without Docker.
+- ~~**CI with RustFS**~~ **Done:** the `S3 integration (RustFS)` job starts the static binary (no Docker), re-verifies conditional writes, and runs the Rust S3 tests and the Python round trip on every push.
 - **GC, staging compaction, ref expressions, revert/reset, node compression** (design note, "Known limitations").

@@ -16,8 +16,11 @@ name = "_ledgers"
 crate-type = ["cdylib"]
 
 [dependencies]
-ledge-rs-core.workspace = true
+bytes = "1"
+ledge-rs-core = { workspace = true, features = ["s3"] }
+object_store = { version = "0.14", features = ["aws"] }
 pyo3.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread"] }
 
 [lints]
 workspace = true

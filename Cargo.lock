@@ -941,8 +941,11 @@ dependencies = [
 name = "ledge-rs-py"
 version = "0.0.1"
 dependencies = [
+ "bytes",
  "ledge-rs-core",
+ "object_store",
  "pyo3",
+ "tokio",
 ]
 
 [[package]]
