@@ -1,0 +1,628 @@
+//! Committed metadata: a content-addressed prolly tree of `path -> Entry`.
+//!
+//! See `docs/design/0001-core-data-model.md` for the rationale. In short:
+//!
+//! - Entries are sorted by path (bytewise) and cut into **leaves**. A leaf
+//!   ends right after any key whose salted hash falls below `MAX / target`,
+//!   so boundaries depend on keys only, never on positions or history.
+//! - Each level above is cut the same way over its children's last keys,
+//!   with a per-level salt, until one root remains.
+//! - Every node is stored once under its BLAKE3 hash, so trees that share
+//!   entries share nodes, and two trees are equal iff their roots are equal.
+//!
+//! Consequences the design relies on (and tests check): the same set of
+//! entries always yields the same root (history independence); changing `k`
+//! entries rewrites about `k` leaves plus their ancestors; and a diff only
+//! loads leaves that are not shared between the two trees.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+
+use bytes::Bytes;
+use futures::{StreamExt, TryStreamExt};
+use serde::{Deserialize, Serialize};
+
+use crate::encoding::{Reader, Writer};
+use crate::entry::Entry;
+use crate::error::{Error, Result};
+pub use crate::id::TreeId;
+use crate::store::Store;
+
+const MAGIC: &[u8; 4] = b"LDT1";
+const LEAF: u8 = 0;
+const FETCH_CONCURRENCY: usize = 32;
+
+/// Chunking parameters. Fixed per repository: changing them changes every
+/// tree's shape, so trees built with different parameters share nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TreeConfig {
+    /// Average entries per leaf.
+    pub leaf_target: u32,
+    /// Average children per inner node.
+    pub inner_target: u32,
+}
+
+impl Default for TreeConfig {
+    fn default() -> Self {
+        Self {
+            leaf_target: 512,
+            inner_target: 128,
+        }
+    }
+}
+
+/// Reference from an inner node to a child.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChildRef {
+    /// Largest key in the child's subtree.
+    pub last_key: String,
+    /// The child node.
+    pub id: TreeId,
+    /// Number of entries in the child's subtree.
+    pub count: u64,
+}
+
+/// A decoded tree node.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Node {
+    /// Level 0: sorted entries.
+    Leaf(Vec<(String, Entry)>),
+    /// Level >= 1: sorted children.
+    Inner {
+        /// Height above the leaves (1 = children are leaves).
+        level: u8,
+        /// Children in key order.
+        children: Vec<ChildRef>,
+    },
+}
+
+impl Node {
+    fn encode(&self) -> Vec<u8> {
+        let mut w = Writer::default();
+        w.raw(MAGIC);
+        match self {
+            Node::Leaf(entries) => {
+                w.raw(&[LEAF]);
+                w.varint(entries.len() as u64);
+                for (k, e) in entries {
+                    w.str(k);
+                    e.encode(&mut w);
+                }
+            }
+            Node::Inner { level, children } => {
+                w.raw(&[*level]);
+                w.varint(children.len() as u64);
+                for c in children {
+                    w.str(&c.last_key);
+                    w.raw(&c.id.0);
+                    w.varint(c.count);
+                }
+            }
+        }
+        w.into_inner()
+    }
+
+    fn decode(buf: &[u8], key: &str) -> Result<Self> {
+        let mut r = Reader::new(buf, key);
+        if r.raw(4)? != MAGIC {
+            return Err(Error::corrupt(key, "bad node magic"));
+        }
+        let level = r.u8()?;
+        let n = r.varint()?;
+        let node = if level == LEAF {
+            let mut entries = Vec::with_capacity(n.min(1 << 20) as usize);
+            for _ in 0..n {
+                let k = r.string()?;
+                entries.push((k, Entry::decode(&mut r)?));
+            }
+            Node::Leaf(entries)
+        } else {
+            let mut children = Vec::with_capacity(n.min(1 << 20) as usize);
+            for _ in 0..n {
+                let last_key = r.string()?;
+                let id = TreeId(r.raw(32)?.try_into().expect("32 bytes"));
+                children.push(ChildRef {
+                    last_key,
+                    id,
+                    count: r.varint()?,
+                });
+            }
+            Node::Inner { level, children }
+        };
+        if !r.is_empty() {
+            return Err(Error::corrupt(key, "trailing bytes"));
+        }
+        Ok(node)
+    }
+}
+
+/// One difference between two trees.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    /// The path.
+    pub path: String,
+    /// Entry in the left/old tree, if any.
+    pub left: Option<Entry>,
+    /// Entry in the right/new tree, if any.
+    pub right: Option<Entry>,
+}
+
+/// `true` if a chunk at `level` ends right after `key`.
+fn is_boundary(level: u8, key: &str, target: u32) -> bool {
+    let mut h = blake3::Hasher::new();
+    h.update(&[level]);
+    h.update(key.as_bytes());
+    let x = u64::from_le_bytes(h.finalize().as_bytes()[..8].try_into().expect("8 bytes"));
+    x < u64::MAX / u64::from(target.max(1))
+}
+
+/// Split `items` after every boundary key.
+fn chunk<T>(items: Vec<T>, key: impl Fn(&T) -> &str, level: u8, target: u32) -> Vec<Vec<T>> {
+    let mut out = Vec::new();
+    let mut cur = Vec::new();
+    for item in items {
+        let cut = is_boundary(level, key(&item), target);
+        cur.push(item);
+        if cut {
+            out.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+fn node_key(id: &TreeId) -> String {
+    format!("_ledge/nodes/{id}")
+}
+
+/// Reads and writes trees in one repository. Nodes are immutable, so the
+/// in-memory cache never needs invalidation.
+#[derive(Debug)]
+pub struct Trees {
+    store: Store,
+    cfg: TreeConfig,
+    cache: Mutex<NodeCache>,
+}
+
+#[derive(Debug, Default)]
+struct NodeCache {
+    map: HashMap<TreeId, Arc<Node>>,
+    bytes: usize,
+}
+
+const CACHE_BYTES: usize = 256 << 20;
+
+impl Trees {
+    /// Tree access over `store` with chunking `cfg`.
+    #[must_use]
+    pub fn new(store: Store, cfg: TreeConfig) -> Self {
+        Self {
+            store,
+            cfg,
+            cache: Mutex::default(),
+        }
+    }
+
+    /// Chunking parameters in use.
+    #[must_use]
+    pub fn config(&self) -> TreeConfig {
+        self.cfg
+    }
+
+    fn cached(&self, id: &TreeId) -> Option<Arc<Node>> {
+        self.cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .map
+            .get(id)
+            .cloned()
+    }
+
+    fn remember(&self, id: TreeId, node: Arc<Node>, size: usize) {
+        let mut c = self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if c.bytes + size > CACHE_BYTES {
+            c.map.clear();
+            c.bytes = 0;
+        }
+        c.bytes += size;
+        c.map.insert(id, node);
+    }
+
+    /// Drop all cached nodes (experiments use this to measure cold reads).
+    pub fn clear_cache(&self) {
+        *self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = NodeCache::default();
+    }
+
+    /// Load one node.
+    pub async fn load(&self, id: TreeId) -> Result<Arc<Node>> {
+        if let Some(n) = self.cached(&id) {
+            return Ok(n);
+        }
+        let key = node_key(&id);
+        let (bytes, _) = self
+            .store
+            .get(&key)
+            .await?
+            .ok_or_else(|| Error::NotFound(key.clone()))?;
+        if blake3::hash(&bytes).as_bytes() != &id.0 {
+            return Err(Error::corrupt(key, "content hash mismatch"));
+        }
+        let node = Arc::new(Node::decode(&bytes, &key)?);
+        self.remember(id, node.clone(), bytes.len());
+        Ok(node)
+    }
+
+    async fn load_many(&self, ids: Vec<TreeId>) -> Result<Vec<Arc<Node>>> {
+        futures::stream::iter(ids.into_iter().map(|id| self.load(id)))
+            .buffered(FETCH_CONCURRENCY)
+            .try_collect()
+            .await
+    }
+
+    /// Store one node (skipped if already known), returning its id.
+    async fn write(&self, node: Node) -> Result<TreeId> {
+        let bytes = node.encode();
+        let id = TreeId::of(&bytes);
+        if self.cached(&id).is_none() {
+            let size = bytes.len();
+            // Create-only: an existing node with this hash has these exact bytes.
+            self.store
+                .put_if_absent(&node_key(&id), Bytes::from(bytes))
+                .await?;
+            self.remember(id, Arc::new(node), size);
+        }
+        Ok(id)
+    }
+
+    async fn write_leaves(&self, entries: Vec<(String, Entry)>) -> Result<Vec<ChildRef>> {
+        let chunks = chunk(entries, |(k, _)| k, 0, self.cfg.leaf_target);
+        futures::stream::iter(chunks.into_iter().map(|c| async move {
+            let last_key = c.last().expect("non-empty chunk").0.clone();
+            let count = c.len() as u64;
+            let id = self.write(Node::Leaf(c)).await?;
+            Ok::<_, Error>(ChildRef {
+                last_key,
+                id,
+                count,
+            })
+        }))
+        .buffered(FETCH_CONCURRENCY)
+        .try_collect()
+        .await
+    }
+
+    async fn build_from_leaf_refs(&self, refs: Vec<ChildRef>) -> Result<TreeId> {
+        if refs.is_empty() {
+            return self.write(Node::Leaf(Vec::new())).await;
+        }
+        let mut cur = refs;
+        let mut level: u8 = 1;
+        while cur.len() > 1 {
+            let chunks = if level >= 60 {
+                vec![cur] // unreachable in practice; guarantees termination
+            } else {
+                chunk(cur, |c| &c.last_key, level, self.cfg.inner_target)
+            };
+            let mut next = Vec::with_capacity(chunks.len());
+            for children in chunks {
+                let last_key = children.last().expect("non-empty").last_key.clone();
+                let count = children.iter().map(|c| c.count).sum();
+                let id = self.write(Node::Inner { level, children }).await?;
+                next.push(ChildRef {
+                    last_key,
+                    id,
+                    count,
+                });
+            }
+            cur = next;
+            level += 1;
+        }
+        Ok(cur.pop().expect("one root").id)
+    }
+
+    /// Build a tree from entries sorted by path with no duplicates.
+    pub async fn build(&self, entries: Vec<(String, Entry)>) -> Result<TreeId> {
+        debug_assert!(
+            entries.windows(2).all(|w| w[0].0 < w[1].0),
+            "sorted, unique"
+        );
+        let refs = self.write_leaves(entries).await?;
+        self.build_from_leaf_refs(refs).await
+    }
+
+    /// The empty tree.
+    pub async fn empty(&self) -> Result<TreeId> {
+        self.write(Node::Leaf(Vec::new())).await
+    }
+
+    /// All leaf references of a tree, in key order (loads every inner node).
+    pub async fn leaf_refs(&self, root: TreeId) -> Result<Vec<ChildRef>> {
+        let node = self.load(root).await?;
+        let mut frontier = match &*node {
+            Node::Leaf(entries) => {
+                return Ok(entries
+                    .last()
+                    .map(|(k, _)| ChildRef {
+                        last_key: k.clone(),
+                        id: root,
+                        count: entries.len() as u64,
+                    })
+                    .into_iter()
+                    .collect());
+            }
+            Node::Inner { level: 1, children } => return Ok(children.clone()),
+            Node::Inner { children, .. } => children.clone(),
+        };
+        loop {
+            let nodes = self
+                .load_many(frontier.iter().map(|c| c.id).collect())
+                .await?;
+            let mut next = Vec::new();
+            let mut at_leaves = false;
+            for n in nodes {
+                match &*n {
+                    Node::Inner { level, children } => {
+                        at_leaves = *level == 1;
+                        next.extend(children.iter().cloned());
+                    }
+                    Node::Leaf(_) => {
+                        return Err(Error::corrupt(root.to_string(), "unbalanced tree"));
+                    }
+                }
+            }
+            if at_leaves {
+                return Ok(next);
+            }
+            frontier = next;
+        }
+    }
+
+    /// Ids of every node in the tree (for experiments and garbage collection).
+    pub async fn node_ids(&self, root: TreeId) -> Result<HashSet<TreeId>> {
+        let mut out = HashSet::from([root]);
+        let mut frontier = vec![root];
+        while !frontier.is_empty() {
+            let nodes = self.load_many(std::mem::take(&mut frontier)).await?;
+            for n in nodes {
+                if let Node::Inner { children, .. } = &*n {
+                    for c in children {
+                        if out.insert(c.id) && !matches!(n.as_ref(), Node::Inner { level: 1, .. }) {
+                            frontier.push(c.id);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Look up one path.
+    pub async fn get(&self, root: TreeId, path: &str) -> Result<Option<Entry>> {
+        let mut id = root;
+        loop {
+            let node = self.load(id).await?;
+            match &*node {
+                Node::Leaf(entries) => {
+                    return Ok(entries
+                        .binary_search_by(|(k, _)| k.as_str().cmp(path))
+                        .ok()
+                        .map(|i| entries[i].1.clone()));
+                }
+                Node::Inner { children, .. } => {
+                    let i = children.partition_point(|c| c.last_key.as_str() < path);
+                    match children.get(i) {
+                        Some(c) => id = c.id,
+                        None => return Ok(None),
+                    }
+                }
+            }
+        }
+    }
+
+    /// All entries whose path starts with `prefix`, in order.
+    pub async fn scan(&self, root: TreeId, prefix: &str) -> Result<Vec<(String, Entry)>> {
+        let refs = self.leaf_refs(root).await?;
+        let start = refs.partition_point(|c| c.last_key.as_str() < prefix);
+        let mut out = Vec::new();
+        for batch in refs[start..].chunks(FETCH_CONCURRENCY) {
+            let nodes = self.load_many(batch.iter().map(|c| c.id).collect()).await?;
+            for n in nodes {
+                let Node::Leaf(entries) = &*n else {
+                    return Err(Error::corrupt(root.to_string(), "expected leaf"));
+                };
+                for (k, e) in entries {
+                    if k.starts_with(prefix) {
+                        out.push((k.clone(), e.clone()));
+                    } else if k.as_str() > prefix {
+                        return Ok(out);
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Apply changes (`None` = delete) to a tree, rewriting only the leaves
+    /// they touch and the inner levels above them.
+    ///
+    /// A put whose entry has the same identity as the existing one keeps the
+    /// existing entry, so no-op writes do not change the tree.
+    pub async fn apply(
+        &self,
+        root: TreeId,
+        changes: BTreeMap<String, Option<Entry>>,
+    ) -> Result<TreeId> {
+        if changes.is_empty() {
+            return Ok(root);
+        }
+        let refs = self.leaf_refs(root).await?;
+        if refs.is_empty() {
+            let entries = changes
+                .into_iter()
+                .filter_map(|(k, e)| e.map(|e| (k, e)))
+                .collect();
+            return self.build(entries).await;
+        }
+
+        // Assign each change to the leaf whose key range covers it; keys past
+        // the end go to the last leaf.
+        let mut groups: BTreeMap<usize, Vec<(String, Option<Entry>)>> = BTreeMap::new();
+        for (k, e) in changes {
+            let i = refs.partition_point(|c| c.last_key < k).min(refs.len() - 1);
+            groups.entry(i).or_default().push((k, e));
+        }
+
+        let mut out: Vec<ChildRef> = Vec::with_capacity(refs.len() + groups.len());
+        let mut i = 0;
+        while i < refs.len() {
+            if !groups.contains_key(&i) {
+                out.push(refs[i].clone());
+                i += 1;
+                continue;
+            }
+            // A dirty run: merge changes into consecutive leaves until the run
+            // ends on a chunk boundary (or the tree ends), then re-chunk it.
+            // Boundaries depend only on keys, so the result is identical to
+            // rebuilding the whole tree.
+            let mut run: Vec<(String, Entry)> = Vec::new();
+            loop {
+                let node = self.load(refs[i].id).await?;
+                let Node::Leaf(entries) = &*node else {
+                    return Err(Error::corrupt(root.to_string(), "expected leaf"));
+                };
+                let ch = groups.remove(&i).unwrap_or_default();
+                merge_into(&mut run, entries, ch);
+                i += 1;
+                let on_boundary = run
+                    .last()
+                    .is_some_and(|(k, _)| is_boundary(0, k, self.cfg.leaf_target));
+                if i >= refs.len() || on_boundary {
+                    break;
+                }
+            }
+            out.extend(self.write_leaves(run).await?);
+        }
+        self.build_from_leaf_refs(out).await
+    }
+
+    /// Differences between two trees, in path order. Leaves present in both
+    /// trees are skipped without being loaded.
+    pub async fn diff(&self, left: TreeId, right: TreeId) -> Result<Vec<Change>> {
+        if left == right {
+            return Ok(Vec::new());
+        }
+        let (lr, rr) = futures::try_join!(self.leaf_refs(left), self.leaf_refs(right))?;
+        let lset: HashSet<_> = lr.iter().map(|c| c.id).collect();
+        let rset: HashSet<_> = rr.iter().map(|c| c.id).collect();
+        let lonly: Vec<_> = lr
+            .iter()
+            .filter(|c| !rset.contains(&c.id))
+            .map(|c| c.id)
+            .collect();
+        let ronly: Vec<_> = rr
+            .iter()
+            .filter(|c| !lset.contains(&c.id))
+            .map(|c| c.id)
+            .collect();
+        let (ln, rn) = futures::try_join!(self.load_many(lonly), self.load_many(ronly))?;
+        let flatten = |nodes: Vec<Arc<Node>>| -> Vec<(String, Entry)> {
+            nodes
+                .iter()
+                .flat_map(|n| match &**n {
+                    Node::Leaf(e) => e.clone(),
+                    Node::Inner { .. } => Vec::new(),
+                })
+                .collect()
+        };
+        let (left_entries, right_entries) = (flatten(ln), flatten(rn));
+        // Keys in a shared leaf are identical on both sides, and every key
+        // lives in exactly one leaf per tree, so a merge-join of the unshared
+        // leaves finds every difference.
+        let mut out = Vec::new();
+        let (mut i, mut j) = (0, 0);
+        while i < left_entries.len() || j < right_entries.len() {
+            let order = match (left_entries.get(i), right_entries.get(j)) {
+                (Some((ka, _)), Some((kb, _))) => ka.cmp(kb),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                _ => std::cmp::Ordering::Greater,
+            };
+            match order {
+                std::cmp::Ordering::Less => {
+                    let (k, e) = &left_entries[i];
+                    out.push(Change {
+                        path: k.clone(),
+                        left: Some(e.clone()),
+                        right: None,
+                    });
+                    i += 1;
+                }
+                std::cmp::Ordering::Greater => {
+                    let (k, e) = &right_entries[j];
+                    out.push(Change {
+                        path: k.clone(),
+                        left: None,
+                        right: Some(e.clone()),
+                    });
+                    j += 1;
+                }
+                std::cmp::Ordering::Equal => {
+                    let ((k, ea), (_, eb)) = (&left_entries[i], &right_entries[j]);
+                    if !ea.same_as(eb) {
+                        out.push(Change {
+                            path: k.clone(),
+                            left: Some(ea.clone()),
+                            right: Some(eb.clone()),
+                        });
+                    }
+                    i += 1;
+                    j += 1;
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Merge sorted `changes` into sorted `entries`, appending the result to `out`.
+fn merge_into(
+    out: &mut Vec<(String, Entry)>,
+    entries: &[(String, Entry)],
+    changes: Vec<(String, Option<Entry>)>,
+) {
+    let mut ch = changes.into_iter().peekable();
+    for (k, e) in entries {
+        while let Some((ck, _)) = ch.peek() {
+            if ck >= k {
+                break;
+            }
+            let (ck, ce) = ch.next().expect("peeked");
+            if let Some(ce) = ce {
+                out.push((ck, ce));
+            }
+        }
+        match ch.peek() {
+            Some((ck, _)) if ck == k => {
+                let (_, ce) = ch.next().expect("peeked");
+                match ce {
+                    Some(ce) if ce.same_as(e) => out.push((k.clone(), e.clone())),
+                    Some(ce) => out.push((k.clone(), ce)),
+                    None => {}
+                }
+            }
+            _ => out.push((k.clone(), e.clone())),
+        }
+    }
+    for (ck, ce) in ch {
+        if let Some(ce) = ce {
+            out.push((ck, ce));
+        }
+    }
+}

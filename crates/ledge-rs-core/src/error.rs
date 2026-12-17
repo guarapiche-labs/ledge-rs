@@ -1,0 +1,85 @@
+//! Error type for ledge-rs-core.
+
+use thiserror::Error;
+
+/// Result alias used throughout the crate.
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// Everything that can go wrong in a repository operation.
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum Error {
+    /// The underlying object store failed.
+    #[error("object store: {0}")]
+    Store(#[from] object_store::Error),
+
+    /// Stored metadata could not be decoded.
+    #[error("corrupt metadata at {key}: {reason}")]
+    Corrupt {
+        /// Object key that failed to decode.
+        key: String,
+        /// What was wrong with it.
+        reason: String,
+    },
+
+    /// A repository, branch, ref, commit or path does not exist.
+    #[error("not found: {0}")]
+    NotFound(String),
+
+    /// The repository or branch to create already exists.
+    #[error("already exists: {0}")]
+    AlreadyExists(String),
+
+    /// An argument (name, path, ref) is malformed.
+    #[error("invalid {what}: {value:?}")]
+    Invalid {
+        /// Kind of argument.
+        what: &'static str,
+        /// The rejected value.
+        value: String,
+    },
+
+    /// The branch moved while the operation ran. Nothing was lost; retry.
+    #[error("branch {0} was updated concurrently; retry")]
+    ConcurrentUpdate(String),
+
+    /// A commit was requested but the branch has no uncommitted changes.
+    #[error("no changes to commit on branch {0}")]
+    NoChanges(String),
+
+    /// The source has nothing that is not already in the destination.
+    #[error("nothing to merge: {0}")]
+    NothingToMerge(String),
+
+    /// Merging into a branch with uncommitted changes is refused.
+    #[error("destination branch {0} has uncommitted changes")]
+    DestinationDirty(String),
+
+    /// The merge found paths changed differently on both sides.
+    #[error("merge conflict on {} path(s): {}", .0.len(), preview(.0))]
+    Conflict(Vec<String>),
+}
+
+fn preview(paths: &[String]) -> String {
+    let mut s = paths.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+    if paths.len() > 5 {
+        s.push_str(", ...");
+    }
+    s
+}
+
+impl Error {
+    pub(crate) fn corrupt(key: impl Into<String>, reason: impl std::fmt::Display) -> Self {
+        Self::Corrupt {
+            key: key.into(),
+            reason: reason.to_string(),
+        }
+    }
+
+    pub(crate) fn invalid(what: &'static str, value: impl Into<String>) -> Self {
+        Self::Invalid {
+            what,
+            value: value.into(),
+        }
+    }
+}

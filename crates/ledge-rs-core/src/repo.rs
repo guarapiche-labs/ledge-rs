@@ -1,0 +1,862 @@
+//! The repository: branches, staging, commit, diff and merge.
+//!
+//! Everything lives in object storage under one namespace:
+//!
+//! ```text
+//! _ledge/repo.json                   settings (written last on creation)
+//! _ledge/refs/branches/<name>        BranchState, replaced only by compare-and-swap
+//! _ledge/refs/tags/<name>            TagState, create-only
+//! _ledge/commits/<id>                Commit JSON, id = BLAKE3(bytes), immutable
+//! _ledge/nodes/<id>                  tree nodes, id = BLAKE3(bytes), immutable
+//! _ledge/staging/<token>/<hash>      one StagedRecord per path per token
+//! data/<xx>/<ulid>                   object bytes, written once
+//! ```
+//!
+//! See `docs/design/0001-core-data-model.md` for the protocols and their proofs.
+
+use std::collections::{BTreeMap, BinaryHeap, HashMap};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use bytes::Bytes;
+use futures::{StreamExt, TryStreamExt};
+use object_store::ObjectStore;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use crate::entry::Entry;
+use crate::error::{Error, Result};
+use crate::id::{CommitId, TreeId};
+use crate::model::{BranchState, Commit, RepoConfig, StagedRecord, TagState};
+use crate::store::{Store, Version};
+use crate::tree::{Change, TreeConfig, Trees};
+
+const FORMAT: u32 = 1;
+const REPO_KEY: &str = "_ledge/repo.json";
+const STAGING_CONCURRENCY: usize = 64;
+const MAX_ATTEMPTS: usize = 16;
+
+/// How to resolve paths changed differently on both sides of a merge.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MergeStrategy {
+    /// Fail with [`Error::Conflict`].
+    #[default]
+    Fail,
+    /// Take the source version.
+    SourceWins,
+    /// Keep the destination version.
+    DestWins,
+}
+
+/// Options for [`Repository::merge`].
+#[derive(Clone, Debug, Default)]
+pub struct MergeOptions {
+    /// Conflict resolution.
+    pub strategy: MergeStrategy,
+    /// Commit message (a default is generated if empty).
+    pub message: String,
+    /// Commit metadata.
+    pub metadata: BTreeMap<String, String>,
+}
+
+/// Client-side options (not stored in the repository).
+#[derive(Clone, Debug)]
+pub struct RepoOptions {
+    /// Name recorded as committer.
+    pub committer: String,
+    /// Disable the write-validation step of the staging protocol.
+    ///
+    /// **Unsafe.** Exists only so experiments can show the write loss that
+    /// validation prevents. Never enable it outside tests.
+    #[doc(hidden)]
+    pub unsafe_skip_write_validation: bool,
+}
+
+impl Default for RepoOptions {
+    fn default() -> Self {
+        Self {
+            committer: "ledge".into(),
+            unsafe_skip_write_validation: false,
+        }
+    }
+}
+
+/// What a ref resolved to.
+#[derive(Clone, Debug)]
+enum Resolved {
+    Branch(BranchState),
+    Commit(CommitId),
+}
+
+/// A ledge repository in one storage namespace.
+#[derive(Debug, Clone)]
+pub struct Repository {
+    inner: Arc<Inner>,
+}
+
+#[derive(Debug)]
+struct Inner {
+    store: Store,
+    trees: Trees,
+    config: RepoConfig,
+    opts: RepoOptions,
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+fn new_token() -> String {
+    ulid::Ulid::new().to_string().to_lowercase()
+}
+
+fn to_json<T: Serialize>(v: &T) -> Bytes {
+    Bytes::from(serde_json::to_vec(v).expect("serializable"))
+}
+
+fn from_json<T: DeserializeOwned>(b: &[u8], key: &str) -> Result<T> {
+    serde_json::from_slice(b).map_err(|e| Error::corrupt(key, e))
+}
+
+fn branch_key(name: &str) -> String {
+    format!("_ledge/refs/branches/{name}")
+}
+
+fn tag_key(name: &str) -> String {
+    format!("_ledge/refs/tags/{name}")
+}
+
+fn commit_key(id: &CommitId) -> String {
+    format!("_ledge/commits/{id}")
+}
+
+fn staging_prefix(token: &str) -> String {
+    format!("_ledge/staging/{token}/")
+}
+
+fn staging_key(token: &str, path: &str) -> String {
+    // Hashing keeps keys short (S3 caps keys at 1024 bytes) and spreads load.
+    let h = blake3::hash(path.as_bytes()).to_hex();
+    format!("{}{}", staging_prefix(token), &h[..40])
+}
+
+fn validate_name(what: &'static str, name: &str) -> Result<()> {
+    let ok = !name.is_empty()
+        && name.len() <= 128
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        && !name.starts_with(['.', '-']);
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::invalid(what, name))
+    }
+}
+
+fn validate_path(path: &str) -> Result<()> {
+    if path.is_empty() || path.len() > 4096 || path.starts_with('/') || path.contains('\0') {
+        return Err(Error::invalid("path", path));
+    }
+    Ok(())
+}
+
+impl Repository {
+    /// Create a repository in `store` under the namespace `root`.
+    pub async fn create(
+        store: Arc<dyn ObjectStore>,
+        root: &str,
+        default_branch: &str,
+        tree: TreeConfig,
+        opts: RepoOptions,
+    ) -> Result<Self> {
+        Self::create_on(Store::new(store, root), default_branch, tree, opts).await
+    }
+
+    /// Like [`Repository::create`], on an already-configured [`Store`].
+    pub async fn create_on(
+        store: Store,
+        default_branch: &str,
+        tree: TreeConfig,
+        opts: RepoOptions,
+    ) -> Result<Self> {
+        validate_name("branch name", default_branch)?;
+        if store.get(REPO_KEY).await?.is_some() {
+            return Err(Error::AlreadyExists("repository".into()));
+        }
+        let config = RepoConfig {
+            format: FORMAT,
+            default_branch: default_branch.into(),
+            tree,
+            created_ms: now_ms(),
+        };
+        let repo = Self::from_parts(store, config, opts);
+        // Initial commit and branch first, settings last: the repository only
+        // becomes visible once everything it points to exists.
+        let empty = repo.inner.trees.empty().await?;
+        let commit = repo
+            .write_commit(Commit {
+                format: FORMAT,
+                parents: vec![],
+                tree: empty,
+                generation: 1,
+                message: "Repository created".into(),
+                committer: repo.inner.opts.committer.clone(),
+                time_ms: now_ms(),
+                metadata: BTreeMap::new(),
+            })
+            .await?;
+        repo.create_branch_at(default_branch, commit).await?;
+        if !repo
+            .inner
+            .store
+            .put_if_absent(REPO_KEY, to_json(&repo.inner.config))
+            .await?
+        {
+            return Err(Error::AlreadyExists("repository".into()));
+        }
+        Ok(repo)
+    }
+
+    /// Open an existing repository.
+    pub async fn open(store: Arc<dyn ObjectStore>, root: &str, opts: RepoOptions) -> Result<Self> {
+        Self::open_on(Store::new(store, root), opts).await
+    }
+
+    /// Like [`Repository::open`], on an already-configured [`Store`].
+    pub async fn open_on(store: Store, opts: RepoOptions) -> Result<Self> {
+        let (bytes, _) = store
+            .get(REPO_KEY)
+            .await?
+            .ok_or_else(|| Error::NotFound("repository".into()))?;
+        let config: RepoConfig = from_json(&bytes, REPO_KEY)?;
+        if config.format != FORMAT {
+            return Err(Error::corrupt(
+                REPO_KEY,
+                format!("unsupported format {}", config.format),
+            ));
+        }
+        Ok(Self::from_parts(store, config, opts))
+    }
+
+    fn from_parts(store: Store, config: RepoConfig, opts: RepoOptions) -> Self {
+        let trees = Trees::new(store.clone(), config.tree);
+        Self {
+            inner: Arc::new(Inner {
+                store,
+                trees,
+                config,
+                opts,
+            }),
+        }
+    }
+
+    /// Repository settings.
+    #[must_use]
+    pub fn config(&self) -> &RepoConfig {
+        &self.inner.config
+    }
+
+    /// The underlying store (request counters live here).
+    #[must_use]
+    pub fn store(&self) -> &Store {
+        &self.inner.store
+    }
+
+    /// Tree access (for experiments and tooling).
+    #[must_use]
+    pub fn trees(&self) -> &Trees {
+        &self.inner.trees
+    }
+
+    // ---- commits -------------------------------------------------------
+
+    async fn write_commit(&self, c: Commit) -> Result<CommitId> {
+        let bytes = to_json(&c);
+        let id = CommitId::of(&bytes);
+        self.inner
+            .store
+            .put_if_absent(&commit_key(&id), bytes)
+            .await?;
+        Ok(id)
+    }
+
+    /// Read a commit.
+    pub async fn commit_info(&self, id: CommitId) -> Result<Commit> {
+        let key = commit_key(&id);
+        let (bytes, _) = self
+            .inner
+            .store
+            .get(&key)
+            .await?
+            .ok_or_else(|| Error::NotFound(format!("commit {id}")))?;
+        if CommitId::of(&bytes) != id {
+            return Err(Error::corrupt(key, "content hash mismatch"));
+        }
+        from_json(&bytes, &key)
+    }
+
+    /// First-parent history from `reference`, newest first.
+    pub async fn log(&self, reference: &str, limit: usize) -> Result<Vec<(CommitId, Commit)>> {
+        let mut id = self.resolve(reference).await?;
+        let mut out = Vec::new();
+        while out.len() < limit {
+            let c = self.commit_info(id).await?;
+            let next = c.parents.first().copied();
+            out.push((id, c));
+            match next {
+                Some(p) => id = p,
+                None => break,
+            }
+        }
+        Ok(out)
+    }
+
+    // ---- refs ----------------------------------------------------------
+
+    async fn read_branch(&self, name: &str) -> Result<Option<(BranchState, Version)>> {
+        let key = branch_key(name);
+        match self.inner.store.get(&key).await? {
+            Some((b, v)) => Ok(Some((from_json(&b, &key)?, v))),
+            None => Ok(None),
+        }
+    }
+
+    async fn branch(&self, name: &str) -> Result<(BranchState, Version)> {
+        self.read_branch(name)
+            .await?
+            .ok_or_else(|| Error::NotFound(format!("branch {name}")))
+    }
+
+    async fn cas_branch(
+        &self,
+        name: &str,
+        new: &BranchState,
+        expected: &Version,
+    ) -> Result<Option<Version>> {
+        self.inner
+            .store
+            .put_if_match(&branch_key(name), to_json(new), expected)
+            .await
+    }
+
+    /// Current state of a branch.
+    pub async fn branch_state(&self, name: &str) -> Result<BranchState> {
+        Ok(self.branch(name).await?.0)
+    }
+
+    async fn create_branch_at(&self, name: &str, commit: CommitId) -> Result<()> {
+        validate_name("branch name", name)?;
+        let state = BranchState {
+            commit,
+            staging: new_token(),
+            sealed: vec![],
+            seq: 0,
+        };
+        if self
+            .inner
+            .store
+            .put_if_absent(&branch_key(name), to_json(&state))
+            .await?
+        {
+            Ok(())
+        } else {
+            Err(Error::AlreadyExists(format!("branch {name}")))
+        }
+    }
+
+    /// Create branch `name` pointing at the commit `from` resolves to.
+    /// Zero-copy: only a ref is written. Uncommitted changes on `from` are not carried over.
+    pub async fn create_branch(&self, name: &str, from: &str) -> Result<CommitId> {
+        let commit = self.resolve(from).await?;
+        self.create_branch_at(name, commit).await?;
+        Ok(commit)
+    }
+
+    /// Delete a branch. Its uncommitted changes are discarded.
+    pub async fn delete_branch(&self, name: &str) -> Result<()> {
+        if name == self.inner.config.default_branch {
+            return Err(Error::invalid("branch to delete (default branch)", name));
+        }
+        self.branch(name).await?;
+        self.inner.store.delete(&branch_key(name)).await
+    }
+
+    /// Branch names.
+    pub async fn branches(&self) -> Result<Vec<String>> {
+        let prefix = "_ledge/refs/branches/";
+        let mut names: Vec<_> = self
+            .inner
+            .store
+            .list(prefix)
+            .await?
+            .into_iter()
+            .filter_map(|k| k.strip_prefix(prefix).map(str::to_owned))
+            .collect();
+        names.sort();
+        Ok(names)
+    }
+
+    /// Create tag `name` at the commit `reference` resolves to.
+    pub async fn create_tag(&self, name: &str, reference: &str) -> Result<CommitId> {
+        validate_name("tag name", name)?;
+        let commit = self.resolve(reference).await?;
+        if self
+            .inner
+            .store
+            .put_if_absent(&tag_key(name), to_json(&TagState { commit }))
+            .await?
+        {
+            Ok(commit)
+        } else {
+            Err(Error::AlreadyExists(format!("tag {name}")))
+        }
+    }
+
+    async fn resolve_full(&self, reference: &str) -> Result<Resolved> {
+        if validate_name("ref", reference).is_ok() {
+            if let Some((s, _)) = self.read_branch(reference).await? {
+                return Ok(Resolved::Branch(s));
+            }
+            let key = tag_key(reference);
+            if let Some((b, _)) = self.inner.store.get(&key).await? {
+                let t: TagState = from_json(&b, &key)?;
+                return Ok(Resolved::Commit(t.commit));
+            }
+        }
+        if let Ok(id) = reference.parse::<CommitId>() {
+            self.commit_info(id).await?;
+            return Ok(Resolved::Commit(id));
+        }
+        Err(Error::NotFound(format!("ref {reference}")))
+    }
+
+    /// Resolve a branch, tag or full commit id to a commit.
+    pub async fn resolve(&self, reference: &str) -> Result<CommitId> {
+        Ok(match self.resolve_full(reference).await? {
+            Resolved::Branch(s) => s.commit,
+            Resolved::Commit(c) => c,
+        })
+    }
+
+    // ---- staging: writes -------------------------------------------------
+
+    /// Write `bytes` to `path` on `branch` (uncommitted until [`Repository::commit`]).
+    pub async fn put(&self, branch: &str, path: &str, bytes: Bytes) -> Result<Entry> {
+        validate_path(path)?;
+        let id = ulid::Ulid::new().to_string().to_lowercase();
+        let shard = &blake3::hash(id.as_bytes()).to_hex()[..2];
+        let address = format!("data/{shard}/{id}");
+        let entry = Entry {
+            checksum: blake3::hash(&bytes).to_hex().to_string(),
+            size: bytes.len() as u64,
+            address: address.clone(),
+            content_type: None,
+            mtime_ms: now_ms(),
+            metadata: BTreeMap::new(),
+        };
+        // Data first: a staged record must never point at missing bytes.
+        self.inner.store.put(&address, bytes).await?;
+        self.stage(branch, path, Some(entry.clone())).await?;
+        Ok(entry)
+    }
+
+    /// Record an entry whose bytes are already stored at `entry.address`
+    /// (e.g. uploaded directly to the object store).
+    pub async fn put_entry(&self, branch: &str, path: &str, entry: Entry) -> Result<()> {
+        validate_path(path)?;
+        self.stage(branch, path, Some(entry)).await
+    }
+
+    /// Delete `path` on `branch` (uncommitted until [`Repository::commit`]).
+    pub async fn delete(&self, branch: &str, path: &str) -> Result<()> {
+        validate_path(path)?;
+        self.stage(branch, path, None).await
+    }
+
+    /// The staging write protocol (design note, section "Writes"):
+    ///
+    /// 1. read the branch, note its current token `T`;
+    /// 2. write the record under `T` (last writer wins per path);
+    /// 3. re-read the branch: if `T` is still current, the write is
+    ///    guaranteed to be seen by any commit that seals `T` later, so it is
+    ///    acknowledged. Otherwise a commit may have missed it: retry on the
+    ///    new token. Re-writing an already-committed record is a no-op.
+    async fn stage(&self, branch: &str, path: &str, entry: Option<Entry>) -> Result<()> {
+        let record = to_json(&StagedRecord {
+            path: path.into(),
+            entry,
+        });
+        for _ in 0..MAX_ATTEMPTS {
+            let (state, _) = self.branch(branch).await?;
+            let token = state.staging;
+            self.inner
+                .store
+                .put(&staging_key(&token, path), record.clone())
+                .await?;
+            if self.inner.opts.unsafe_skip_write_validation {
+                return Ok(());
+            }
+            let (now, _) = self.branch(branch).await?;
+            if now.staging == token {
+                return Ok(());
+            }
+        }
+        Err(Error::ConcurrentUpdate(branch.into()))
+    }
+
+    // ---- staging: reads --------------------------------------------------
+
+    async fn staged_lookup(
+        &self,
+        state: &BranchState,
+        path: &str,
+    ) -> Result<Option<Option<Entry>>> {
+        for token in state.tokens() {
+            let key = staging_key(&token, path);
+            if let Some((b, _)) = self.inner.store.get(&key).await? {
+                let rec: StagedRecord = from_json(&b, &key)?;
+                return Ok(Some(rec.entry));
+            }
+        }
+        Ok(None)
+    }
+
+    /// All records under `tokens` (newest first); newer tokens win.
+    async fn read_staged(&self, tokens: &[String]) -> Result<BTreeMap<String, Option<Entry>>> {
+        let mut out = BTreeMap::new();
+        for token in tokens.iter().rev() {
+            let keys = self.inner.store.list(&staging_prefix(token)).await?;
+            let recs: Vec<StagedRecord> =
+                futures::stream::iter(keys.into_iter().map(|k| async move {
+                    let (b, _) = self
+                        .inner
+                        .store
+                        .get(&k)
+                        .await?
+                        .ok_or_else(|| Error::NotFound(k.clone()))?;
+                    from_json::<StagedRecord>(&b, &k)
+                }))
+                .buffer_unordered(STAGING_CONCURRENCY)
+                .try_collect()
+                .await?;
+            for r in recs {
+                out.insert(r.path, r.entry);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Entry at `path` on `reference` (branch: including uncommitted changes).
+    pub async fn stat(&self, reference: &str, path: &str) -> Result<Option<Entry>> {
+        validate_path(path)?;
+        match self.resolve_full(reference).await? {
+            Resolved::Branch(state) => {
+                if let Some(staged) = self.staged_lookup(&state, path).await? {
+                    return Ok(staged);
+                }
+                let c = self.commit_info(state.commit).await?;
+                self.inner.trees.get(c.tree, path).await
+            }
+            Resolved::Commit(id) => {
+                let c = self.commit_info(id).await?;
+                self.inner.trees.get(c.tree, path).await
+            }
+        }
+    }
+
+    /// Bytes at `path` on `reference`, or `None` if absent.
+    pub async fn get(&self, reference: &str, path: &str) -> Result<Option<Bytes>> {
+        let Some(entry) = self.stat(reference, path).await? else {
+            return Ok(None);
+        };
+        let (b, _) = self
+            .inner
+            .store
+            .get(&entry.address)
+            .await?
+            .ok_or_else(|| Error::NotFound(format!("data for {path} at {}", entry.address)))?;
+        Ok(Some(b))
+    }
+
+    /// Entries under `prefix` on `reference` (branch: including uncommitted changes).
+    pub async fn list(&self, reference: &str, prefix: &str) -> Result<Vec<(String, Entry)>> {
+        let (tree, staged) = match self.resolve_full(reference).await? {
+            Resolved::Branch(state) => {
+                let c = self.commit_info(state.commit).await?;
+                (c.tree, self.read_staged(&state.tokens()).await?)
+            }
+            Resolved::Commit(id) => (self.commit_info(id).await?.tree, BTreeMap::new()),
+        };
+        let mut merged: BTreeMap<String, Entry> = self
+            .inner
+            .trees
+            .scan(tree, prefix)
+            .await?
+            .into_iter()
+            .collect();
+        for (k, e) in staged.into_iter().filter(|(k, _)| k.starts_with(prefix)) {
+            match e {
+                Some(e) => merged.insert(k, e),
+                None => merged.remove(&k),
+            };
+        }
+        Ok(merged.into_iter().collect())
+    }
+
+    /// Uncommitted changes on `branch`, relative to its head commit.
+    pub async fn uncommitted(&self, branch: &str) -> Result<Vec<Change>> {
+        let (state, _) = self.branch(branch).await?;
+        let tree = self.commit_info(state.commit).await?.tree;
+        let staged = self.read_staged(&state.tokens()).await?;
+        let mut out = Vec::new();
+        for (path, right) in staged {
+            let left = self.inner.trees.get(tree, &path).await?;
+            let same = match (&left, &right) {
+                (Some(a), Some(b)) => a.same_as(b),
+                (None, None) => true,
+                _ => false,
+            };
+            if !same {
+                out.push(Change { path, left, right });
+            }
+        }
+        Ok(out)
+    }
+
+    // ---- commit ----------------------------------------------------------
+
+    /// Commit the uncommitted changes on `branch` (protocol: design note, "Commit").
+    ///
+    /// 1. **Seal**: CAS the branch to a fresh staging token, moving the old
+    ///    one to `sealed`. New writes go to the fresh token from now on.
+    /// 2. **Build**: read our sealed tokens, apply their records to the head
+    ///    tree, write the commit.
+    /// 3. **Publish**: CAS the branch to the new commit, removing the
+    ///    committed tokens from `sealed`.
+    /// 4. **Rebase on conflict**: if the branch moved (another commit sealed
+    ///    or published, or a merge landed), re-read it, keep only *our* tokens
+    ///    that are still sealed, rebuild on the new head and publish again.
+    ///
+    /// Tokens leave `sealed` only through a successful publish that included
+    /// them, so nothing is ever lost. `sealed` is newest-first and every
+    /// publish removes an oldest-first suffix, so newer writes always win.
+    pub async fn commit(
+        &self,
+        branch: &str,
+        message: &str,
+        metadata: BTreeMap<String, String>,
+    ) -> Result<CommitId> {
+        // 1. seal (retrying is safe: sealing never drops a token)
+        let (mut state, mut version) = 'seal: {
+            for _ in 0..MAX_ATTEMPTS {
+                let (s, v) = self.branch(branch).await?;
+                let mut next = s.clone();
+                next.sealed.insert(0, s.staging.clone());
+                next.staging = new_token();
+                next.seq += 1;
+                if let Some(v2) = self.cas_branch(branch, &next, &v).await? {
+                    break 'seal (next, v2);
+                }
+            }
+            return Err(Error::ConcurrentUpdate(branch.into()));
+        };
+        let mine = state.sealed.clone();
+
+        for _ in 0..MAX_ATTEMPTS {
+            // Our tokens that nobody has committed yet.
+            let remaining: Vec<String> = state
+                .sealed
+                .iter()
+                .filter(|t| mine.contains(t))
+                .cloned()
+                .collect();
+            if remaining.is_empty() {
+                // A concurrent commit already published everything we sealed.
+                return Ok(state.commit);
+            }
+            // 2. build
+            let head = self.commit_info(state.commit).await?;
+            let staged = self.read_staged(&remaining).await?;
+            let tree = self.inner.trees.apply(head.tree, staged).await?;
+            let mut publish = state.clone();
+            publish.sealed.retain(|t| !remaining.contains(t));
+            publish.seq += 1;
+            let id = if tree == head.tree {
+                None // only no-op changes: drop the tokens, keep the head
+            } else {
+                let id = self
+                    .write_commit(Commit {
+                        format: FORMAT,
+                        parents: vec![state.commit],
+                        tree,
+                        generation: head.generation + 1,
+                        message: message.into(),
+                        committer: self.inner.opts.committer.clone(),
+                        time_ms: now_ms(),
+                        metadata: metadata.clone(),
+                    })
+                    .await?;
+                publish.commit = id;
+                Some(id)
+            };
+            // 3. publish
+            if self.cas_branch(branch, &publish, &version).await?.is_some() {
+                // Committed tokens are now garbage; deleting them is left to GC.
+                return id.ok_or_else(|| Error::NoChanges(branch.into()));
+            }
+            // 4. rebase: the branch moved; start again from its current state.
+            (state, version) = self.branch(branch).await?;
+        }
+        Err(Error::ConcurrentUpdate(branch.into()))
+    }
+
+    // ---- diff and merge ----------------------------------------------------
+
+    /// Committed differences between two refs (uncommitted changes are ignored).
+    pub async fn diff(&self, left: &str, right: &str) -> Result<Vec<Change>> {
+        let (l, r) = futures::try_join!(self.resolve(left), self.resolve(right))?;
+        let (lc, rc) = futures::try_join!(self.commit_info(l), self.commit_info(r))?;
+        self.inner.trees.diff(lc.tree, rc.tree).await
+    }
+
+    /// Best common ancestor of two commits (highest generation; one of them
+    /// if there are several, as in criss-cross histories).
+    pub async fn merge_base(&self, a: CommitId, b: CommitId) -> Result<Option<CommitId>> {
+        const A: u8 = 1;
+        const B: u8 = 2;
+        if a == b {
+            return Ok(Some(a));
+        }
+        let mut flags: HashMap<CommitId, u8> = HashMap::new();
+        let mut heap = BinaryHeap::new();
+        for (id, f) in [(a, A), (b, B)] {
+            let c = self.commit_info(id).await?;
+            *flags.entry(id).or_default() |= f;
+            heap.push((c.generation, id));
+        }
+        while let Some((_, id)) = heap.pop() {
+            let f = flags[&id];
+            if f == A | B {
+                return Ok(Some(id));
+            }
+            let c = self.commit_info(id).await?;
+            for p in c.parents {
+                let pf = flags.entry(p).or_default();
+                if *pf | f != *pf {
+                    *pf |= f;
+                    let pc = self.commit_info(p).await?;
+                    heap.push((pc.generation, p));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Merge `source` (any ref) into branch `dest`, creating a merge commit
+    /// whose parents are `[dest head, source]`.
+    ///
+    /// Three-way merge over the merge base, by whole paths (design note,
+    /// "Merge"). Retries automatically if `dest` moves while merging.
+    pub async fn merge(&self, source: &str, dest: &str, opts: &MergeOptions) -> Result<CommitId> {
+        let src = self.resolve(source).await?;
+        for _ in 0..MAX_ATTEMPTS {
+            let (state, version) = self.branch(dest).await?;
+            if !self.uncommitted(dest).await?.is_empty() {
+                return Err(Error::DestinationDirty(dest.into()));
+            }
+            let dest_head = state.commit;
+            let base = self.merge_base(src, dest_head).await?.ok_or_else(|| {
+                Error::NothingToMerge(format!("{source} and {dest} share no history"))
+            })?;
+            if base == src {
+                return Err(Error::NothingToMerge(format!(
+                    "{dest} already contains {source}"
+                )));
+            }
+            let (bc, sc, dc) = futures::try_join!(
+                self.commit_info(base),
+                self.commit_info(src),
+                self.commit_info(dest_head)
+            )?;
+            let changes = self
+                .three_way(bc.tree, sc.tree, dc.tree, opts.strategy)
+                .await?;
+            let tree = self.inner.trees.apply(dc.tree, changes).await?;
+            let message = if opts.message.is_empty() {
+                format!("Merge {source} into {dest}")
+            } else {
+                opts.message.clone()
+            };
+            let id = self
+                .write_commit(Commit {
+                    format: FORMAT,
+                    parents: vec![dest_head, src],
+                    tree,
+                    generation: dc.generation.max(sc.generation) + 1,
+                    message,
+                    committer: self.inner.opts.committer.clone(),
+                    time_ms: now_ms(),
+                    metadata: opts.metadata.clone(),
+                })
+                .await?;
+            let mut next = state.clone();
+            next.commit = id;
+            next.seq += 1;
+            if self.cas_branch(dest, &next, &version).await?.is_some() {
+                return Ok(id);
+            }
+            // dest moved: recompute against its new head.
+        }
+        Err(Error::ConcurrentUpdate(dest.into()))
+    }
+
+    /// Changes to apply to the destination tree. Rules (per path, by identity):
+    /// unchanged on one side -> take the other; changed the same way -> keep;
+    /// changed differently (incl. change vs delete) -> conflict / strategy.
+    async fn three_way(
+        &self,
+        base: TreeId,
+        src: TreeId,
+        dst: TreeId,
+        strategy: MergeStrategy,
+    ) -> Result<BTreeMap<String, Option<Entry>>> {
+        let trees = &self.inner.trees;
+        let (ds, dd) = futures::try_join!(trees.diff(base, src), trees.diff(base, dst))?;
+        let dd: HashMap<String, Option<Entry>> =
+            dd.into_iter().map(|c| (c.path, c.right)).collect();
+        let mut out = BTreeMap::new();
+        let mut conflicts = Vec::new();
+        for c in ds {
+            match dd.get(&c.path) {
+                None => {
+                    out.insert(c.path, c.right);
+                }
+                Some(d) => {
+                    let same = match (&c.right, d) {
+                        (Some(a), Some(b)) => a.same_as(b),
+                        (None, None) => true,
+                        _ => false,
+                    };
+                    if same {
+                        continue;
+                    }
+                    match strategy {
+                        MergeStrategy::Fail => conflicts.push(c.path),
+                        MergeStrategy::SourceWins => {
+                            out.insert(c.path, c.right);
+                        }
+                        MergeStrategy::DestWins => {}
+                    }
+                }
+            }
+        }
+        if conflicts.is_empty() {
+            Ok(out)
+        } else {
+            Err(Error::Conflict(conflicts))
+        }
+    }
+}
