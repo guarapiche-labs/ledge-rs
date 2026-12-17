@@ -1,0 +1,85 @@
+{{- if not .Values.storage }}
+{{- fail "values.storage is required (e.g. s3://bucket/ledge)" }}
+{{- end }}
+{{- if and (eq .Values.auth.mode "on") (not .Values.auth.oidc.issuers) (not .Values.auth.bootstrapAdmin.existingSecret) }}
+{{- fail "auth.mode=on needs auth.oidc.issuers and/or auth.bootstrapAdmin.existingSecret, otherwise nobody can log in" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "ledge.fullname" . }}
+  labels: {{- include "ledge.labels" . | nindent 4 }}
+spec:
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.replicaCount }}
+  {{- end }}
+  selector:
+    matchLabels: {{- include "ledge.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ledge.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}{{ toYaml . | nindent 8 }}{{ end }}
+      annotations:
+        {{- if .Values.metrics.enabled }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ .Values.metrics.port | quote }}
+        {{- end }}
+        {{- with .Values.podAnnotations }}{{ toYaml . | nindent 8 }}{{ end }}
+    spec:
+      serviceAccountName: {{ include "ledge.serviceAccountName" . }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      containers:
+        - name: ledge-server
+          image: {{ include "ledge.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
+          ports:
+            - {name: http, containerPort: 8080, protocol: TCP}
+            {{- if .Values.metrics.enabled }}
+            - {name: metrics, containerPort: {{ .Values.metrics.port }}, protocol: TCP}
+            {{- end }}
+          env:
+            - {name: LEDGE_STORAGE, value: {{ .Values.storage | quote }}}
+            - {name: LEDGE_LISTEN, value: "0.0.0.0:8080"}
+            - {name: LEDGE_METRICS_LISTEN, value: {{ printf "0.0.0.0:%v" .Values.metrics.port | quote }}}
+            - {name: LEDGE_AUTH_MODE, value: {{ .Values.auth.mode | quote }}}
+            - {name: LEDGE_LOG_FORMAT, value: {{ .Values.logFormat | quote }}}
+            {{- with .Values.auth.oidc.issuers }}
+            - {name: LEDGE_OIDC_ISSUERS, value: {{ join "," . | quote }}}
+            - {name: LEDGE_OIDC_AUDIENCE, value: {{ required "auth.oidc.audience is required with OIDC issuers" $.Values.auth.oidc.audience | quote }}}
+            - {name: LEDGE_OIDC_NAME_CLAIM, value: {{ $.Values.auth.oidc.nameClaim | quote }}}
+            {{- end }}
+            {{- with .Values.auth.admins }}
+            - {name: LEDGE_ADMINS, value: {{ join "," . | quote }}}
+            {{- end }}
+            {{- with .Values.auth.bootstrapAdmin.existingSecret }}
+            - {name: LEDGE_BOOTSTRAP_ADMIN_NAME, value: {{ $.Values.auth.bootstrapAdmin.name | quote }}}
+            - name: LEDGE_BOOTSTRAP_ADMIN_KEY_ID
+              valueFrom: {secretKeyRef: {name: {{ . }}, key: {{ $.Values.auth.bootstrapAdmin.keyIdKey }}}}
+            - name: LEDGE_BOOTSTRAP_ADMIN_SECRET
+              valueFrom: {secretKeyRef: {name: {{ . }}, key: {{ $.Values.auth.bootstrapAdmin.secretKey }}}}
+            {{- end }}
+            {{- include "ledge.s3Env" . | nindent 12 }}
+            {{- with .Values.extraEnv }}{{ toYaml . | nindent 12 }}{{ end }}
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+            failureThreshold: 3
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}

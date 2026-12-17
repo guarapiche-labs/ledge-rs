@@ -1,6 +1,6 @@
 # 0002: The ledge service (HTTP API, auth, Kubernetes)
 
-- **Status:** Accepted (PR #6). Implemented: HTTP API (PR #9), identity and authentication (PR #10), the `Repo` interface with embedded and HTTP backends (Rust `ledge-rs-client`, Python `Repository.connect`, CLI `LEDGE_REPO=https://…`; step 4). Pending: OpenAPI document, packaging (step 5).
+- **Status:** Accepted (PR #6). Implemented: HTTP API (PR #9), identity and authentication (PR #10), the `Repo` interface with embedded and HTTP backends (Rust `ledge-rs-client`, Python `Repository.connect`, CLI `LEDGE_REPO=https://…`; step 4). Packaging (step 5): Dockerfile, Helm chart, kind end-to-end test, GHCR publishing. Pending: OpenAPI document.
 - **Date:** 2026-12-17
 - **Crates:** `ledge-rs-server` (new), `ledge-rs-client` (new), `ledge-rs-core`, `ledge-rs-py`, `ledge-rs-cli`
 - **Decisions this builds on** (2026-12-17, Gian):

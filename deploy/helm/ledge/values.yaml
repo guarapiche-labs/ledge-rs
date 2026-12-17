@@ -1,0 +1,111 @@
+# ledge-server Helm values. All state lives in object storage; pods are stateless.
+
+image:
+  repository: ghcr.io/gfvioli/ledge-rs
+  # Defaults to the chart's appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+replicaCount: 2
+
+# Required. Where repositories live: s3://bucket/prefix (or a path for single-node tests).
+storage: ""
+
+# S3 settings (standard AWS SDK environment variables). On EKS/GKE prefer
+# workload identity via serviceAccount.annotations instead of static keys.
+s3:
+  endpoint: ""          # AWS_ENDPOINT_URL, e.g. http://rustfs:9000 for S3-compatible stores
+  region: us-east-1
+  allowHttp: false
+  # Secret with keys AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY (optional).
+  existingSecret: ""
+
+auth:
+  # "on" (OIDC and/or access keys) or "none" (local development only).
+  mode: "on"
+  oidc:
+    issuers: []         # e.g. [https://accounts.google.com]
+    audience: ""
+    nameClaim: email
+  # OIDC principal names that are admins.
+  admins: []
+  bootstrapAdmin:
+    # Secret holding the first admin's access key (create it yourself):
+    #   kubectl create secret generic ledge-admin --from-literal=key-id=LK... --from-literal=secret=...
+    existingSecret: ""
+    keyIdKey: key-id
+    secretKey: secret
+    name: admin
+
+logFormat: json
+extraEnv: []
+
+service:
+  type: ClusterIP
+  port: 8080
+
+metrics:
+  enabled: true
+  port: 9090
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: ledge.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}       # e.g. eks.amazonaws.com/role-arn for IRSA
+
+podAnnotations: {}
+podLabels: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    memory: 512Mi
+
+terminationGracePeriodSeconds: 30
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+
+# Garbage collection CronJob: one container per repository, run as the
+# bootstrap admin (GC is admin-only).
+gc:
+  enabled: false
+  schedule: "17 3 * * *"
+  grace: 24h
+  repositories: []
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

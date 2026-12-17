@@ -1,0 +1,132 @@
+name: Kubernetes
+
+# Image, Helm chart and an end-to-end test on a kind cluster.
+# Cost note (private repo, ~2,000 free Linux minutes/month): the e2e job does a
+# release build (~10-15 min), so on pull requests it only runs when packaging
+# changes; every push to main runs everything and publishes the image.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - "deploy/**"
+      - .github/workflows/k8s.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  chart:
+    name: Helm chart (lint + schema)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: azure/setup-helm@v5.1.0
+      - name: Lint and validate rendered manifests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          helm lint deploy/helm/ledge --set storage=s3://b/ledge --set auth.bootstrapAdmin.existingSecret=adm
+          gh release download v0.8.0 -R yannh/kubeconform -p kubeconform-linux-amd64.tar.gz -D /tmp/kc
+          tar xzf /tmp/kc/kubeconform-linux-amd64.tar.gz -C /tmp/kc
+          helm template t deploy/helm/ledge --set storage=s3://b/x --set auth.bootstrapAdmin.existingSecret=adm \
+            --set gc.enabled=true --set 'gc.repositories={a,b}' --set ingress.enabled=true \
+            --set autoscaling.enabled=true --set 'auth.oidc.issuers={https://idp.example.com}' \
+            --set auth.oidc.audience=ledge \
+            | /tmp/kc/kubeconform -strict -summary -kubernetes-version 1.33.0
+          # misconfigurations must be refused
+          ! helm template t deploy/helm/ledge 2>/dev/null
+          ! helm template t deploy/helm/ledge --set storage=s3://b/x 2>/dev/null
+
+  e2e:
+    name: End-to-end on kind
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4.4.1
+      - name: Build image (amd64)
+        uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: ${{ env.IMAGE }}:e2e
+          cache-from: type=gha,scope=e2e
+          cache-to: type=gha,scope=e2e,mode=max
+      - uses: helm/kind-action@v1.15.2
+        with:
+          cluster_name: ledge
+      - uses: azure/setup-helm@v5.1.0
+      - name: Load image and extract the shipped CLI
+        run: |
+          kind load docker-image "$IMAGE:e2e" --name ledge
+          id="$(docker create "$IMAGE:e2e")"
+          docker cp "$id:/usr/local/bin/ledge" /tmp/ledge
+          docker rm "$id"
+      - name: Run end-to-end test
+        run: IMAGE="$IMAGE:e2e" LEDGE=/tmp/ledge deploy/e2e/run.sh
+      - name: Diagnostics on failure
+        if: failure()
+        run: |
+          kubectl get pods -A -o wide
+          kubectl describe pods -l app.kubernetes.io/name=ledge | tail -60
+          kubectl logs -l app.kubernetes.io/name=ledge --tail=100 --prefix || true
+          kubectl logs deploy/rustfs --tail=50 || true
+
+  publish:
+    name: Publish image and chart
+    if: github.event_name == 'push'
+    needs: [chart, e2e]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4.4.1
+      - uses: docker/login-action@v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: meta
+        uses: docker/metadata-action@v6.2.0
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=sha,prefix=sha-
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+      - name: Build and push (amd64 + arm64, cross-compiled)
+        uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: mode=max
+          sbom: true
+          cache-from: type=gha,scope=publish
+          cache-to: type=gha,scope=publish,mode=max
+      - uses: azure/setup-helm@v5.1.0
+        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Push Helm chart (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          helm registry login ghcr.io -u "${{ github.actor }}" -p "${{ github.token }}"
+          helm package deploy/helm/ledge --version "${GITHUB_REF_NAME#v}" --app-version "${GITHUB_REF_NAME#v}"
+          helm push ledge-*.tgz "oci://ghcr.io/${{ github.repository_owner }}/charts"

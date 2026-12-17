@@ -1,0 +1,39 @@
+{{- if .Values.gc.enabled }}
+{{- if not .Values.auth.bootstrapAdmin.existingSecret }}
+{{- fail "gc.enabled needs auth.bootstrapAdmin.existingSecret (GC is admin-only)" }}
+{{- end }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "ledge.fullname" . }}-gc
+  labels: {{- include "ledge.labels" . | nindent 4 }}
+spec:
+  schedule: {{ .Values.gc.schedule | quote }}
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        metadata:
+          labels: {{- include "ledge.selectorLabels" . | nindent 12 }}
+        spec:
+          restartPolicy: Never
+          serviceAccountName: {{ include "ledge.serviceAccountName" . }}
+          securityContext: {{- toYaml .Values.podSecurityContext | nindent 12 }}
+          containers:
+            {{- range .Values.gc.repositories }}
+            - name: gc-{{ . }}
+              image: {{ include "ledge.image" $ }}
+              imagePullPolicy: {{ $.Values.image.pullPolicy }}
+              securityContext: {{- toYaml $.Values.securityContext | nindent 16 }}
+              command: ["/usr/local/bin/ledge"]
+              args: ["--json", "gc", "--delete", "--grace", {{ $.Values.gc.grace | quote }}]
+              env:
+                - name: LEDGE_REPO
+                  value: {{ printf "http://%s:%v/%s" (include "ledge.fullname" $) $.Values.service.port . | quote }}
+                - name: LEDGE_ACCESS_KEY_ID
+                  valueFrom: {secretKeyRef: {name: {{ $.Values.auth.bootstrapAdmin.existingSecret }}, key: {{ $.Values.auth.bootstrapAdmin.keyIdKey }}}}
+                - name: LEDGE_SECRET_ACCESS_KEY
+                  valueFrom: {secretKeyRef: {name: {{ $.Values.auth.bootstrapAdmin.existingSecret }}, key: {{ $.Values.auth.bootstrapAdmin.secretKey }}}}
+            {{- end }}
+{{- end }}

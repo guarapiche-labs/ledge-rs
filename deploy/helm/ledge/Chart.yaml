@@ -1,0 +1,12 @@
+apiVersion: v2
+name: ledge
+description: ledge-rs — git-style version control for data lakes (stateless HTTP service over object storage)
+type: application
+version: 0.0.1
+appVersion: "0.0.1"
+home: https://github.com/gfvioli/ledge-rs
+sources:
+  - https://github.com/gfvioli/ledge-rs
+keywords: [data-lake, version-control, s3, lakefs-compatible]
+annotations:
+  licenses: MIT OR Apache-2.0

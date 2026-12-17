@@ -1,0 +1,9 @@
+ledge-server is running in {{ .Release.Namespace }} as {{ include "ledge.fullname" . }} ({{ .Values.replicaCount }} replicas, storage {{ .Values.storage }}).
+
+Reach it locally:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "ledge.fullname" . }} 8080:{{ .Values.service.port }}
+  curl -u "$KEY_ID:$SECRET" http://localhost:8080/api/v1/whoami
+{{- if eq .Values.auth.mode "none" }}
+
+WARNING: auth.mode=none — every caller is an admin. Local development only.
+{{- end }}

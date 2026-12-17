@@ -84,6 +84,8 @@ curl -XPOST localhost:8080/api/v1/repos/sales/branches/run-1/commits -H 'content
 curl -XPOST localhost:8080/api/v1/repos/sales/branches/main/merge   -H 'content-type: application/json' -d '{"source":"run-1"}'
 ```
 
+On Kubernetes, use the Helm chart (`deploy/helm/ledge`, image `ghcr.io/gfvioli/ledge-rs`); see [docs/deploying.md](docs/deploying.md).
+
 With `--auth on`, callers authenticate with OIDC bearer tokens (`--oidc-issuer`, `--oidc-audience`, `--admins`) and/or access keys of service principals (HTTP Basic). The first admin comes from `LEDGE_BOOTSTRAP_ADMIN_KEY_ID` / `LEDGE_BOOTSTRAP_ADMIN_SECRET`:
 
 ```sh

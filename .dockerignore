@@ -1,0 +1,9 @@
+target
+**/.venv
+**/__pycache__
+**/*.so
+.git
+.pi
+.claude
+.agents
+docs

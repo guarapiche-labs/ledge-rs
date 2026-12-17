@@ -1,0 +1,55 @@
+# Deploying ledge on Kubernetes
+
+ledge-server is stateless: all state lives in an S3 bucket, so it runs as a plain Deployment. It needs no database and no StatefulSet. Design: [design note 0002](design/0002-service.md).
+
+## 1. Prerequisites
+- An S3 bucket (AWS S3, or an S3-compatible store with conditional writes such as RustFS; see [ADR 0004](adr/0004-metadata-in-object-storage.md)).
+- Credentials for that bucket. Prefer workload identity (IRSA, EKS Pod Identity, GKE Workload Identity) via `serviceAccount.annotations`. Otherwise use a Secret with `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`.
+- The bootstrap admin's access key, in a Secret you create yourself:
+  ```sh
+  kubectl create secret generic ledge-admin \
+    --from-literal=key-id=LK$(head -c 12 /dev/urandom | base32 | tr -d '=' | head -c 18) \
+    --from-literal=secret="$(head -c 30 /dev/urandom | base64)"
+  ```
+
+## 2. Install
+```sh
+helm install ledge oci://ghcr.io/gfvioli/charts/ledge --version <x.y.z> \
+  --set storage=s3://my-bucket/ledge \
+  --set auth.bootstrapAdmin.existingSecret=ledge-admin \
+  --set serviceAccount.annotations."eks\.amazonaws\.com/role-arn"=arn:aws:iam::123456789012:role/ledge
+```
+Until the first release, install from a checkout: `helm install ledge deploy/helm/ledge …`, with `image.tag=main` (or `sha-<commit>`).
+
+**Common values:**
+
+| Value | Default | |
+| --- | --- | --- |
+| `storage` | (required) | `s3://bucket/prefix` |
+| `s3.endpoint`, `s3.allowHttp`, `s3.existingSecret` | AWS | For S3-compatible stores and static keys |
+| `auth.mode` | `on` | `none` is for local development only |
+| `auth.oidc.issuers`, `auth.oidc.audience`, `auth.admins` | none | OIDC login; `admins` lists OIDC names with admin rights |
+| `auth.bootstrapAdmin.existingSecret` | none | First admin; also the identity the GC CronJob uses |
+| `replicaCount`, `autoscaling.*`, `podDisruptionBudget.*` | 2, off, minAvailable 1 | |
+| `ingress.*` | off | Expose `/api/v1` |
+| `gc.enabled`, `gc.repositories`, `gc.schedule`, `gc.grace` | off | Nightly garbage collection per repository |
+
+**Security defaults:** non-root, read-only root filesystem, all capabilities dropped, `RuntimeDefault` seccomp, no service-account token mounted. Metrics are served on their own port (9090) and Service port; probes are `/healthz` and `/readyz`.
+
+## 3. First steps
+```sh
+kubectl port-forward svc/ledge 8080:8080
+export LEDGE_ACCESS_KEY_ID=… LEDGE_SECRET_ACCESS_KEY=…           # from the ledge-admin Secret
+curl -u "$LEDGE_ACCESS_KEY_ID:$LEDGE_SECRET_ACCESS_KEY" -XPOST localhost:8080/api/v1/principals \
+  -H 'content-type: application/json' -d '{"name":"ci"}'
+curl -u "$LEDGE_ACCESS_KEY_ID:$LEDGE_SECRET_ACCESS_KEY" -XPOST localhost:8080/api/v1/principals/ci/keys   # secret shown once
+LEDGE_REPO=http://localhost:8080/sales ledge init
+```
+
+## How this is tested
+Every push to `main`, and every PR that changes packaging, runs `deploy/e2e/run.sh` on a kind cluster (`.github/workflows/k8s.yml`):
+1. **Storage:** RustFS runs as the S3 store, and the chart installs with 2 replicas and auth on.
+2. **Identities:** the admin creates a `ci` service principal.
+3. **Workflow:** `ci` runs the run-branch workflow with the CLI shipped in the image. The test checks that protection blocks direct writes to `main`.
+4. **Resilience:** **a replica is killed mid-test**, and the merge and reads still work.
+5. **Maintenance:** the GC CronJob collects a deleted branch's data, and metrics are scraped.
