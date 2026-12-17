@@ -10,6 +10,8 @@ pub mod catalog;
 pub mod error;
 pub mod identity;
 pub mod observability;
+pub mod oidc;
+pub mod principals;
 
 pub use api::{AppState, router};
 pub use catalog::Catalog;

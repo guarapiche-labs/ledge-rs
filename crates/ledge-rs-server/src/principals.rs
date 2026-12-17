@@ -1,0 +1,395 @@
+//! Service principals: ledge-managed identities with access keys.
+//!
+//! Stored in the bucket, next to the repositories:
+//!
+//! ```text
+//! <root>/_ledge-server/principals/<name>.json   ServicePrincipal (CAS updates)
+//! <root>/_ledge-server/keys/<access_key_id>     KeyIndex -> principal (create-only)
+//! ```
+//!
+//! Secrets are shown once at creation and stored only as Argon2id PHC hashes.
+
+use std::sync::Arc;
+
+use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
+use base64::Engine;
+use bytes::Bytes;
+use ledge_rs_core::{Error, Store};
+use object_store::ObjectStore;
+use serde::{Deserialize, Serialize};
+
+const MAX_ATTEMPTS: usize = 16;
+
+/// A ledge-managed identity.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServicePrincipal {
+    /// Name, recorded as committer.
+    pub name: String,
+    /// May manage principals and repository settings.
+    pub admin: bool,
+    /// Creation time, Unix ms.
+    pub created_ms: i64,
+    /// Access keys.
+    #[serde(default)]
+    pub keys: Vec<AccessKey>,
+}
+
+/// One access key of a principal (the secret is only kept hashed).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessKey {
+    /// Public identifier (like a username).
+    pub id: String,
+    /// Argon2id PHC string of the secret.
+    pub secret_hash: String,
+    /// Creation time, Unix ms.
+    pub created_ms: i64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct KeyIndex {
+    principal: String,
+}
+
+/// A newly created key; the only time the secret is visible.
+#[derive(Clone, Debug, Serialize)]
+pub struct NewKey {
+    /// Public identifier.
+    pub access_key_id: String,
+    /// Secret (store it now; it cannot be recovered).
+    pub secret: String,
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+fn random(n: usize) -> Vec<u8> {
+    let mut buf = vec![0u8; n];
+    getrandom::fill(&mut buf).expect("OS random number generator");
+    buf
+}
+
+/// `LK` + 18 base32 characters (90 random bits), e.g. `LK4F2Q…`.
+fn new_key_id() -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    let r = random(18);
+    let tail: String = r
+        .iter()
+        .map(|b| ALPHABET[usize::from(b % 32)] as char)
+        .collect();
+    format!("LK{tail}")
+}
+
+/// 40 URL-safe characters (240 random bits).
+fn new_secret() -> String {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(random(30))
+}
+
+fn hash_secret(secret: &str) -> Result<String, Error> {
+    Argon2::default()
+        .hash_password(secret.as_bytes())
+        .map(|h| h.to_string())
+        .map_err(|e| Error::Invalid {
+            what: "secret",
+            value: e.to_string(),
+        })
+}
+
+fn verify_secret(secret: &str, phc: &str) -> bool {
+    PasswordHash::new(phc).is_ok_and(|h| {
+        Argon2::default()
+            .verify_password(secret.as_bytes(), &h)
+            .is_ok()
+    })
+}
+
+/// Principal names: `[a-z0-9-]`, 2-63 chars (no `@`, so they never collide with OIDC emails).
+pub fn validate_principal_name(name: &str) -> Result<(), Error> {
+    let ok = (2..=63).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !name.starts_with('-');
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::Invalid {
+            what: "principal name ([a-z0-9-], 2-63 chars)",
+            value: name.to_owned(),
+        })
+    }
+}
+
+fn validate_key_id(id: &str) -> Result<(), Error> {
+    if (16..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        Ok(())
+    } else {
+        Err(Error::Invalid {
+            what: "access key id ([A-Za-z0-9], 16-64 chars)",
+            value: id.to_owned(),
+        })
+    }
+}
+
+fn to_json<T: Serialize>(v: &T) -> Bytes {
+    Bytes::from(serde_json::to_vec(v).expect("serializable"))
+}
+
+fn corrupt(key: &str, e: impl std::fmt::Display) -> Error {
+    Error::Corrupt {
+        key: key.to_owned(),
+        reason: e.to_string(),
+    }
+}
+
+/// Reads and writes principals in the bucket.
+#[derive(Clone, Debug)]
+pub struct PrincipalStore {
+    store: Store,
+}
+
+impl PrincipalStore {
+    /// Principals under `<root>/_ledge-server/`.
+    #[must_use]
+    pub fn new(store: Arc<dyn ObjectStore>, root: &str) -> Self {
+        let root = root.trim_matches('/');
+        let ns = if root.is_empty() {
+            "_ledge-server".to_owned()
+        } else {
+            format!("{root}/_ledge-server")
+        };
+        Self {
+            store: Store::new(store, ns),
+        }
+    }
+
+    fn principal_key(name: &str) -> String {
+        format!("principals/{name}.json")
+    }
+
+    fn key_index(id: &str) -> String {
+        format!("keys/{id}")
+    }
+
+    async fn read(
+        &self,
+        name: &str,
+    ) -> Result<Option<(ServicePrincipal, ledge_rs_core::store::Version)>, Error> {
+        let key = Self::principal_key(name);
+        match self.store.get(&key).await? {
+            Some((b, v)) => Ok(Some((
+                serde_json::from_slice(&b).map_err(|e| corrupt(&key, e))?,
+                v,
+            ))),
+            None => Ok(None),
+        }
+    }
+
+    /// One principal.
+    pub async fn get(&self, name: &str) -> Result<ServicePrincipal, Error> {
+        validate_principal_name(name)?;
+        self.read(name)
+            .await?
+            .map(|(p, _)| p)
+            .ok_or_else(|| Error::NotFound(format!("principal {name}")))
+    }
+
+    /// All principals, sorted by name.
+    pub async fn list(&self) -> Result<Vec<ServicePrincipal>, Error> {
+        let mut out = Vec::new();
+        for key in self.store.list("principals").await? {
+            if let Some(name) = key
+                .strip_prefix("principals/")
+                .and_then(|k| k.strip_suffix(".json"))
+                && let Some((p, _)) = self.read(name).await?
+            {
+                out.push(p);
+            }
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    }
+
+    /// Create a principal without keys.
+    pub async fn create(&self, name: &str, admin: bool) -> Result<ServicePrincipal, Error> {
+        validate_principal_name(name)?;
+        let p = ServicePrincipal {
+            name: name.to_owned(),
+            admin,
+            created_ms: now_ms(),
+            keys: vec![],
+        };
+        if self
+            .store
+            .put_if_absent(&Self::principal_key(name), to_json(&p))
+            .await?
+        {
+            Ok(p)
+        } else {
+            Err(Error::AlreadyExists(format!("principal {name}")))
+        }
+    }
+
+    /// Delete a principal and all its keys.
+    pub async fn delete(&self, name: &str) -> Result<Vec<String>, Error> {
+        let p = self.get(name).await?;
+        self.store.delete(&Self::principal_key(name)).await?;
+        let ids: Vec<String> = p.keys.into_iter().map(|k| k.id).collect();
+        for id in &ids {
+            self.store.delete(&Self::key_index(id)).await?;
+        }
+        Ok(ids)
+    }
+
+    async fn update(
+        &self,
+        name: &str,
+        f: impl Fn(&mut ServicePrincipal) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        for _ in 0..MAX_ATTEMPTS {
+            let (mut p, v) = self
+                .read(name)
+                .await?
+                .ok_or_else(|| Error::NotFound(format!("principal {name}")))?;
+            f(&mut p)?;
+            if self
+                .store
+                .put_if_match(&Self::principal_key(name), to_json(&p), &v)
+                .await?
+                .is_some()
+            {
+                return Ok(());
+            }
+        }
+        Err(Error::ConcurrentUpdate(format!("principal {name}")))
+    }
+
+    async fn add_key(&self, name: &str, id: &str, secret: &str) -> Result<(), Error> {
+        validate_key_id(id)?;
+        self.get(name).await?;
+        let secret_hash = tokio::task::spawn_blocking({
+            let s = secret.to_owned();
+            move || hash_secret(&s)
+        })
+        .await
+        .map_err(|e| corrupt("argon2", e))??;
+        // The index is create-only, so a key id can never belong to two principals.
+        let index = KeyIndex {
+            principal: name.to_owned(),
+        };
+        if !self
+            .store
+            .put_if_absent(&Self::key_index(id), to_json(&index))
+            .await?
+        {
+            return Err(Error::AlreadyExists(format!("access key {id}")));
+        }
+        let key = AccessKey {
+            id: id.to_owned(),
+            secret_hash,
+            created_ms: now_ms(),
+        };
+        let res = self
+            .update(name, |p| {
+                p.keys.push(key.clone());
+                Ok(())
+            })
+            .await;
+        if res.is_err() {
+            let _ = self.store.delete(&Self::key_index(id)).await;
+        }
+        res
+    }
+
+    /// Create an access key for `name`; the secret is returned once.
+    pub async fn create_key(&self, name: &str) -> Result<NewKey, Error> {
+        let k = NewKey {
+            access_key_id: new_key_id(),
+            secret: new_secret(),
+        };
+        self.add_key(name, &k.access_key_id, &k.secret).await?;
+        Ok(k)
+    }
+
+    /// Revoke an access key.
+    pub async fn delete_key(&self, name: &str, id: &str) -> Result<(), Error> {
+        validate_key_id(id)?;
+        let p = self.get(name).await?;
+        if !p.keys.iter().any(|k| k.id == id) {
+            return Err(Error::NotFound(format!("access key {id}")));
+        }
+        self.update(name, |p| {
+            p.keys.retain(|k| k.id != id);
+            Ok(())
+        })
+        .await?;
+        self.store.delete(&Self::key_index(id)).await
+    }
+
+    /// The principal owning `id` if `secret` matches. Argon2 runs on a blocking thread.
+    pub async fn verify(&self, id: &str, secret: &str) -> Result<Option<ServicePrincipal>, Error> {
+        if validate_key_id(id).is_err() {
+            return Ok(None);
+        }
+        let Some((b, _)) = self.store.get(&Self::key_index(id)).await? else {
+            return Ok(None);
+        };
+        let index: KeyIndex = serde_json::from_slice(&b).map_err(|e| corrupt(id, e))?;
+        let Some((p, _)) = self.read(&index.principal).await? else {
+            return Ok(None);
+        };
+        let Some(hash) = p
+            .keys
+            .iter()
+            .find(|k| k.id == id)
+            .map(|k| k.secret_hash.clone())
+        else {
+            return Ok(None);
+        };
+        let secret = secret.to_owned();
+        let ok = tokio::task::spawn_blocking(move || verify_secret(&secret, &hash))
+            .await
+            .map_err(|e| corrupt("argon2", e))?;
+        Ok(ok.then_some(p))
+    }
+
+    /// Make sure an admin principal `name` exists with key `id`/`secret`
+    /// (from configuration). Rotating the secret in configuration rotates it here.
+    pub async fn bootstrap_admin(&self, name: &str, id: &str, secret: &str) -> Result<(), Error> {
+        validate_key_id(id)?;
+        if secret.len() < 16 {
+            return Err(Error::Invalid {
+                what: "bootstrap secret (at least 16 characters)",
+                value: "<redacted>".into(),
+            });
+        }
+        match self.create(name, true).await {
+            Ok(_) | Err(Error::AlreadyExists(_)) => {}
+            Err(e) => return Err(e),
+        }
+        self.update(name, |p| {
+            p.admin = true;
+            Ok(())
+        })
+        .await?;
+        if self
+            .verify(id, secret)
+            .await?
+            .is_some_and(|p| p.name == name)
+        {
+            return Ok(());
+        }
+        // Different secret (rotation) or missing key: replace it.
+        let p = self.get(name).await?;
+        if p.keys.iter().any(|k| k.id == id) {
+            self.delete_key(name, id).await?;
+        } else if self.store.get(&Self::key_index(id)).await?.is_some() {
+            return Err(Error::AlreadyExists(format!(
+                "access key {id} belongs to another principal"
+            )));
+        }
+        self.add_key(name, id, secret).await
+    }
+}

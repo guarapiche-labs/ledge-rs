@@ -1,6 +1,6 @@
 # 0002: The ledge service (HTTP API, auth, Kubernetes)
 
-- **Status:** Draft. Needs review before the API is frozen.
+- **Status:** Accepted (PR #6). Implemented: HTTP API (PR #9), identity and authentication (step 3). Pending: client crates and OpenAPI (step 4), packaging (step 5).
 - **Date:** 2026-12-17
 - **Crates:** `ledge-rs-server` (new), `ledge-rs-client` (new), `ledge-rs-core`, `ledge-rs-py`, `ledge-rs-cli`
 - **Decisions this builds on** (2026-12-17, Gian):

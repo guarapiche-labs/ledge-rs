@@ -44,6 +44,13 @@ const META_PREFIX: &str = "x-ledge-meta-";
 pub fn router(state: Arc<AppState>) -> Router {
     let api = Router::new()
         .route("/whoami", get(whoami))
+        .route("/principals", get(list_principals).post(create_principal))
+        .route(
+            "/principals/{name}",
+            get(get_principal).delete(delete_principal),
+        )
+        .route("/principals/{name}/keys", post(create_key))
+        .route("/principals/{name}/keys/{id}", delete(delete_key))
         .route("/repos", get(list_repos).post(create_repo))
         .route("/repos/{repo}", get(get_repo).delete(delete_repo))
         .route(
@@ -173,7 +180,110 @@ async fn readyz(State(s): State<Arc<AppState>>) -> Response {
 }
 
 async fn whoami(Extension(p): Extension<Principal>) -> Json<Value> {
-    Json(json!({"name": p.name, "admin": p.admin}))
+    Json(json!({"name": p.name, "admin": p.admin, "kind": p.kind}))
+}
+
+// ---- principals (admin only) -----------------------------------------------------
+
+fn authenticator(s: &AppState) -> ApiResult<&crate::identity::Authenticator> {
+    match &s.auth {
+        AuthMode::Enforced(a) => Ok(a),
+        AuthMode::None => Err(ApiError::invalid(
+            "principals require authentication to be enabled",
+        )),
+    }
+}
+
+fn principal_json(p: &crate::principals::ServicePrincipal) -> Value {
+    json!({
+        "name": p.name,
+        "admin": p.admin,
+        "created_ms": p.created_ms,
+        "keys": p.keys.iter().map(|k| json!({"id": k.id, "created_ms": k.created_ms})).collect::<Vec<_>>(),
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreatePrincipal {
+    name: String,
+    #[serde(default)]
+    admin: bool,
+}
+
+async fn list_principals(
+    State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
+) -> ApiResult<Json<Value>> {
+    require_admin(&p)?;
+    let all = authenticator(&s)?.principals.list().await?;
+    Ok(Json(json!(
+        all.iter().map(principal_json).collect::<Vec<_>>()
+    )))
+}
+
+async fn get_principal(
+    State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
+    Path(name): Path<String>,
+) -> ApiResult<Json<Value>> {
+    require_admin(&p)?;
+    Ok(Json(principal_json(
+        &authenticator(&s)?.principals.get(&name).await?,
+    )))
+}
+
+async fn create_principal(
+    State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
+    Json(b): Json<CreatePrincipal>,
+) -> ApiResult<Response> {
+    require_admin(&p)?;
+    let sp = authenticator(&s)?
+        .principals
+        .create(&b.name, b.admin)
+        .await?;
+    tracing::info!(by = %p.name, principal = %sp.name, admin = sp.admin, "principal created");
+    Ok(created(principal_json(&sp)))
+}
+
+async fn delete_principal(
+    State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
+    Path(name): Path<String>,
+) -> ApiResult<StatusCode> {
+    require_admin(&p)?;
+    let a = authenticator(&s)?;
+    let ids = a.principals.delete(&name).await?;
+    a.forget_keys(&ids);
+    tracing::info!(by = %p.name, principal = %name, "principal deleted");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn create_key(
+    State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
+    Path(name): Path<String>,
+) -> ApiResult<Response> {
+    require_admin(&p)?;
+    let k = authenticator(&s)?.principals.create_key(&name).await?;
+    tracing::info!(by = %p.name, principal = %name, key = %k.access_key_id, "access key created");
+    Ok(created(
+        json!({"access_key_id": k.access_key_id, "secret": k.secret}),
+    ))
+}
+
+async fn delete_key(
+    State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
+    Path((name, id)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    require_admin(&p)?;
+    let a = authenticator(&s)?;
+    a.principals.delete_key(&name, &id).await?;
+    a.forget_keys(std::slice::from_ref(&id));
+    tracing::info!(by = %p.name, principal = %name, key = %id, "access key revoked");
+    Ok(StatusCode::NO_CONTENT)
 }
 
 // ---- repositories --------------------------------------------------------------

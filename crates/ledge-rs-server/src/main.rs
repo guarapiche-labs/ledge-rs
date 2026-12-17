@@ -8,7 +8,9 @@ use std::sync::Arc;
 use axum::Router;
 use axum::routing::get;
 use clap::{Parser, ValueEnum};
-use ledge_rs_server::identity::AuthMode;
+use ledge_rs_server::identity::{AuthMode, Authenticator};
+use ledge_rs_server::oidc::{Oidc, OidcConfig};
+use ledge_rs_server::principals::PrincipalStore;
 use ledge_rs_server::{AppState, Catalog, observability, router};
 
 /// Git-style version control for data lakes: the HTTP service.
@@ -28,6 +30,31 @@ struct Args {
     /// Authentication mode. `none` is for local development only.
     #[arg(long, env = "LEDGE_AUTH_MODE", value_enum)]
     auth: AuthArg,
+    /// Trusted OIDC issuer URL (repeatable, or comma-separated in the env var).
+    #[arg(
+        long = "oidc-issuer",
+        env = "LEDGE_OIDC_ISSUERS",
+        value_delimiter = ','
+    )]
+    oidc_issuers: Vec<String>,
+    /// Required `aud` of OIDC tokens.
+    #[arg(long, env = "LEDGE_OIDC_AUDIENCE")]
+    oidc_audience: Option<String>,
+    /// OIDC claim used as principal name (falls back to `sub`).
+    #[arg(long, env = "LEDGE_OIDC_NAME_CLAIM", default_value = "email")]
+    oidc_name_claim: String,
+    /// OIDC principal names that are admins (comma-separated in the env var).
+    #[arg(long, env = "LEDGE_ADMINS", value_delimiter = ',')]
+    admins: Vec<String>,
+    /// Name of the bootstrap admin service principal.
+    #[arg(long, env = "LEDGE_BOOTSTRAP_ADMIN_NAME", default_value = "admin")]
+    bootstrap_admin_name: String,
+    /// Access key id of the bootstrap admin (created or rotated at startup).
+    #[arg(long, env = "LEDGE_BOOTSTRAP_ADMIN_KEY_ID", hide_env_values = true)]
+    bootstrap_admin_key_id: Option<String>,
+    /// Secret of the bootstrap admin key (from a Kubernetes Secret).
+    #[arg(long, env = "LEDGE_BOOTSTRAP_ADMIN_SECRET", hide_env_values = true)]
+    bootstrap_admin_secret: Option<String>,
     /// Log format.
     #[arg(long, env = "LEDGE_LOG_FORMAT", default_value = "text", value_parser = ["text", "json"])]
     log_format: String,
@@ -37,6 +64,58 @@ struct Args {
 enum AuthArg {
     /// No authentication: every caller is an admin named `anonymous`.
     None,
+    /// OIDC bearer tokens and/or service-principal access keys.
+    On,
+}
+
+async fn auth_on(
+    args: &Args,
+    store: Arc<dyn object_store::ObjectStore>,
+    prefix: &str,
+) -> Result<AuthMode, Box<dyn std::error::Error>> {
+    let principals = PrincipalStore::new(store, prefix);
+    match (&args.bootstrap_admin_key_id, &args.bootstrap_admin_secret) {
+        (Some(id), Some(secret)) => {
+            principals
+                .bootstrap_admin(&args.bootstrap_admin_name, id, secret)
+                .await?;
+            tracing::info!(principal = %args.bootstrap_admin_name, key = %id, "bootstrap admin ready");
+        }
+        (None, None) => {}
+        _ => return Err(
+            "set both LEDGE_BOOTSTRAP_ADMIN_KEY_ID and LEDGE_BOOTSTRAP_ADMIN_SECRET, or neither"
+                .into(),
+        ),
+    }
+    let oidc = if args.oidc_issuers.is_empty() {
+        None
+    } else {
+        let audience = args
+            .oidc_audience
+            .clone()
+            .ok_or("LEDGE_OIDC_AUDIENCE is required when OIDC issuers are configured")?;
+        let oidc = Oidc::new(OidcConfig {
+            issuers: args.oidc_issuers.clone(),
+            audience,
+            name_claim: args.oidc_name_claim.clone(),
+        });
+        if let Err(e) = oidc.warm_up().await {
+            tracing::warn!("OIDC discovery failed at startup (will retry on demand): {e}");
+        }
+        Some(oidc)
+    };
+    if oidc.is_none()
+        && args.bootstrap_admin_key_id.is_none()
+        && principals.list().await?.is_empty()
+    {
+        return Err("auth is on, but there is no OIDC issuer, no bootstrap admin and no service principal: nobody could ever log in".into());
+    }
+    tracing::info!(oidc_issuers = ?args.oidc_issuers, admins = ?args.admins, "authentication enabled");
+    Ok(AuthMode::Enforced(Arc::new(Authenticator::new(
+        principals,
+        oidc,
+        args.admins.iter().cloned().collect(),
+    ))))
 }
 
 async fn shutdown_signal() {
@@ -65,6 +144,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     observability::init_logging(&args.log_format);
     let metrics = observability::init_metrics();
 
+    let (store, prefix) = ledge_rs_core::location::parse(&args.storage)?;
     let auth = match args.auth {
         AuthArg::None => {
             tracing::warn!(
@@ -72,8 +152,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
             AuthMode::None
         }
+        AuthArg::On => auth_on(&args, store.clone(), &prefix).await?,
     };
-    let (store, prefix) = ledge_rs_core::location::parse(&args.storage)?;
     let state = Arc::new(AppState {
         catalog: Catalog::new(store, prefix),
         auth,

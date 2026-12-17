@@ -1,17 +1,32 @@
 //! Who is calling. Every `/api/v1` request is authenticated by middleware
 //! that inserts a [`Principal`] into the request extensions.
 //!
-//! This module currently implements the development mode only
-//! (`auth.mode = none`); OIDC and access keys plug into [`authenticate`].
+//! - `Authorization: Bearer <JWT>`: an OIDC identity ([`crate::oidc`]).
+//! - `Authorization: Basic base64(access_key_id:secret)`: a service
+//!   principal ([`crate::principals`]). Successful verifications are cached
+//!   for 60 s (keyed by a hash of the secret), so Argon2 does not run on
+//!   every request; revoking a key purges this pod's cache immediately and
+//!   other pods' within 60 s.
 
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::extract::{Request, State};
+use axum::http::header;
 use axum::middleware::Next;
 use axum::response::Response;
+use base64::Engine;
 
 use crate::api::AppState;
 use crate::error::ApiError;
+use crate::oidc::Oidc;
+use crate::principals::PrincipalStore;
+
+const KEY_CACHE_TTL: Duration = Duration::from_secs(60);
+
+/// (access key id, BLAKE3 of secret) -> (verified at, principal).
+type KeyCache = HashMap<(String, [u8; 32]), (Instant, Principal)>;
 
 /// An authenticated caller.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,6 +35,8 @@ pub struct Principal {
     pub name: String,
     /// May manage principals and repository settings.
     pub admin: bool,
+    /// `oidc`, `service` or `anonymous`.
+    pub kind: &'static str,
 }
 
 impl Principal {
@@ -29,15 +46,118 @@ impl Principal {
         Self {
             name: "anonymous".into(),
             admin: true,
+            kind: "anonymous",
+        }
+    }
+}
+
+/// Validates credentials.
+#[derive(Debug)]
+pub struct Authenticator {
+    /// Service principals and their keys.
+    pub principals: PrincipalStore,
+    /// OIDC validation, if issuers are configured.
+    pub oidc: Option<Oidc>,
+    /// OIDC principal names that are admins.
+    pub admins: HashSet<String>,
+    cache: Mutex<KeyCache>,
+}
+
+impl Authenticator {
+    /// An authenticator.
+    #[must_use]
+    pub fn new(principals: PrincipalStore, oidc: Option<Oidc>, admins: HashSet<String>) -> Self {
+        Self {
+            principals,
+            oidc,
+            admins,
+            cache: Mutex::default(),
+        }
+    }
+
+    fn cache(&self) -> std::sync::MutexGuard<'_, KeyCache> {
+        self.cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Forget cached verifications of these keys (after revocation).
+    pub fn forget_keys(&self, ids: &[String]) {
+        self.cache().retain(|(id, _), _| !ids.contains(id));
+    }
+
+    async fn basic(&self, b64: &str) -> Result<Principal, ApiError> {
+        let raw = base64::engine::general_purpose::STANDARD
+            .decode(b64.trim())
+            .map_err(|_| ApiError::unauthenticated("malformed basic credentials"))?;
+        let raw = String::from_utf8(raw)
+            .map_err(|_| ApiError::unauthenticated("malformed basic credentials"))?;
+        let (id, secret) = raw
+            .split_once(':')
+            .ok_or_else(|| ApiError::unauthenticated("malformed basic credentials"))?;
+        let digest = *blake3::hash(secret.as_bytes()).as_bytes();
+        let cache_key = (id.to_owned(), digest);
+        if let Some((at, p)) = self.cache().get(&cache_key).cloned()
+            && at.elapsed() < KEY_CACHE_TTL
+        {
+            return Ok(p);
+        }
+        let sp = self
+            .principals
+            .verify(id, secret)
+            .await?
+            .ok_or_else(|| ApiError::unauthenticated("invalid access key"))?;
+        let p = Principal {
+            name: sp.name,
+            admin: sp.admin,
+            kind: "service",
+        };
+        let mut cache = self.cache();
+        if cache.len() > 10_000 {
+            cache.clear();
+        }
+        cache.insert(cache_key, (Instant::now(), p.clone()));
+        Ok(p)
+    }
+
+    async fn bearer(&self, token: &str) -> Result<Principal, ApiError> {
+        let oidc = self.oidc.as_ref().ok_or_else(|| {
+            ApiError::unauthenticated("bearer tokens are not enabled (no OIDC issuer configured)")
+        })?;
+        let name = oidc
+            .validate(token)
+            .await
+            .map_err(ApiError::unauthenticated)?;
+        Ok(Principal {
+            admin: self.admins.contains(&name),
+            name,
+            kind: "oidc",
+        })
+    }
+
+    /// Authenticate an `Authorization` header value.
+    pub async fn authenticate(&self, authorization: Option<&str>) -> Result<Principal, ApiError> {
+        let value = authorization
+            .ok_or_else(|| ApiError::unauthenticated("missing Authorization header"))?;
+        if let Some(t) = value.strip_prefix("Bearer ") {
+            self.bearer(t.trim()).await
+        } else if let Some(b) = value.strip_prefix("Basic ") {
+            self.basic(b).await
+        } else {
+            Err(ApiError::unauthenticated(
+                "unsupported Authorization scheme (use Bearer or Basic)",
+            ))
         }
     }
 }
 
 /// How requests are authenticated.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum AuthMode {
     /// No authentication (local development only; logged loudly at startup).
     None,
+    /// OIDC bearer tokens and/or service-principal access keys.
+    Enforced(Arc<Authenticator>),
 }
 
 /// Middleware: authenticate the request and attach its [`Principal`].
@@ -46,9 +166,17 @@ pub async fn authenticate(
     mut req: Request,
     next: Next,
 ) -> Result<Response, ApiError> {
-    let principal = match state.auth {
+    let principal = match &state.auth {
         AuthMode::None => Principal::anonymous(),
+        AuthMode::Enforced(a) => {
+            let h = req
+                .headers()
+                .get(header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok());
+            a.authenticate(h).await?
+        }
     };
+    tracing::Span::current().record("principal", principal.name.as_str());
     req.extensions_mut().insert(principal);
     Ok(next.run(req).await)
 }

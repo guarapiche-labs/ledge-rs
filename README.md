@@ -71,15 +71,25 @@ ledge merge run-42 main                      # exit code 3 on conflict, 4 if mai
 ledge log --oneline
 ```
 
-Run the service (design in [docs/design/0002](docs/design/0002-service.md); authentication lands next):
+Run the service (design in [docs/design/0002](docs/design/0002-service.md)):
 
 ```sh
+# Development: no authentication (loud warning). Production: --auth on (below).
 ledge-server --storage ./lake --auth none          # or s3://bucket/prefix; metrics on :9090
 curl -XPOST localhost:8080/api/v1/repos -H 'content-type: application/json' -d '{"name":"sales"}'
 curl -XPOST localhost:8080/api/v1/repos/sales/branches -H 'content-type: application/json' -d '{"name":"run-1"}'
 curl -XPUT  localhost:8080/api/v1/repos/sales/branches/run-1/objects/out/a.csv --data-binary @a.csv
 curl -XPOST localhost:8080/api/v1/repos/sales/branches/run-1/commits -H 'content-type: application/json' -d '{"message":"run 1"}'
 curl -XPOST localhost:8080/api/v1/repos/sales/branches/main/merge   -H 'content-type: application/json' -d '{"source":"run-1"}'
+```
+
+With `--auth on`, callers authenticate with OIDC bearer tokens (`--oidc-issuer`, `--oidc-audience`, `--admins`) and/or access keys of service principals (HTTP Basic). The first admin comes from `LEDGE_BOOTSTRAP_ADMIN_KEY_ID` / `LEDGE_BOOTSTRAP_ADMIN_SECRET`:
+
+```sh
+LEDGE_BOOTSTRAP_ADMIN_KEY_ID=LKADMIN0000000000001 LEDGE_BOOTSTRAP_ADMIN_SECRET=… \
+  ledge-server --storage s3://bucket/ledge --auth on --oidc-issuer https://accounts.example.com --oidc-audience ledge
+curl -u "$ADMIN_KEY:$ADMIN_SECRET" -XPOST localhost:8080/api/v1/principals -H 'content-type: application/json' -d '{"name":"ci"}'
+curl -u "$ADMIN_KEY:$ADMIN_SECRET" -XPOST localhost:8080/api/v1/principals/ci/keys      # secret shown once
 ```
 
 The design and its measurements are in [docs/design/0001](docs/design/0001-core-data-model.md) and [docs/verification/2026-12-17-core-prototype.md](docs/verification/2026-12-17-core-prototype.md).

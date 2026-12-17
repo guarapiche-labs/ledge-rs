@@ -10,3 +10,4 @@ One file per decision: `NNNN-short-title.md`, numbered in order and never renumb
 | [0004](0004-metadata-in-object-storage.md) | Refs and metadata in object storage via conditional writes | Accepted |
 | [0005](0005-test-object-store.md) | RustFS instead of MinIO for tests and the demo | Accepted |
 | [0006](0006-cdla-permissive-root-certs.md) | CDLA-Permissive-2.0 for `webpki-root-certs` only | Accepted |
+| [0007](0007-rsa-advisory-for-jwt-verification.md) | Accept RUSTSEC-2023-0071 for JWT verification only | Proposed |

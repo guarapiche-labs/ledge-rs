@@ -30,3 +30,9 @@ missing_errors_doc = "allow"
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# RSA key generation in auth tests is very slow without optimisation.
+[profile.dev.package.num-bigint-dig]
+opt-level = 3
+[profile.dev.package.rsa]
+opt-level = 3
