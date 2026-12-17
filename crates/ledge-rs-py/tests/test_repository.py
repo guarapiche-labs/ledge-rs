@@ -1,13 +1,58 @@
 """Behavior of the Python API (in-memory store; no services needed)."""
 
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+import urllib.request
+import uuid
+from collections.abc import Iterator
+from pathlib import Path
+
 import pytest
 
 import ledgers
 
 
-@pytest.fixture
-def repo() -> ledgers.Repository:
-    r = ledgers.Repository.in_memory()
+ROOT = Path(__file__).resolve().parents[3]
+
+
+@pytest.fixture(scope="session")
+def server_url() -> Iterator[str]:
+    """A real ledge-server (auth off) for the whole session; skipped without cargo."""
+    if not shutil.which("cargo"):
+        pytest.skip("cargo not available")
+    subprocess.run(["cargo", "build", "-q", "-p", "ledge-rs-server"], cwd=ROOT, check=True)
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    with tempfile.TemporaryDirectory() as storage:
+        proc = subprocess.Popen(
+            [str(ROOT / "target/debug/ledge-server"), "--storage", storage, "--auth", "none",
+             "--listen", f"127.0.0.1:{port}", "--metrics-listen", "127.0.0.1:0"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        url = f"http://127.0.0.1:{port}"
+        for _ in range(100):
+            try:
+                urllib.request.urlopen(f"{url}/healthz", timeout=1)
+                break
+            except OSError:
+                time.sleep(0.1)
+        yield url
+        proc.terminate()
+        proc.wait(timeout=10)
+
+
+@pytest.fixture(params=["embedded", "server"])
+def repo(request: pytest.FixtureRequest) -> ledgers.Repository:
+    """Every test below runs against both backends."""
+    if request.param == "embedded":
+        r = ledgers.Repository.in_memory()
+    else:
+        url = request.getfixturevalue("server_url")
+        r = ledgers.Repository.connect(url, f"t-{uuid.uuid4().hex[:12]}", create=True)
     r.set_protected_branches([])  # these tests write to main directly
     return r
 
@@ -124,3 +169,22 @@ def test_main_protected_by_default_and_author() -> None:
     head = repo.log("main", 1)[0]
     assert (head["committer"], head["author"]) == ("ci-pipeline", "alice@example.com")
     assert repo.get("main", "x") == b"1"
+
+
+def test_tags_and_remote_errors(repo: ledgers.Repository) -> None:
+    repo.put("main", "a", b"1")
+    c = repo.commit("main", "c")
+    repo.create_tag("v1", "main")
+    assert repo.tags() == {"v1": c}
+    repo.delete_tag("v1")
+    assert repo.tags() == {}
+    with pytest.raises(ledgers.NotFoundError):
+        repo.get("no-such-branch", "a")
+    assert repo.get("main", "missing") is None
+
+
+def test_connect_errors(server_url: str) -> None:
+    with pytest.raises(ledgers.NotFoundError):
+        ledgers.Repository.connect(server_url, "does-not-exist")
+    with pytest.raises(ledgers.InvalidArgumentError):
+        ledgers.Repository.connect(server_url, "x", token="t", access_key_id="a", secret="s")

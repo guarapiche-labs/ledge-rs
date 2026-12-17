@@ -1,0 +1,687 @@
+//! HTTP client for `ledge-server`.
+//!
+//! [`RemoteRepository`] implements [`ledge_rs_core::Repo`], the same interface
+//! as the embedded `ledge_rs_core::Repository`, so integrations written
+//! against `Arc<dyn Repo>` work with either backend.
+//!
+//! ```no_run
+//! # async fn demo() -> ledge_rs_core::Result<()> {
+//! use ledge_rs_client::{Client, Credentials};
+//! use ledge_rs_core::Repo;
+//! let client = Client::new("https://ledge.example.com", Credentials::from_env())?;
+//! let repo = client.repo("sales").await?;
+//! repo.create_branch("run-42", "main").await?;
+//! # Ok(()) }
+//! ```
+
+#![forbid(unsafe_code)]
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use base64::Engine;
+use bytes::Bytes;
+use ledge_rs_core::{
+    Change, Commit, CommitId, Entry, Error, GcOptions, GcReport, MergeOptions, MergeStrategy,
+    ObjectOptions, Repo, ResetScope, Result,
+};
+use reqwest::{Method, RequestBuilder, Response, StatusCode, Url};
+use serde_json::{Value, json};
+
+/// How the client authenticates.
+#[derive(Clone, Debug, Default)]
+pub enum Credentials {
+    /// No `Authorization` header (servers with `--auth none`).
+    #[default]
+    None,
+    /// An OIDC bearer token.
+    Bearer(String),
+    /// A file holding a bearer token, re-read on every request (Kubernetes
+    /// projected service-account tokens are rotated in place).
+    BearerFile(PathBuf),
+    /// A service principal's access key.
+    AccessKey {
+        /// Public key id.
+        access_key_id: String,
+        /// Secret.
+        secret: String,
+    },
+}
+
+impl Credentials {
+    /// From the environment: `LEDGE_TOKEN`, else `LEDGE_TOKEN_FILE`, else
+    /// `LEDGE_ACCESS_KEY_ID` + `LEDGE_SECRET_ACCESS_KEY`, else none.
+    #[must_use]
+    pub fn from_env() -> Self {
+        let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+        if let Some(t) = var("LEDGE_TOKEN") {
+            Self::Bearer(t)
+        } else if let Some(f) = var("LEDGE_TOKEN_FILE") {
+            Self::BearerFile(f.into())
+        } else if let (Some(id), Some(secret)) =
+            (var("LEDGE_ACCESS_KEY_ID"), var("LEDGE_SECRET_ACCESS_KEY"))
+        {
+            Self::AccessKey {
+                access_key_id: id,
+                secret,
+            }
+        } else {
+            Self::None
+        }
+    }
+
+    fn header(&self) -> Result<Option<String>> {
+        Ok(match self {
+            Self::None => None,
+            Self::Bearer(t) => Some(format!("Bearer {t}")),
+            Self::BearerFile(p) => {
+                let t = std::fs::read_to_string(p)
+                    .map_err(|e| Error::Unauthenticated(format!("{}: {e}", p.display())))?;
+                Some(format!("Bearer {}", t.trim()))
+            }
+            Self::AccessKey {
+                access_key_id,
+                secret,
+            } => Some(format!(
+                "Basic {}",
+                base64::engine::general_purpose::STANDARD
+                    .encode(format!("{access_key_id}:{secret}"))
+            )),
+        })
+    }
+}
+
+/// A connection to one `ledge-server`.
+#[derive(Clone, Debug)]
+pub struct Client {
+    http: reqwest::Client,
+    base: Url,
+    creds: Arc<Credentials>,
+}
+
+fn transport(e: &reqwest::Error) -> Error {
+    Error::Remote {
+        status: e.status().map_or(0, |s| s.as_u16()),
+        kind: "transport".into(),
+        detail: e.to_string(),
+    }
+}
+
+/// Map a problem+json response to the core error it came from.
+async fn problem(resp: Response) -> Error {
+    let status = resp.status();
+    let body: Value = resp.json().await.unwrap_or(Value::Null);
+    let kind = body["title"].as_str().unwrap_or("").to_owned();
+    let detail = body["detail"]
+        .as_str()
+        .unwrap_or(status.as_str())
+        .to_owned();
+    match kind.as_str() {
+        "not-found" | "object-not-found" => Error::NotFound(detail),
+        "already-exists" => Error::AlreadyExists(detail),
+        "merge-conflict" => Error::Conflict(body["paths"].as_array().map_or_default(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })),
+        "dirty-branch" => Error::DestinationDirty(detail),
+        "no-changes" => Error::NoChanges(detail),
+        "nothing-to-merge" => Error::NothingToMerge(detail),
+        "branch-protected" => Error::BranchProtected(detail),
+        "concurrent-update" => Error::ConcurrentUpdate(detail),
+        "invalid-argument" => Error::Invalid {
+            what: "argument",
+            value: detail,
+        },
+        "unauthenticated" => Error::Unauthenticated(detail),
+        "forbidden" => Error::Forbidden(detail),
+        _ => Error::Remote {
+            status: status.as_u16(),
+            kind,
+            detail,
+        },
+    }
+}
+
+fn parse<T: serde::de::DeserializeOwned>(v: Value, what: &str) -> Result<T> {
+    serde_json::from_value(v).map_err(|e| Error::Remote {
+        status: 200,
+        kind: "decode".into(),
+        detail: format!("{what}: {e}"),
+    })
+}
+
+fn str_field(v: &Value, k: &str) -> Result<String> {
+    v[k].as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| Error::Remote {
+            status: 200,
+            kind: "decode".into(),
+            detail: format!("missing field {k}"),
+        })
+}
+
+fn commit_from(v: &Value) -> Result<(CommitId, Commit)> {
+    let id: CommitId = str_field(v, "id")?.parse()?;
+    let committer = str_field(v, "committer")?;
+    let author = v["author"]
+        .as_str()
+        .filter(|a| *a != committer)
+        .map(str::to_owned);
+    Ok((
+        id,
+        Commit {
+            format: 1,
+            parents: parse(v["parents"].clone(), "parents")?,
+            tree: str_field(v, "tree")?.parse()?,
+            generation: v["generation"].as_u64().unwrap_or(0),
+            message: str_field(v, "message")?,
+            committer,
+            author,
+            time_ms: v["time_ms"].as_i64().unwrap_or(0),
+            metadata: parse(v["metadata"].clone(), "metadata")?,
+        },
+    ))
+}
+
+fn change_from(v: &Value) -> Result<Change> {
+    Ok(Change {
+        path: str_field(v, "path")?,
+        left: parse(v["left"].clone(), "left")?,
+        right: parse(v["right"].clone(), "right")?,
+    })
+}
+
+fn with_object_headers(mut req: RequestBuilder, opts: &ObjectOptions) -> RequestBuilder {
+    if let Some(ct) = &opts.content_type {
+        req = req.header("content-type", ct);
+    }
+    for (k, v) in &opts.metadata {
+        req = req.header(format!("x-ledge-meta-{k}"), v);
+    }
+    req
+}
+
+impl Client {
+    /// A client for the server at `base_url` (e.g. `https://ledge.example.com`,
+    /// optionally with a path prefix).
+    pub fn new(base_url: &str, creds: Credentials) -> Result<Self> {
+        let base = Url::parse(base_url).map_err(|e| Error::Invalid {
+            what: "server URL",
+            value: format!("{base_url}: {e}"),
+        })?;
+        let http = reqwest::Client::builder()
+            .user_agent(concat!("ledge-rs-client/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|e| transport(&e))?;
+        Ok(Self {
+            http,
+            base,
+            creds: Arc::new(creds),
+        })
+    }
+
+    /// `<base>/api/v1/<segments…>`; each segment is percent-encoded on its own.
+    fn url(&self, segments: &[&str]) -> Url {
+        let mut u = self.base.clone();
+        {
+            let mut s = u.path_segments_mut().expect("http(s) URL");
+            s.pop_if_empty().push("api").push("v1");
+            for seg in segments {
+                s.push(seg);
+            }
+        }
+        u
+    }
+
+    async fn send(&self, mut req: RequestBuilder) -> Result<Response> {
+        if let Some(h) = self.creds.header()? {
+            req = req.header("authorization", h);
+        }
+        let resp = req.send().await.map_err(|e| transport(&e))?;
+        if resp.status().is_success() {
+            Ok(resp)
+        } else {
+            Err(problem(resp).await)
+        }
+    }
+
+    async fn json(&self, method: Method, url: Url, body: Option<Value>) -> Result<Value> {
+        let mut req = self.http.request(method, url);
+        if let Some(b) = body {
+            req = req.json(&b);
+        }
+        let resp = self.send(req).await?;
+        if resp.status() == StatusCode::NO_CONTENT {
+            return Ok(Value::Null);
+        }
+        resp.json().await.map_err(|e| transport(&e))
+    }
+
+    /// Who the server thinks we are: `{name, admin, kind}`.
+    pub async fn whoami(&self) -> Result<Value> {
+        self.json(Method::GET, self.url(&["whoami"]), None).await
+    }
+
+    /// Repository names.
+    pub async fn list_repos(&self) -> Result<Vec<String>> {
+        parse(
+            self.json(Method::GET, self.url(&["repos"]), None).await?,
+            "repos",
+        )
+    }
+
+    /// Create a repository.
+    pub async fn create_repo(&self, name: &str, default_branch: &str) -> Result<RemoteRepository> {
+        let v = self
+            .json(
+                Method::POST,
+                self.url(&["repos"]),
+                Some(json!({"name": name, "default_branch": default_branch})),
+            )
+            .await?;
+        self.repo_from(name, &v)
+    }
+
+    /// Open a repository.
+    pub async fn repo(&self, name: &str) -> Result<RemoteRepository> {
+        let v = self
+            .json(Method::GET, self.url(&["repos", name]), None)
+            .await?;
+        self.repo_from(name, &v)
+    }
+
+    /// Delete a repository (admin only).
+    pub async fn delete_repo(&self, name: &str) -> Result<()> {
+        self.json(Method::DELETE, self.url(&["repos", name]), None)
+            .await
+            .map(|_| ())
+    }
+
+    fn repo_from(&self, name: &str, v: &Value) -> Result<RemoteRepository> {
+        Ok(RemoteRepository {
+            client: self.clone(),
+            name: name.to_owned(),
+            default_branch: str_field(v, "default_branch")?,
+        })
+    }
+}
+
+/// A repository served by `ledge-server`.
+#[derive(Clone, Debug)]
+pub struct RemoteRepository {
+    client: Client,
+    name: String,
+    default_branch: String,
+}
+
+impl RemoteRepository {
+    /// Repository name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn url(&self, rest: &[&str]) -> Url {
+        let mut segs = vec!["repos", self.name.as_str()];
+        segs.extend_from_slice(rest);
+        self.client.url(&segs)
+    }
+
+    /// URL for an object path: each `/`-separated part is its own segment.
+    fn object_url(&self, head: &[&str], path: &str) -> Url {
+        let mut segs: Vec<&str> = head.to_vec();
+        segs.extend(path.split('/'));
+        self.url(&segs)
+    }
+
+    async fn call(&self, method: Method, rest: &[&str], body: Option<Value>) -> Result<Value> {
+        self.client.json(method, self.url(rest), body).await
+    }
+
+    async fn commit_call(&self, rest: &[&str], body: Value) -> Result<CommitId> {
+        let v = self.call(Method::POST, rest, Some(body)).await?;
+        Ok(commit_from(&v)?.0)
+    }
+
+    /// Fetch every page of a paginated listing.
+    async fn pages(
+        &self,
+        rest: &[&str],
+        key: &str,
+        query: &[(&str, String)],
+        max: usize,
+    ) -> Result<Vec<Value>> {
+        let mut out = Vec::new();
+        let mut after: Option<String> = None;
+        loop {
+            let mut url = self.url(rest);
+            {
+                let mut q = url.query_pairs_mut();
+                for (k, v) in query {
+                    q.append_pair(k, v);
+                }
+                if let Some(a) = &after {
+                    q.append_pair("after", a);
+                }
+            }
+            let v = self.client.json(Method::GET, url, None).await?;
+            out.extend(v[key].as_array().cloned().unwrap_or_default());
+            match v["next"].as_str() {
+                Some(n) if out.len() < max => after = Some(n.to_owned()),
+                _ => break,
+            }
+        }
+        out.truncate(max);
+        Ok(out)
+    }
+}
+
+#[async_trait]
+impl Repo for RemoteRepository {
+    fn default_branch(&self) -> &str {
+        &self.default_branch
+    }
+
+    async fn branches(&self) -> Result<Vec<String>> {
+        let v = self.call(Method::GET, &["branches"], None).await?;
+        let mut names: Vec<String> = v.as_array().map_or_default(|a| {
+            a.iter()
+                .filter_map(|b| b["name"].as_str().map(str::to_owned))
+                .collect()
+        });
+        names.sort();
+        Ok(names)
+    }
+
+    async fn create_branch(&self, name: &str, from: &str) -> Result<CommitId> {
+        let v = self
+            .call(
+                Method::POST,
+                &["branches"],
+                Some(json!({"name": name, "start": from})),
+            )
+            .await?;
+        str_field(&v, "commit")?.parse()
+    }
+
+    async fn delete_branch(&self, name: &str) -> Result<()> {
+        self.call(Method::DELETE, &["branches", name], None)
+            .await
+            .map(|_| ())
+    }
+
+    async fn tags(&self) -> Result<Vec<(String, CommitId)>> {
+        let v = self.call(Method::GET, &["tags"], None).await?;
+        v.as_array().map_or_else(
+            || Ok(Vec::new()),
+            |a| {
+                a.iter()
+                    .map(|t| Ok((str_field(t, "name")?, str_field(t, "commit")?.parse()?)))
+                    .collect()
+            },
+        )
+    }
+
+    async fn create_tag(&self, name: &str, reference: &str) -> Result<CommitId> {
+        let v = self
+            .call(
+                Method::POST,
+                &["tags"],
+                Some(json!({"name": name, "ref": reference})),
+            )
+            .await?;
+        str_field(&v, "commit")?.parse()
+    }
+
+    async fn delete_tag(&self, name: &str) -> Result<()> {
+        self.call(Method::DELETE, &["tags", name], None)
+            .await
+            .map(|_| ())
+    }
+
+    async fn resolve(&self, reference: &str) -> Result<CommitId> {
+        let v = self.call(Method::GET, &["refs", reference], None).await?;
+        str_field(&v, "commit")?.parse()
+    }
+
+    async fn commit_info(&self, id: CommitId) -> Result<Commit> {
+        let v = self
+            .call(Method::GET, &["commits", &id.to_string()], None)
+            .await?;
+        Ok(commit_from(&v)?.1)
+    }
+
+    async fn log(&self, reference: &str, limit: usize) -> Result<Vec<(CommitId, Commit)>> {
+        let page = limit.clamp(1, 1000).to_string();
+        self.pages(
+            &["refs", reference, "log"],
+            "commits",
+            &[("limit", page)],
+            limit,
+        )
+        .await?
+        .iter()
+        .map(commit_from)
+        .collect()
+    }
+
+    async fn put(
+        &self,
+        branch: &str,
+        path: &str,
+        bytes: Bytes,
+        opts: &ObjectOptions,
+    ) -> Result<Entry> {
+        let url = self.object_url(&["branches", branch, "objects"], path);
+        let req = with_object_headers(self.client.http.put(url), opts).body(bytes);
+        let v: Value = self
+            .client
+            .send(req)
+            .await?
+            .json()
+            .await
+            .map_err(|e| transport(&e))?;
+        parse(v["entry"].clone(), "entry")
+    }
+
+    async fn delete(&self, branch: &str, path: &str) -> Result<()> {
+        let url = self.object_url(&["branches", branch, "objects"], path);
+        self.client
+            .json(Method::DELETE, url, None)
+            .await
+            .map(|_| ())
+    }
+
+    async fn get(&self, reference: &str, path: &str) -> Result<Option<Bytes>> {
+        let url = self.object_url(&["refs", reference, "objects"], path);
+        let mut req = self.client.http.get(url);
+        if let Some(h) = self.client.creds.header()? {
+            req = req.header("authorization", h);
+        }
+        let resp = req.send().await.map_err(|e| transport(&e))?;
+        if resp.status().is_success() {
+            return resp.bytes().await.map(Some).map_err(|e| transport(&e));
+        }
+        if resp.status() == StatusCode::NOT_FOUND {
+            let e = problem(resp).await;
+            // A missing object is `None`; a missing repo/branch/ref is an error.
+            return match e {
+                Error::NotFound(d) if d.starts_with("no object at") => Ok(None),
+                other => Err(other),
+            };
+        }
+        Err(problem(resp).await)
+    }
+
+    async fn stat(&self, reference: &str, path: &str) -> Result<Option<Entry>> {
+        let url = self.object_url(&["refs", reference, "stat"], path);
+        match self.client.json(Method::GET, url, None).await {
+            Ok(v) => parse(v["entry"].clone(), "entry").map(Some),
+            Err(Error::NotFound(d)) if d.starts_with("no object at") => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn list(&self, reference: &str, prefix: &str) -> Result<Vec<(String, Entry)>> {
+        let q = [("prefix", prefix.to_owned()), ("limit", "10000".to_owned())];
+        self.pages(&["refs", reference, "tree"], "entries", &q, usize::MAX)
+            .await?
+            .iter()
+            .map(|e| Ok((str_field(e, "path")?, parse(e["entry"].clone(), "entry")?)))
+            .collect()
+    }
+
+    async fn uncommitted(&self, branch: &str) -> Result<Vec<Change>> {
+        let v = self
+            .call(Method::GET, &["branches", branch, "status"], None)
+            .await?;
+        v.as_array()
+            .map_or_else(|| Ok(Vec::new()), |a| a.iter().map(change_from).collect())
+    }
+
+    async fn diff(&self, left: &str, right: &str) -> Result<Vec<Change>> {
+        let spec = format!("{left}...{right}");
+        let v = self.call(Method::GET, &["compare", &spec], None).await?;
+        v.as_array()
+            .map_or_else(|| Ok(Vec::new()), |a| a.iter().map(change_from).collect())
+    }
+
+    async fn commit(
+        &self,
+        branch: &str,
+        message: &str,
+        metadata: BTreeMap<String, String>,
+        author: Option<String>,
+    ) -> Result<CommitId> {
+        self.commit_call(
+            &["branches", branch, "commits"],
+            json!({"message": message, "metadata": metadata, "author": author}),
+        )
+        .await
+    }
+
+    async fn upload(&self, bytes: Bytes, opts: &ObjectOptions) -> Result<Entry> {
+        let req =
+            with_object_headers(self.client.http.post(self.url(&["uploads"])), opts).body(bytes);
+        let v: Value = self
+            .client
+            .send(req)
+            .await?
+            .json()
+            .await
+            .map_err(|e| transport(&e))?;
+        parse(v["entry"].clone(), "entry")
+    }
+
+    async fn commit_changes(
+        &self,
+        branch: &str,
+        changes: BTreeMap<String, Option<Entry>>,
+        message: &str,
+        metadata: BTreeMap<String, String>,
+        author: Option<String>,
+    ) -> Result<CommitId> {
+        self.commit_call(
+            &["branches", branch, "commits"],
+            json!({"message": message, "metadata": metadata, "author": author, "changes": changes}),
+        )
+        .await
+    }
+
+    async fn merge(
+        &self,
+        source: &str,
+        dest: &str,
+        opts: &MergeOptions,
+        author: Option<String>,
+    ) -> Result<CommitId> {
+        let strategy = match opts.strategy {
+            MergeStrategy::Fail => "fail",
+            MergeStrategy::SourceWins => "source-wins",
+            MergeStrategy::DestWins => "dest-wins",
+        };
+        self.commit_call(
+            &["branches", dest, "merge"],
+            json!({"source": source, "strategy": strategy, "message": opts.message, "metadata": opts.metadata, "author": author}),
+        )
+        .await
+    }
+
+    async fn reset(&self, branch: &str, scope: ResetScope) -> Result<()> {
+        let body = match scope {
+            ResetScope::All => json!({}),
+            ResetScope::Prefix(p) => json!({"prefix": p}),
+            ResetScope::Path(p) => json!({"path": p}),
+        };
+        self.call(Method::POST, &["branches", branch, "reset"], Some(body))
+            .await
+            .map(|_| ())
+    }
+
+    async fn reset_hard(&self, branch: &str, to: &str) -> Result<CommitId> {
+        let v = self
+            .call(
+                Method::POST,
+                &["branches", branch, "reset"],
+                Some(json!({"hard": to})),
+            )
+            .await?;
+        str_field(&v, "commit")?.parse()
+    }
+
+    async fn revert(
+        &self,
+        branch: &str,
+        reference: &str,
+        parent: Option<usize>,
+        author: Option<String>,
+    ) -> Result<CommitId> {
+        self.commit_call(
+            &["branches", branch, "revert"],
+            json!({"commit": reference, "parent": parent, "author": author}),
+        )
+        .await
+    }
+
+    async fn protected_branches(&self) -> Result<Vec<String>> {
+        let v = self.call(Method::GET, &["settings"], None).await?;
+        parse(v["protected_branches"].clone(), "protected_branches")
+    }
+
+    async fn set_protected_branches(&self, patterns: Vec<String>) -> Result<()> {
+        self.call(
+            Method::PUT,
+            &["settings"],
+            Some(json!({"protected_branches": patterns})),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    async fn gc(&self, opts: GcOptions) -> Result<GcReport> {
+        let v = self
+            .call(
+                Method::POST,
+                &["gc"],
+                Some(json!({"grace_seconds": opts.grace.as_secs_f64(), "dry_run": opts.dry_run})),
+            )
+            .await?;
+        let n = |k: &str| usize::try_from(v[k].as_u64().unwrap_or(0)).unwrap_or(usize::MAX);
+        Ok(GcReport {
+            roots: n("roots"),
+            commits: n("commits"),
+            leaves_scanned: n("leaves_scanned"),
+            live_data: n("live_data"),
+            data_deleted: n("data_deleted"),
+            data_bytes_deleted: v["data_bytes_deleted"].as_u64().unwrap_or(0),
+            data_kept_young: n("data_kept_young"),
+            tokens_deleted: n("tokens_deleted"),
+            records_deleted: n("records_deleted"),
+            rescans: n("rescans"),
+            dry_run: v["dry_run"].as_bool().unwrap_or(true),
+        })
+    }
+}

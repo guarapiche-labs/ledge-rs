@@ -11,6 +11,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod api;
 mod encoding;
 pub mod entry;
 pub mod error;
@@ -22,6 +23,7 @@ pub mod repo;
 pub mod store;
 pub mod tree;
 
+pub use api::Repo;
 pub use entry::Entry;
 pub use error::{Error, Result};
 pub use id::{CommitId, TreeId};

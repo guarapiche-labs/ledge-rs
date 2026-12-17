@@ -12,6 +12,7 @@ Errors from `ledge-server` are [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457
 | Slug | HTTP | Meaning | What to do |
 | --- | --- | --- | --- |
 | <a id="not-found"></a>`not-found` | 404 | Repository, branch, tag, ref, commit, path or route does not exist | Check the name or ref |
+| <a id="object-not-found"></a>`object-not-found` | 404 | The ref exists but has no object at that path | Nothing to read |
 | <a id="already-exists"></a>`already-exists` | 409 | Repository, branch or tag already exists | Pick another name |
 | <a id="merge-conflict"></a>`merge-conflict` | 409 | Paths changed differently on both sides; listed in `paths` | Resolve on a branch, or merge with `strategy` `source-wins` / `dest-wins` |
 | <a id="dirty-branch"></a>`dirty-branch` | 409 | Merge or revert into a branch with uncommitted changes | Commit or reset the destination first |

@@ -165,3 +165,85 @@ fn main_is_protected_by_default_and_merges_still_land() {
     r.ok(&["branch", "release-1"]);
     r.cmd(&["branch", "-d", "release-1"]).failure().code(6);
 }
+
+/// The same binary against ledge-server over HTTP, authenticated with an access key.
+#[test]
+fn remote_repository_over_http() {
+    use std::collections::HashSet;
+    use std::sync::Arc;
+
+    use ledge_rs_server::identity::{AuthMode, Authenticator};
+    use ledge_rs_server::principals::PrincipalStore;
+    use ledge_rs_server::{AppState, Catalog, router};
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async move {
+            let store: Arc<dyn object_store::ObjectStore> =
+                Arc::new(object_store::memory::InMemory::new());
+            let principals = PrincipalStore::new(store.clone(), "");
+            principals
+                .bootstrap_admin("ci-admin", "LKCLITESTADMIN000001", "cli-test-admin-secret")
+                .await
+                .unwrap();
+            let auth = Authenticator::new(principals, None, HashSet::new());
+            let state = Arc::new(AppState {
+                catalog: Catalog::new(store, ""),
+                auth: AuthMode::Enforced(Arc::new(auth)),
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            tx.send(listener.local_addr().unwrap()).unwrap();
+            axum::serve(listener, router(state)).await.unwrap();
+        });
+    });
+    let addr = rx.recv().unwrap();
+    let repo = format!("http://{addr}/remote-cli");
+    let ledge = |args: &[&str]| {
+        Command::cargo_bin("ledge")
+            .unwrap()
+            .env("LEDGE_REPO", &repo)
+            .env("LEDGE_ACCESS_KEY_ID", "LKCLITESTADMIN000001")
+            .env("LEDGE_SECRET_ACCESS_KEY", "cli-test-admin-secret")
+            .args(args)
+            .assert()
+    };
+    let out = |a: assert_cmd::assert::Assert| {
+        String::from_utf8(a.success().get_output().stdout.clone()).unwrap()
+    };
+
+    out(ledge(&["init"]));
+    out(ledge(&["branch", "run"]));
+    Command::cargo_bin("ledge")
+        .unwrap()
+        .env("LEDGE_REPO", &repo)
+        .env("LEDGE_ACCESS_KEY_ID", "LKCLITESTADMIN000001")
+        .env("LEDGE_SECRET_ACCESS_KEY", "cli-test-admin-secret")
+        .args(["put", "run", "-", "out/x.csv"])
+        .write_stdin("remote!")
+        .assert()
+        .success();
+    assert_eq!(out(ledge(&["status", "run"])), "A\tout/x.csv\n");
+    out(ledge(&[
+        "commit",
+        "run",
+        "-m",
+        "remote commit",
+        "--author",
+        "alice@example.com",
+    ]));
+    out(ledge(&["merge", "run", "main"]));
+    assert_eq!(out(ledge(&["cat", "main", "out/x.csv"])), "remote!");
+    let log = out(ledge(&["log", "run", "-n", "1"]));
+    assert!(
+        log.contains("Author: alice@example.com") && log.contains("Commit: ci-admin"),
+        "{log}"
+    );
+    ledge(&["put", "main", "-", "x"]).failure().code(6); // protected, over HTTP too
+    Command::cargo_bin("ledge")
+        .unwrap()
+        .env("LEDGE_REPO", &repo)
+        .args(["branch"])
+        .assert()
+        .failure(); // no credentials
+}

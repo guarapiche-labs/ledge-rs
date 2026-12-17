@@ -1,0 +1,243 @@
+//! One interface, two backends: [`Repo`] is implemented by the embedded
+//! [`Repository`] (talks to the bucket) and by `ledge_rs_client::RemoteRepository`
+//! (talks to `ledge-server`). Integrations should be written against
+//! `Arc<dyn Repo>` so they work with either.
+
+use std::collections::BTreeMap;
+
+use async_trait::async_trait;
+use bytes::Bytes;
+
+use crate::entry::Entry;
+use crate::error::Result;
+use crate::id::CommitId;
+use crate::model::Commit;
+use crate::repo::{GcOptions, GcReport, MergeOptions, ObjectOptions, Repository, ResetScope};
+use crate::tree::Change;
+
+/// Git-style operations on one repository. `author`, where present, is
+/// recorded on the commit created (the committer is the caller's identity).
+#[async_trait]
+pub trait Repo: Send + Sync + std::fmt::Debug {
+    /// Default branch name.
+    fn default_branch(&self) -> &str;
+
+    /// Branch names, sorted.
+    async fn branches(&self) -> Result<Vec<String>>;
+    /// Create `name` at the commit `from` resolves to.
+    async fn create_branch(&self, name: &str, from: &str) -> Result<CommitId>;
+    /// Delete a branch.
+    async fn delete_branch(&self, name: &str) -> Result<()>;
+    /// Tags with their commits, sorted by name.
+    async fn tags(&self) -> Result<Vec<(String, CommitId)>>;
+    /// Tag the commit `reference` resolves to.
+    async fn create_tag(&self, name: &str, reference: &str) -> Result<CommitId>;
+    /// Delete a tag.
+    async fn delete_tag(&self, name: &str) -> Result<()>;
+
+    /// Resolve a ref expression.
+    async fn resolve(&self, reference: &str) -> Result<CommitId>;
+    /// One commit.
+    async fn commit_info(&self, id: CommitId) -> Result<Commit>;
+    /// First-parent history, newest first.
+    async fn log(&self, reference: &str, limit: usize) -> Result<Vec<(CommitId, Commit)>>;
+
+    /// Write an object on a branch (uncommitted).
+    async fn put(
+        &self,
+        branch: &str,
+        path: &str,
+        bytes: Bytes,
+        opts: &ObjectOptions,
+    ) -> Result<Entry>;
+    /// Delete a path on a branch (uncommitted).
+    async fn delete(&self, branch: &str, path: &str) -> Result<()>;
+    /// Bytes at `reference:path`, or `None`.
+    async fn get(&self, reference: &str, path: &str) -> Result<Option<Bytes>>;
+    /// Entry at `reference:path`, or `None`.
+    async fn stat(&self, reference: &str, path: &str) -> Result<Option<Entry>>;
+    /// Entries under `prefix` (branches include uncommitted changes).
+    async fn list(&self, reference: &str, prefix: &str) -> Result<Vec<(String, Entry)>>;
+    /// Uncommitted changes on a branch.
+    async fn uncommitted(&self, branch: &str) -> Result<Vec<Change>>;
+    /// Committed differences between two refs.
+    async fn diff(&self, left: &str, right: &str) -> Result<Vec<Change>>;
+
+    /// Commit staged changes.
+    async fn commit(
+        &self,
+        branch: &str,
+        message: &str,
+        metadata: BTreeMap<String, String>,
+        author: Option<String>,
+    ) -> Result<CommitId>;
+    /// Upload bytes for a later [`Repo::commit_changes`].
+    async fn upload(&self, bytes: Bytes, opts: &ObjectOptions) -> Result<Entry>;
+    /// Commit entries directly, bypassing staging.
+    async fn commit_changes(
+        &self,
+        branch: &str,
+        changes: BTreeMap<String, Option<Entry>>,
+        message: &str,
+        metadata: BTreeMap<String, String>,
+        author: Option<String>,
+    ) -> Result<CommitId>;
+    /// Merge `source` into the clean branch `dest`.
+    async fn merge(
+        &self,
+        source: &str,
+        dest: &str,
+        opts: &MergeOptions,
+        author: Option<String>,
+    ) -> Result<CommitId>;
+    /// Discard uncommitted changes.
+    async fn reset(&self, branch: &str, scope: ResetScope) -> Result<()>;
+    /// Move a branch to a ref and discard uncommitted changes.
+    async fn reset_hard(&self, branch: &str, to: &str) -> Result<CommitId>;
+    /// Commit that undoes another (`parent` = git `-m`).
+    async fn revert(
+        &self,
+        branch: &str,
+        reference: &str,
+        parent: Option<usize>,
+        author: Option<String>,
+    ) -> Result<CommitId>;
+
+    /// Protected-branch patterns.
+    async fn protected_branches(&self) -> Result<Vec<String>>;
+    /// Replace the protected-branch patterns.
+    async fn set_protected_branches(&self, patterns: Vec<String>) -> Result<()>;
+    /// Garbage collection.
+    async fn gc(&self, opts: GcOptions) -> Result<GcReport>;
+}
+
+impl Repository {
+    fn as_author(&self, author: Option<String>) -> Repository {
+        match author {
+            Some(a) => self.with_identity(self.committer().to_owned(), Some(a)),
+            None => self.clone(),
+        }
+    }
+}
+
+#[async_trait]
+impl Repo for Repository {
+    fn default_branch(&self) -> &str {
+        &self.config().default_branch
+    }
+    async fn branches(&self) -> Result<Vec<String>> {
+        Repository::branches(self).await
+    }
+    async fn create_branch(&self, name: &str, from: &str) -> Result<CommitId> {
+        Repository::create_branch(self, name, from).await
+    }
+    async fn delete_branch(&self, name: &str) -> Result<()> {
+        Repository::delete_branch(self, name).await
+    }
+    async fn tags(&self) -> Result<Vec<(String, CommitId)>> {
+        Repository::tags(self).await
+    }
+    async fn create_tag(&self, name: &str, reference: &str) -> Result<CommitId> {
+        Repository::create_tag(self, name, reference).await
+    }
+    async fn delete_tag(&self, name: &str) -> Result<()> {
+        Repository::delete_tag(self, name).await
+    }
+    async fn resolve(&self, reference: &str) -> Result<CommitId> {
+        Repository::resolve(self, reference).await
+    }
+    async fn commit_info(&self, id: CommitId) -> Result<Commit> {
+        Repository::commit_info(self, id).await
+    }
+    async fn log(&self, reference: &str, limit: usize) -> Result<Vec<(CommitId, Commit)>> {
+        Repository::log(self, reference, limit).await
+    }
+    async fn put(
+        &self,
+        branch: &str,
+        path: &str,
+        bytes: Bytes,
+        opts: &ObjectOptions,
+    ) -> Result<Entry> {
+        Repository::put_with(self, branch, path, bytes, opts).await
+    }
+    async fn delete(&self, branch: &str, path: &str) -> Result<()> {
+        Repository::delete(self, branch, path).await
+    }
+    async fn get(&self, reference: &str, path: &str) -> Result<Option<Bytes>> {
+        Repository::get(self, reference, path).await
+    }
+    async fn stat(&self, reference: &str, path: &str) -> Result<Option<Entry>> {
+        Repository::stat(self, reference, path).await
+    }
+    async fn list(&self, reference: &str, prefix: &str) -> Result<Vec<(String, Entry)>> {
+        Repository::list(self, reference, prefix).await
+    }
+    async fn uncommitted(&self, branch: &str) -> Result<Vec<Change>> {
+        Repository::uncommitted(self, branch).await
+    }
+    async fn diff(&self, left: &str, right: &str) -> Result<Vec<Change>> {
+        Repository::diff(self, left, right).await
+    }
+    async fn commit(
+        &self,
+        branch: &str,
+        message: &str,
+        metadata: BTreeMap<String, String>,
+        author: Option<String>,
+    ) -> Result<CommitId> {
+        self.as_author(author)
+            .commit(branch, message, metadata)
+            .await
+    }
+    async fn upload(&self, bytes: Bytes, opts: &ObjectOptions) -> Result<Entry> {
+        Repository::upload_with(self, bytes, opts).await
+    }
+    async fn commit_changes(
+        &self,
+        branch: &str,
+        changes: BTreeMap<String, Option<Entry>>,
+        message: &str,
+        metadata: BTreeMap<String, String>,
+        author: Option<String>,
+    ) -> Result<CommitId> {
+        self.as_author(author)
+            .commit_changes(branch, changes, message, metadata)
+            .await
+    }
+    async fn merge(
+        &self,
+        source: &str,
+        dest: &str,
+        opts: &MergeOptions,
+        author: Option<String>,
+    ) -> Result<CommitId> {
+        self.as_author(author).merge(source, dest, opts).await
+    }
+    async fn reset(&self, branch: &str, scope: ResetScope) -> Result<()> {
+        Repository::reset(self, branch, scope).await
+    }
+    async fn reset_hard(&self, branch: &str, to: &str) -> Result<CommitId> {
+        Repository::reset_hard(self, branch, to).await
+    }
+    async fn revert(
+        &self,
+        branch: &str,
+        reference: &str,
+        parent: Option<usize>,
+        author: Option<String>,
+    ) -> Result<CommitId> {
+        self.as_author(author)
+            .revert(branch, reference, parent)
+            .await
+    }
+    async fn protected_branches(&self) -> Result<Vec<String>> {
+        Repository::protected_branches(self).await
+    }
+    async fn set_protected_branches(&self, patterns: Vec<String>) -> Result<()> {
+        Repository::set_protected_branches(self, patterns).await
+    }
+    async fn gc(&self, opts: GcOptions) -> Result<GcReport> {
+        Repository::gc(self, opts).await
+    }
+}

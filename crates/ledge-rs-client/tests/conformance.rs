@@ -1,0 +1,317 @@
+//! One behaviour suite, run unchanged against the embedded backend and
+//! against `ledge-server` through the HTTP client (with and without auth).
+//! If the two backends ever disagree, this fails.
+#![allow(clippy::too_many_lines)] // one long story on purpose
+
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use ledge_rs_client::{Client, Credentials};
+use ledge_rs_core::{
+    Error, GcOptions, MergeOptions, MergeStrategy, ObjectOptions, Repo, RepoOptions, Repository,
+    ResetScope, TreeConfig,
+};
+use ledge_rs_server::identity::{AuthMode, Authenticator};
+use ledge_rs_server::principals::PrincipalStore;
+use ledge_rs_server::{AppState, Catalog, router};
+use object_store::ObjectStore;
+use object_store::memory::InMemory;
+
+fn b(s: &'static str) -> Bytes {
+    Bytes::from_static(s.as_bytes())
+}
+
+async fn suite(r: Arc<dyn Repo>) {
+    let none = BTreeMap::new;
+    // default protection
+    assert_eq!(r.default_branch(), "main");
+    assert_eq!(r.protected_branches().await.unwrap(), vec!["main"]);
+    assert!(matches!(
+        r.put("main", "x", b("1"), &ObjectOptions::default())
+            .await
+            .unwrap_err(),
+        Error::BranchProtected(_)
+    ));
+
+    // run branch: staged writes, status, commit with author, metadata
+    r.create_branch("run", "main").await.unwrap();
+    let opts = ObjectOptions {
+        content_type: Some("text/csv".into()),
+        metadata: BTreeMap::from([("rows".into(), "2".into())]),
+    };
+    let e = r
+        .put("run", "data/2026/a.csv", b("x,y\n1,2\n"), &opts)
+        .await
+        .unwrap();
+    assert_eq!(e.size, 8);
+    r.put("run", "data/b.csv", b("b"), &ObjectOptions::default())
+        .await
+        .unwrap();
+    let status: HashSet<String> = r
+        .uncommitted("run")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|c| c.path)
+        .collect();
+    assert_eq!(
+        status,
+        HashSet::from(["data/2026/a.csv".to_string(), "data/b.csv".to_string()])
+    );
+    let c1 = r
+        .commit(
+            "run",
+            "outputs",
+            BTreeMap::from([("run".into(), "7".into())]),
+            Some("alice@example.com".into()),
+        )
+        .await
+        .unwrap();
+    let info = r.commit_info(c1).await.unwrap();
+    assert_eq!(
+        (
+            info.author.as_deref(),
+            info.metadata.get("run").map(String::as_str)
+        ),
+        (Some("alice@example.com"), Some("7"))
+    );
+    assert!(matches!(
+        r.commit("run", "again", none(), None).await.unwrap_err(),
+        Error::NoChanges(_)
+    ));
+
+    // reads: get / stat / list / missing object vs missing ref
+    assert_eq!(
+        r.get("run", "data/2026/a.csv").await.unwrap().as_deref(),
+        Some(&b"x,y\n1,2\n"[..])
+    );
+    let st = r.stat("run", "data/2026/a.csv").await.unwrap().unwrap();
+    assert_eq!(
+        (
+            st.content_type.as_deref(),
+            st.metadata.get("rows").map(String::as_str)
+        ),
+        (Some("text/csv"), Some("2"))
+    );
+    assert_eq!(r.get("run", "nope").await.unwrap(), None);
+    assert_eq!(r.stat("run", "nope").await.unwrap(), None);
+    assert!(matches!(
+        r.get("no-such-branch", "x").await.unwrap_err(),
+        Error::NotFound(_)
+    ));
+    let listed: Vec<String> = r
+        .list("run", "data/")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect();
+    assert_eq!(listed, vec!["data/2026/a.csv", "data/b.csv"]);
+
+    // diff, merge, ref expressions, log
+    assert_eq!(r.diff("main", "run").await.unwrap().len(), 2);
+    let m = r
+        .merge(
+            "run",
+            "main",
+            &MergeOptions::default(),
+            Some("bob@example.com".into()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.resolve("main").await.unwrap(), m);
+    assert_eq!(r.resolve("main^2").await.unwrap(), c1);
+    assert_eq!(r.resolve(&c1.to_string()[..10]).await.unwrap(), c1);
+    let log = r.log("main", 10).await.unwrap();
+    assert_eq!(log.len(), 2);
+    assert_eq!(log[0].0, m);
+    assert_eq!(log[0].1.parents.len(), 2);
+    assert!(matches!(
+        r.merge("run", "main", &MergeOptions::default(), None)
+            .await
+            .unwrap_err(),
+        Error::NothingToMerge(_)
+    ));
+
+    // conflicts are reported with their paths; strategies resolve them
+    for name in ["a", "bb"] {
+        r.create_branch(name, "main").await.unwrap();
+        r.put(
+            name,
+            "data/b.csv",
+            Bytes::from(name),
+            &ObjectOptions::default(),
+        )
+        .await
+        .unwrap();
+        r.commit(name, name, none(), None).await.unwrap();
+    }
+    r.merge("a", "main", &MergeOptions::default(), None)
+        .await
+        .unwrap();
+    match r
+        .merge("bb", "main", &MergeOptions::default(), None)
+        .await
+        .unwrap_err()
+    {
+        Error::Conflict(paths) => assert_eq!(paths, vec!["data/b.csv"]),
+        e => panic!("expected conflict, got {e}"),
+    }
+    let theirs = MergeOptions {
+        strategy: MergeStrategy::SourceWins,
+        ..MergeOptions::default()
+    };
+    r.merge("bb", "main", &theirs, None).await.unwrap();
+    assert_eq!(
+        r.get("main", "data/b.csv").await.unwrap().as_deref(),
+        Some(&b"bb"[..])
+    );
+
+    // batch commit via upload + commit_changes
+    r.create_branch("batch", "main").await.unwrap();
+    let mut changes = BTreeMap::new();
+    for i in 0..3 {
+        changes.insert(
+            format!("out/p{i}"),
+            Some(
+                r.upload(Bytes::from(i.to_string()), &ObjectOptions::default())
+                    .await
+                    .unwrap(),
+            ),
+        );
+    }
+    changes.insert("data/b.csv".into(), None);
+    r.commit_changes("batch", changes, "batch", none(), None)
+        .await
+        .unwrap();
+    assert_eq!(r.list("batch", "out/").await.unwrap().len(), 3);
+    assert_eq!(r.get("batch", "data/b.csv").await.unwrap(), None);
+
+    // reset, reset --hard, revert, delete
+    r.put("batch", "tmp/1", b("t"), &ObjectOptions::default())
+        .await
+        .unwrap();
+    r.put("batch", "keep/1", b("k"), &ObjectOptions::default())
+        .await
+        .unwrap();
+    r.reset("batch", ResetScope::Prefix("tmp/".into()))
+        .await
+        .unwrap();
+    assert_eq!(r.uncommitted("batch").await.unwrap().len(), 1);
+    r.reset("batch", ResetScope::All).await.unwrap();
+    assert_eq!(r.uncommitted("batch").await.unwrap().len(), 0);
+    let before = r.resolve("batch~1").await.unwrap();
+    assert_eq!(r.reset_hard("batch", "batch~1").await.unwrap(), before);
+    r.delete("run", "data/b.csv").await.unwrap();
+    r.commit("run", "rm", none(), None).await.unwrap();
+    r.revert("run", "run", None, None).await.unwrap();
+    assert!(r.get("run", "data/b.csv").await.unwrap().is_some());
+
+    // tags and branches
+    r.create_tag("v1", "main").await.unwrap();
+    let main_now = r.resolve("main").await.unwrap();
+    assert_eq!(r.tags().await.unwrap(), vec![("v1".to_string(), main_now)]);
+    r.delete_tag("v1").await.unwrap();
+    assert_eq!(r.tags().await.unwrap(), vec![]);
+    assert!(r.branches().await.unwrap().contains(&"run".to_string()));
+    r.delete_branch("a").await.unwrap();
+    assert!(matches!(
+        r.delete_branch("main").await.unwrap_err(),
+        Error::BranchProtected(_)
+    ));
+    assert!(matches!(
+        r.create_branch("run", "main").await.unwrap_err(),
+        Error::AlreadyExists(_)
+    ));
+
+    // settings and gc
+    r.set_protected_branches(vec!["main".into(), "release-*".into()])
+        .await
+        .unwrap();
+    assert_eq!(
+        r.protected_branches().await.unwrap(),
+        vec!["main", "release-*"]
+    );
+    let rep = r
+        .gc(GcOptions {
+            grace: Duration::ZERO,
+            dry_run: true,
+        })
+        .await
+        .unwrap();
+    assert!(rep.dry_run && rep.commits > 0);
+}
+
+#[tokio::test]
+async fn embedded_backend() {
+    let r = Repository::create(
+        Arc::new(InMemory::new()),
+        "r",
+        "main",
+        TreeConfig::default(),
+        RepoOptions::default(),
+    )
+    .await
+    .unwrap();
+    suite(Arc::new(r)).await;
+}
+
+async fn serve(store: Arc<dyn ObjectStore>, auth: AuthMode) -> String {
+    let state = Arc::new(AppState {
+        catalog: Catalog::new(store, "lake"),
+        auth,
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap() });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn remote_backend_without_auth() {
+    let url = serve(Arc::new(InMemory::new()), AuthMode::None).await;
+    let client = Client::new(&url, Credentials::None).unwrap();
+    let r = client.create_repo("conformance", "main").await.unwrap();
+    suite(Arc::new(r)).await;
+    assert_eq!(client.list_repos().await.unwrap(), vec!["conformance"]);
+}
+
+#[tokio::test]
+async fn remote_backend_with_access_key() {
+    let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+    let principals = PrincipalStore::new(store.clone(), "lake");
+    principals
+        .bootstrap_admin("admin", "LKADMINCONFORMANCE01", "conformance-admin-secret")
+        .await
+        .unwrap();
+    let auth = Authenticator::new(principals, None, HashSet::new());
+    let url = serve(store, AuthMode::Enforced(Arc::new(auth))).await;
+
+    let anon = Client::new(&url, Credentials::None).unwrap();
+    assert!(matches!(
+        anon.list_repos().await.unwrap_err(),
+        Error::Unauthenticated(_)
+    ));
+    let admin = Client::new(
+        &url,
+        Credentials::AccessKey {
+            access_key_id: "LKADMINCONFORMANCE01".into(),
+            secret: "conformance-admin-secret".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(admin.whoami().await.unwrap()["name"], "admin");
+    let r = admin.create_repo("secured", "main").await.unwrap();
+    suite(Arc::new(r)).await;
+    // the committer is the authenticated principal, not something the client chose
+    let head = admin
+        .repo("secured")
+        .await
+        .unwrap()
+        .log("main", 1)
+        .await
+        .unwrap();
+    assert_eq!(head[0].1.committer, "admin");
+}

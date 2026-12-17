@@ -14,9 +14,10 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use ledge_rs_client::{Client, Credentials};
 use ledge_rs_core::{
-    Change, Error, GcOptions, MergeOptions, MergeStrategy, ObjectOptions, RepoOptions, Repository,
-    ResetScope, TreeConfig,
+    Change, Error, GcOptions, MergeOptions, MergeStrategy, ObjectOptions, Repo, RepoOptions,
+    Repository, ResetScope, TreeConfig,
 };
 use object_store::ObjectStore;
 use serde_json::json;
@@ -299,15 +300,40 @@ impl From<std::io::Error> for Failure {
 }
 
 #[allow(clippy::too_many_lines)] // one arm per subcommand
-async fn run(cli: Cli) -> Result<(), Failure> {
+/// Open (or create, for `init`) the repository named by `--repo`:
+/// `http(s)://server[/prefix]/<repo>` goes through ledge-server, anything else is embedded.
+async fn open_repo(cli: &Cli, create: Option<&str>) -> Result<Arc<dyn Repo>, Failure> {
+    if cli.repo.starts_with("http://") || cli.repo.starts_with("https://") {
+        let (base, name) = cli
+            .repo
+            .trim_end_matches('/')
+            .rsplit_once('/')
+            .ok_or_else(|| format!("expected <server URL>/<repository>, got {}", cli.repo))?;
+        let client = Client::new(base, Credentials::from_env())?;
+        let r = match create {
+            Some(default_branch) => client.create_repo(name, default_branch).await?,
+            None => client.repo(name).await?,
+        };
+        return Ok(Arc::new(r));
+    }
     let (store, prefix) = store_for(&cli.repo)?;
     let opts = RepoOptions {
         committer: cli.committer.clone(),
         ..RepoOptions::default()
     };
+    let r = match create {
+        Some(default_branch) => {
+            Repository::create(store, &prefix, default_branch, TreeConfig::default(), opts).await?
+        }
+        None => Repository::open(store, &prefix, opts).await?,
+    };
+    Ok(Arc::new(r))
+}
+
+#[allow(clippy::too_many_lines)] // one arm per subcommand
+async fn run(cli: Cli) -> Result<(), Failure> {
     if let Cmd::Init { default_branch } = &cli.cmd {
-        let r =
-            Repository::create(store, &prefix, default_branch, TreeConfig::default(), opts).await?;
+        let r = open_repo(&cli, Some(default_branch)).await?;
         let head = r.resolve(default_branch).await?;
         if cli.json {
             println!(
@@ -322,9 +348,8 @@ async fn run(cli: Cli) -> Result<(), Failure> {
         }
         return Ok(());
     }
-    let r = Repository::open(store, &prefix, opts)
-        .await?
-        .with_identity(cli.committer.clone(), cli.author.clone());
+    let r = open_repo(&cli, None).await?;
+    let author = cli.author.clone();
     let json_out = cli.json;
     match cli.cmd {
         Cmd::Init { .. } => unreachable!("handled above"),
@@ -333,9 +358,9 @@ async fn run(cli: Cli) -> Result<(), Failure> {
             if json_out {
                 println!("{}", json!(branches));
             } else {
-                let default = &r.config().default_branch;
+                let default = r.default_branch();
                 for b in branches {
-                    println!("{} {b}", if &b == default { '*' } else { ' ' });
+                    println!("{} {b}", if b == default { '*' } else { ' ' });
                 }
             }
         }
@@ -352,7 +377,7 @@ async fn run(cli: Cli) -> Result<(), Failure> {
             start,
             ..
         }) => {
-            let start = start.unwrap_or_else(|| r.config().default_branch.clone());
+            let start = start.unwrap_or_else(|| r.default_branch().to_owned());
             let c = r.create_branch(&name, &start).await?;
             if json_out {
                 println!("{}", json!({"branch": name, "commit": c.to_string()}));
@@ -403,7 +428,7 @@ async fn run(cli: Cli) -> Result<(), Failure> {
                 content_type,
                 metadata: metadata.into_iter().collect(),
             };
-            let e = r.put_with(&branch, &path, Bytes::from(bytes), &o).await?;
+            let e = r.put(&branch, &path, Bytes::from(bytes), &o).await?;
             if json_out {
                 println!(
                     "{}",
@@ -453,7 +478,7 @@ async fn run(cli: Cli) -> Result<(), Failure> {
             metadata,
         } => {
             let c = r
-                .commit(&branch, &message, metadata.into_iter().collect())
+                .commit(&branch, &message, metadata.into_iter().collect(), author)
                 .await?;
             println!(
                 "{}",
@@ -532,7 +557,7 @@ async fn run(cli: Cli) -> Result<(), Failure> {
                 message,
                 metadata: BTreeMap::new(),
             };
-            let c = r.merge(&source, &dest, &o).await?;
+            let c = r.merge(&source, &dest, &o, author).await?;
             println!(
                 "{}",
                 if json_out {
@@ -568,7 +593,7 @@ async fn run(cli: Cli) -> Result<(), Failure> {
             reference,
             mainline,
         } => {
-            let c = r.revert(&branch, &reference, mainline).await?;
+            let c = r.revert(&branch, &reference, mainline, author).await?;
             println!(
                 "{}",
                 if json_out {

@@ -59,6 +59,8 @@ impl From<Error> for ApiError {
             Error::ConcurrentUpdate(_) => (StatusCode::SERVICE_UNAVAILABLE, "concurrent-update"),
             Error::Invalid { .. } => (StatusCode::UNPROCESSABLE_ENTITY, "invalid-argument"),
             Error::Io(_) => (StatusCode::BAD_REQUEST, "bad-request-body"),
+            Error::Unauthenticated(_) => (StatusCode::UNAUTHORIZED, "unauthenticated"),
+            Error::Forbidden(_) => (StatusCode::FORBIDDEN, "forbidden"),
             _ => (StatusCode::BAD_GATEWAY, "storage-error"),
         };
         let paths = match e {

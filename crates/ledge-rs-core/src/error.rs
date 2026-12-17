@@ -63,6 +63,25 @@ pub enum Error {
     #[error("branch {0} is protected: it accepts only merges")]
     BranchProtected(String),
 
+    /// The service rejected the credentials (remote backends).
+    #[error("unauthenticated: {0}")]
+    Unauthenticated(String),
+
+    /// The caller is not allowed to do this (remote backends).
+    #[error("forbidden: {0}")]
+    Forbidden(String),
+
+    /// Any other failure of a remote ledge service (transport or HTTP error).
+    #[error("ledge service error ({status}): {detail}")]
+    Remote {
+        /// HTTP status (0 if the request never got a response).
+        status: u16,
+        /// Problem slug or transport error kind.
+        kind: String,
+        /// Detail.
+        detail: String,
+    },
+
     /// The merge found paths changed differently on both sides.
     #[error("merge conflict on {} path(s): {}", .0.len(), preview(.0))]
     Conflict(Vec<String>),

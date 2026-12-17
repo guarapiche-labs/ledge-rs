@@ -2,6 +2,7 @@
 
 from ledgers._ledgers import (
     AlreadyExistsError,
+    AuthenticationError,
     BranchProtectedError,
     ConcurrentUpdateError,
     ConflictError,
@@ -11,12 +12,14 @@ from ledgers._ledgers import (
     NoChangesError,
     NotFoundError,
     NothingToMergeError,
+    PermissionDeniedError,
     Repository,
     __version__,
 )
 
 __all__ = [
     "AlreadyExistsError",
+    "AuthenticationError",
     "BranchProtectedError",
     "ConcurrentUpdateError",
     "ConflictError",
@@ -26,6 +29,7 @@ __all__ = [
     "NoChangesError",
     "NotFoundError",
     "NothingToMergeError",
+    "PermissionDeniedError",
     "Repository",
     "__version__",
 ]

@@ -4,20 +4,26 @@
 //! re-exported from `python/ledgers/__init__.py`. The API is synchronous:
 //! each call runs the async core on a shared Tokio runtime with the GIL
 //! released.
+//!
+//! `Repository` wraps `Arc<dyn Repo>`: the same methods work on an embedded
+//! repository (`in_memory`, `local`, `s3`) and on one served by
+//! `ledge-server` (`connect`).
 
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::{Arc, OnceLock};
 
 use bytes::Bytes;
+use ledge_rs_client::{Client, Credentials};
 use ledge_rs_core as core;
+use ledge_rs_core::Repo;
 use object_store::ObjectStore;
 use object_store::aws::AmazonS3Builder;
 use object_store::memory::InMemory;
 use pyo3::create_exception;
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+use pyo3::types::{PyBytes, PyDict};
 
 create_exception!(
     ledgers,
@@ -74,6 +80,18 @@ create_exception!(
     LedgeError,
     "The branch is protected: it accepts only merges."
 );
+create_exception!(
+    ledgers,
+    AuthenticationError,
+    LedgeError,
+    "The service rejected the credentials."
+);
+create_exception!(
+    ledgers,
+    PermissionDeniedError,
+    LedgeError,
+    "The caller may not do this (admin only)."
+);
 
 #[allow(clippy::needless_pass_by_value)] // used as `map_err(to_py)`
 fn to_py(e: core::Error) -> PyErr {
@@ -88,6 +106,8 @@ fn to_py(e: core::Error) -> PyErr {
         core::Error::NothingToMerge(_) => NothingToMergeError::new_err(msg),
         core::Error::DestinationDirty(_) => DirtyBranchError::new_err(msg),
         core::Error::BranchProtected(_) => BranchProtectedError::new_err(msg),
+        core::Error::Unauthenticated(_) => AuthenticationError::new_err(msg),
+        core::Error::Forbidden(_) => PermissionDeniedError::new_err(msg),
         _ => LedgeError::new_err(msg),
     }
 }
@@ -131,25 +151,31 @@ fn change_kind(c: &core::Change) -> &'static str {
 }
 
 /// A ledge repository: Git-style branches, commits and merges over object storage.
+///
+/// Embedded (`in_memory`, `local`, `s3`) or served by ledge-server (`connect`);
+/// the methods are the same.
 #[pyclass(frozen, module = "ledgers")]
 struct Repository {
-    inner: core::Repository,
+    inner: Arc<dyn Repo>,
+    /// "embedded" or the server URL.
+    location: String,
 }
 
 impl Repository {
-    fn open_or_create(
+    fn embedded(
         py: Python<'_>,
         store: Arc<dyn ObjectStore>,
         prefix: &str,
         create: bool,
         default_branch: &str,
         committer: &str,
+        location: String,
     ) -> PyResult<Self> {
         let opts = core::RepoOptions {
             committer: committer.to_owned(),
             ..core::RepoOptions::default()
         };
-        let inner = if create {
+        let repo = if create {
             block(
                 py,
                 core::Repository::create(
@@ -163,45 +189,27 @@ impl Repository {
         } else {
             block(py, core::Repository::open(store, prefix, opts))?
         };
-        Ok(Self { inner })
-    }
-}
-
-impl Repository {
-    /// The core handle, recording `author` if given (committer unchanged).
-    fn acting(&self, author: Option<String>) -> core::Repository {
-        match author {
-            Some(a) => self
-                .inner
-                .with_identity(self.inner.committer().to_owned(), Some(a)),
-            None => self.inner.clone(),
-        }
+        Ok(Self {
+            inner: Arc::new(repo),
+            location,
+        })
     }
 }
 
 #[pymethods]
 impl Repository {
-    /// Protected-branch patterns (they accept only merges).
-    fn protected_branches(&self, py: Python<'_>) -> PyResult<Vec<String>> {
-        block(py, self.inner.protected_branches())
-    }
-
-    /// Replace the protected-branch patterns (`*` and `?` globs).
-    fn set_protected_branches(&self, py: Python<'_>, patterns: Vec<String>) -> PyResult<()> {
-        block(py, self.inner.set_protected_branches(patterns))
-    }
-
     /// A new, empty repository held in memory (for tests and experiments).
     #[staticmethod]
     #[pyo3(signature = (default_branch = "main", committer = "ledgers"))]
     fn in_memory(py: Python<'_>, default_branch: &str, committer: &str) -> PyResult<Self> {
-        Self::open_or_create(
+        Self::embedded(
             py,
             Arc::new(InMemory::new()),
             "",
             true,
             default_branch,
             committer,
+            "memory".into(),
         )
     }
 
@@ -220,7 +228,16 @@ impl Repository {
         committer: &str,
     ) -> PyResult<Self> {
         let store = core::LocalStore::arc(&path).map_err(|e| LedgeError::new_err(e.to_string()))?;
-        Self::open_or_create(py, store, prefix, create, default_branch, committer)
+        let location = format!("file://{}", path.display());
+        Self::embedded(
+            py,
+            store,
+            prefix,
+            create,
+            default_branch,
+            committer,
+            location,
+        )
     }
 
     /// Open (or, with `create=True`, create) a repository in an S3 bucket under `prefix`.
@@ -262,20 +279,83 @@ impl Repository {
             b = b.with_secret_access_key(v);
         }
         let store = b.build().map_err(|e| LedgeError::new_err(e.to_string()))?;
-        Self::open_or_create(
+        let location = format!("s3://{bucket}/{prefix}");
+        Self::embedded(
             py,
             Arc::new(store),
             prefix,
             create,
             default_branch,
             committer,
+            location,
         )
+    }
+
+    /// Connect to repository `repo` on a ledge-server at `url`.
+    ///
+    /// Credentials: `token` (OIDC bearer), `token_file` (re-read per request,
+    /// e.g. a Kubernetes projected service-account token), or
+    /// `access_key_id` + `secret` (service principal). Without arguments they
+    /// come from `LEDGE_TOKEN`, `LEDGE_TOKEN_FILE` or
+    /// `LEDGE_ACCESS_KEY_ID` + `LEDGE_SECRET_ACCESS_KEY`. The committer is the
+    /// authenticated identity.
+    #[staticmethod]
+    #[pyo3(signature = (
+        url, repo, *, token = None, token_file = None, access_key_id = None, secret = None,
+        create = false, default_branch = "main"
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn connect(
+        py: Python<'_>,
+        url: &str,
+        repo: &str,
+        token: Option<String>,
+        token_file: Option<std::path::PathBuf>,
+        access_key_id: Option<String>,
+        secret: Option<String>,
+        create: bool,
+        default_branch: &str,
+    ) -> PyResult<Self> {
+        let creds = match (token, token_file, access_key_id, secret) {
+            (Some(t), None, None, None) => Credentials::Bearer(t),
+            (None, Some(f), None, None) => Credentials::BearerFile(f),
+            (None, None, Some(id), Some(s)) => Credentials::AccessKey {
+                access_key_id: id,
+                secret: s,
+            },
+            (None, None, None, None) => Credentials::from_env(),
+            _ => {
+                return Err(InvalidArgumentError::new_err(
+                    "pass one of: token, token_file, or access_key_id + secret",
+                ));
+            }
+        };
+        let client = Client::new(url, creds).map_err(to_py)?;
+        let remote = if create {
+            block(py, client.create_repo(repo, default_branch))?
+        } else {
+            block(py, client.repo(repo))?
+        };
+        Ok(Self {
+            inner: Arc::new(remote),
+            location: url.to_owned(),
+        })
     }
 
     /// Name of the default branch.
     #[getter]
     fn default_branch(&self) -> String {
-        self.inner.config().default_branch.clone()
+        self.inner.default_branch().to_owned()
+    }
+
+    /// Protected-branch patterns (they accept only merges).
+    fn protected_branches(&self, py: Python<'_>) -> PyResult<Vec<String>> {
+        block(py, self.inner.protected_branches())
+    }
+
+    /// Replace the protected-branch patterns (`*` and `?` globs).
+    fn set_protected_branches(&self, py: Python<'_>, patterns: Vec<String>) -> PyResult<()> {
+        block(py, self.inner.set_protected_branches(patterns))
     }
 
     /// Branch names, sorted.
@@ -286,8 +366,7 @@ impl Repository {
     /// Create `name` at the commit `source` points to. Returns that commit id.
     #[pyo3(signature = (name, source = None))]
     fn create_branch(&self, py: Python<'_>, name: &str, source: Option<&str>) -> PyResult<String> {
-        let source =
-            source.map_or_else(|| self.inner.config().default_branch.clone(), str::to_owned);
+        let source = source.map_or_else(|| self.inner.default_branch().to_owned(), str::to_owned);
         Ok(block(py, self.inner.create_branch(name, &source))?.to_string())
     }
 
@@ -301,7 +380,20 @@ impl Repository {
         Ok(block(py, self.inner.create_tag(name, reference))?.to_string())
     }
 
-    /// Commit id a branch, tag or commit id resolves to.
+    /// Tags as `{name: commit_id}`.
+    fn tags(&self, py: Python<'_>) -> PyResult<BTreeMap<String, String>> {
+        Ok(block(py, self.inner.tags())?
+            .into_iter()
+            .map(|(n, c)| (n, c.to_string()))
+            .collect())
+    }
+
+    /// Delete a tag.
+    fn delete_tag(&self, py: Python<'_>, name: &str) -> PyResult<()> {
+        block(py, self.inner.delete_tag(name))
+    }
+
+    /// Commit id a ref expression resolves to (`main`, `v1`, `main~2`, `abc123`…).
     fn resolve(&self, py: Python<'_>, reference: &str) -> PyResult<String> {
         Ok(block(py, self.inner.resolve(reference))?.to_string())
     }
@@ -322,7 +414,7 @@ impl Repository {
             content_type,
             metadata: metadata.unwrap_or_default(),
         };
-        block(py, self.inner.put_with(branch, path, bytes, &opts)).map(|_| ())
+        block(py, self.inner.put(branch, path, bytes, &opts)).map(|_| ())
     }
 
     /// Metadata of `path` on `reference` as a dict, or `None`.
@@ -331,11 +423,11 @@ impl Repository {
         py: Python<'py>,
         reference: &str,
         path: &str,
-    ) -> PyResult<Option<Bound<'py, pyo3::types::PyDict>>> {
+    ) -> PyResult<Option<Bound<'py, PyDict>>> {
         let Some(e) = block(py, self.inner.stat(reference, path))? else {
             return Ok(None);
         };
-        let d = pyo3::types::PyDict::new(py);
+        let d = PyDict::new(py);
         d.set_item("path", path)?;
         d.set_item("size", e.size)?;
         d.set_item("checksum", e.checksum)?;
@@ -383,8 +475,7 @@ impl Repository {
         parent: Option<usize>,
         author: Option<String>,
     ) -> PyResult<String> {
-        let repo = self.acting(author);
-        Ok(block(py, repo.revert(branch, reference, parent))?.to_string())
+        Ok(block(py, self.inner.revert(branch, reference, parent, author))?.to_string())
     }
 
     /// Delete `path` on `branch` (uncommitted until `commit`).
@@ -422,10 +513,10 @@ impl Repository {
         metadata: Option<BTreeMap<String, String>>,
         author: Option<String>,
     ) -> PyResult<String> {
-        let repo = self.acting(author);
         Ok(block(
             py,
-            repo.commit(branch, message, metadata.unwrap_or_default()),
+            self.inner
+                .commit(branch, message, metadata.unwrap_or_default(), author),
         )?
         .to_string())
     }
@@ -442,18 +533,27 @@ impl Repository {
         metadata: Option<BTreeMap<String, String>>,
         author: Option<String>,
     ) -> PyResult<String> {
-        let repo = self.acting(author);
+        let repo = self.inner.clone();
         let fut = async move {
             let mut changes = BTreeMap::new();
             for (path, data) in files {
                 let entry = match data {
-                    Some(d) => Some(repo.upload(Bytes::from(d)).await?),
+                    Some(d) => Some(
+                        repo.upload(Bytes::from(d), &core::ObjectOptions::default())
+                            .await?,
+                    ),
                     None => None,
                 };
                 changes.insert(path, entry);
             }
-            repo.commit_changes(branch, changes, message, metadata.unwrap_or_default())
-                .await
+            repo.commit_changes(
+                branch,
+                changes,
+                message,
+                metadata.unwrap_or_default(),
+                author,
+            )
+            .await
         };
         Ok(block(py, fut)?.to_string())
     }
@@ -474,8 +574,7 @@ impl Repository {
             message: message.to_owned(),
             metadata: BTreeMap::new(),
         };
-        let repo = self.acting(author);
-        Ok(block(py, repo.merge(source, dest, &opts))?.to_string())
+        Ok(block(py, self.inner.merge(source, dest, &opts, author))?.to_string())
     }
 
     /// Committed differences between two refs: list of `(path, 'added'|'removed'|'changed')`.
@@ -505,19 +604,19 @@ impl Repository {
             .collect())
     }
 
-    /// First-parent history: list of dicts with `id`, `message`, `parents`, `committer`, `time_ms`, `metadata`.
+    /// First-parent history: list of dicts with `id`, `message`, `parents`, `committer`, `author`, `time_ms`, `metadata`.
     #[pyo3(signature = (reference, limit = 100))]
     fn log<'py>(
         &self,
         py: Python<'py>,
         reference: &str,
         limit: usize,
-    ) -> PyResult<Vec<Bound<'py, pyo3::types::PyDict>>> {
+    ) -> PyResult<Vec<Bound<'py, PyDict>>> {
         let commits = block(py, self.inner.log(reference, limit))?;
         commits
             .into_iter()
             .map(|(id, c)| {
-                let d = pyo3::types::PyDict::new(py);
+                let d = PyDict::new(py);
                 d.set_item("id", id.to_string())?;
                 d.set_item("message", c.message)?;
                 d.set_item(
@@ -544,11 +643,11 @@ impl Repository {
         py: Python<'py>,
         grace_seconds: f64,
         dry_run: bool,
-    ) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+    ) -> PyResult<Bound<'py, PyDict>> {
         let grace = std::time::Duration::try_from_secs_f64(grace_seconds)
             .map_err(|e| InvalidArgumentError::new_err(e.to_string()))?;
         let r = block(py, self.inner.gc(core::GcOptions { grace, dry_run }))?;
-        let d = pyo3::types::PyDict::new(py);
+        let d = PyDict::new(py);
         d.set_item("dry_run", r.dry_run)?;
         d.set_item("roots", r.roots)?;
         d.set_item("commits", r.commits)?;
@@ -563,8 +662,9 @@ impl Repository {
 
     fn __repr__(&self) -> String {
         format!(
-            "<ledgers.Repository default_branch={:?}>",
-            self.inner.config().default_branch
+            "<ledgers.Repository {} default_branch={:?}>",
+            self.location,
+            self.inner.default_branch()
         )
     }
 }
@@ -595,6 +695,11 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
         (
             "BranchProtectedError",
             py.get_type::<BranchProtectedError>(),
+        ),
+        ("AuthenticationError", py.get_type::<AuthenticationError>()),
+        (
+            "PermissionDeniedError",
+            py.get_type::<PermissionDeniedError>(),
         ),
     ] {
         m.add(name, ty)?;

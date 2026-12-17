@@ -43,6 +43,7 @@ The full policy, including what is allowed, what is forbidden and what to do if 
 | `crates/ledge-rs-core` | The core library: refs, commits, staging, diff, merge |
 | `crates/ledge-rs-cli` | The `ledge` command-line tool |
 | `crates/ledge-rs-server` | The `ledge-server` HTTP service |
+| `crates/ledge-rs-client` | HTTP client; implements the same `Repo` interface as the core |
 | `crates/ledge-rs-py` | Python bindings (PyO3 + maturin), published to PyPI as `ledge-rs`, imported as `ledgers` |
 | `docs/scope.md` | Project scope and milestone plan |
 | `docs/adr/` | Architecture decision records |
@@ -54,7 +55,7 @@ The full policy, including what is allowed, what is forbidden and what to do if 
 ```python
 import ledgers
 
-repo = ledgers.Repository.in_memory()        # or Repository.s3(bucket, prefix, endpoint=..., create=True)
+repo = ledgers.Repository.in_memory()        # or .local(path) / .s3(bucket, prefix) / .connect(url, "sales")
 repo.create_branch("run-42")
 repo.commit_files("run-42", {"out/part-0.parquet": b"..."}, "run 42 outputs")
 repo.merge("run-42", "main")                 # one commit on main; ConflictError if paths clash
@@ -62,7 +63,7 @@ repo.get("main", "out/part-0.parquet")
 ```
 
 ```sh
-export LEDGE_REPO=./lake                     # or s3://bucket/prefix with the usual AWS_* variables
+export LEDGE_REPO=./lake                     # or s3://bucket/prefix, or https://ledge.example.com/<repo>
 ledge init
 ledge branch run-42
 ledge put run-42 part-0.parquet out/part-0.parquet

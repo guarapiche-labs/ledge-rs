@@ -1352,12 +1352,32 @@ name = "ledge-rs-cli"
 version = "0.0.1"
 dependencies = [
  "assert_cmd",
+ "axum",
  "bytes",
  "clap",
+ "ledge-rs-client",
  "ledge-rs-core",
+ "ledge-rs-server",
  "object_store",
  "serde_json",
  "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "ledge-rs-client"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64",
+ "bytes",
+ "ledge-rs-core",
+ "ledge-rs-server",
+ "object_store",
+ "reqwest",
+ "serde",
+ "serde_json",
  "tokio",
 ]
 
@@ -1384,6 +1404,7 @@ name = "ledge-rs-py"
 version = "0.0.1"
 dependencies = [
  "bytes",
+ "ledge-rs-client",
  "ledge-rs-core",
  "object_store",
  "pyo3",

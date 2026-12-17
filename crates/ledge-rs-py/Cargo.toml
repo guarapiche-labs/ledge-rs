@@ -17,6 +17,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 bytes = "1"
+ledge-rs-client.workspace = true
 ledge-rs-core = { workspace = true, features = ["s3"] }
 object_store = { version = "0.14", features = ["aws"] }
 pyo3.workspace = true

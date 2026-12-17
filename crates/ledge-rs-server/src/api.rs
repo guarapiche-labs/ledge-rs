@@ -162,6 +162,15 @@ fn body_stream(
     body.into_data_stream().map_err(std::io::Error::other)
 }
 
+/// A missing object (as opposed to a missing repository, branch or ref).
+fn object_not_found(reference: &str, path: &str) -> ApiError {
+    ApiError::new(
+        StatusCode::NOT_FOUND,
+        "object-not-found",
+        format!("no object at {reference}:{path}"),
+    )
+}
+
 fn created(v: Value) -> Response {
     (StatusCode::CREATED, Json(v)).into_response()
 }
@@ -527,7 +536,7 @@ async fn get_object(
     let (entry, stream) = r
         .read_stream(&reference, &path)
         .await?
-        .ok_or_else(|| Error::NotFound(format!("{reference}:{path}")))?;
+        .ok_or_else(|| object_not_found(&reference, &path))?;
     Ok((entry_headers(&entry), Body::from_stream(stream)).into_response())
 }
 
@@ -541,7 +550,7 @@ async fn stat(
         .await?
         .stat(&reference, &path)
         .await?
-        .ok_or_else(|| Error::NotFound(format!("{reference}:{path}")))?;
+        .ok_or_else(|| object_not_found(&reference, &path))?;
     Ok(Json(json!({"path": path, "entry": e})))
 }
 
@@ -828,7 +837,7 @@ async fn gc(
         "dry_run": rep.dry_run, "roots": rep.roots, "commits": rep.commits, "live_data": rep.live_data,
         "data_deleted": rep.data_deleted, "data_bytes_deleted": rep.data_bytes_deleted,
         "data_kept_young": rep.data_kept_young, "tokens_deleted": rep.tokens_deleted,
-        "records_deleted": rep.records_deleted,
+        "records_deleted": rep.records_deleted, "leaves_scanned": rep.leaves_scanned, "rescans": rep.rescans,
     })))
 }
 
