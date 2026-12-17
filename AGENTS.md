@@ -2,6 +2,8 @@
 
 You are working on **ledge-rs**, a clean-room Rust reimplementation of Git-style version control for data lakes (branch, commit, diff, merge over object storage), in the spirit of lakeFS.
 
+**Start every session by reading [docs/status.md](docs/status.md)**: current state, decisions, working rules (consult before executing; PRs via the bot) and the plan.
+
 ## Rule zero: the clean-room wall
 
 Read [CLEAN_ROOM.md](CLEAN_ROOM.md) before doing anything else. In short:
@@ -32,4 +34,4 @@ Read [CLEAN_ROOM.md](CLEAN_ROOM.md) before doing anything else. In short:
 - `crates/ledge-rs-core`: the library, and the only place versioning logic lives.
 - `crates/ledge-rs-cli`: the `ledge` binary, a thin layer over core.
 - `crates/ledge-rs-py`: PyO3 bindings, published to PyPI as `ledge-rs` and imported as `ledgers`; a thin layer over core.
-- `docs/scope.md`: scope and milestones. `docs/adr/`: decisions. `docs/design/`: design notes. `docs/verification/`: experiments that back decisions.
+- `docs/status.md`: where we are, rules, roadmap and backlog. `docs/scope.md`: original scope and milestones. `docs/adr/`: decisions. `docs/design/`: design notes. `docs/verification/`: experiments that back decisions.
