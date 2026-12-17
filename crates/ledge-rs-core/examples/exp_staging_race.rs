@@ -37,6 +37,7 @@ async fn run(skip_validation: bool, committers: usize, seed: u64) -> Outcome {
     let r = Repository::create_on(store, "main", TreeConfig::default(), opts)
         .await
         .unwrap();
+    r.set_protected_branches(vec![]).await.unwrap(); // the race writes to main
     let (writers, per_writer) = (16, 40);
     let done = Arc::new(AtomicBool::new(false));
     let (commits, conflicts) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));

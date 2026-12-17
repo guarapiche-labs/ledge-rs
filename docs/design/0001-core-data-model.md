@@ -148,6 +148,20 @@ Added after the first review, with the same semantics as their git counterparts.
 - **`revert(branch, ref, parent)`:** a new commit that undoes another, computed as a three-way merge with base = the commit, source = its parent, destination = the branch head. If a path was changed again after the commit, that is a conflict. A merge commit needs `parent` (git `-m`). Like merge, revert refuses dirty branches. The revert commit records `ledge.revert = <id>` in its metadata.
 - **Object options:** content type and user metadata on `put` and `upload`. Both are part of the entry's identity, so changing metadata is a change.
 
+## Identity and branch protection
+
+Added for the service (design note 0002); both live in the core so embedded clients behave the same way.
+
+**Committer and author.**
+- `Commit` records a `committer`, plus an optional `author` (git semantics: the author is the committer's claim of who made the change).
+- `Repository::with_identity(committer, author)` returns a cheap handle sharing all caches and stores. The service creates one per request, with the authenticated principal as committer.
+
+**Branch protection.**
+- `RepoConfig.protected_branches` holds glob patterns (`*`, `?`). It is set to the default branch when a repository is created.
+- A protected branch refuses `put`, `delete`, `commit`, `commit_changes`, `reset`, `reset_hard`, `revert` and deletion, with `Error::BranchProtected`. Merges into it are allowed.
+- The patterns live in `repo.json` and are changed by compare-and-swap (`set_protected_branches`). Each handle caches them for 10 s, so a change made by one process reaches the others within 10 s.
+- For embedded clients this is a guardrail: they hold bucket credentials and could write raw objects. Through the service it is enforced.
+
 ## Local store
 
 `LocalStore` (in the `local` module) wraps `object_store`'s `LocalFileSystem` and adds compare-and-swap:

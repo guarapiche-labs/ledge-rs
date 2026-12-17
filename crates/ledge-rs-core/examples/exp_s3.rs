@@ -54,14 +54,16 @@ async fn new_repo(name: &str) -> Repository {
         "exp/{name}-{}",
         ulid::Ulid::new().to_string().to_lowercase()
     );
-    Repository::create_on(
+    let r = Repository::create_on(
         Store::new(s3(), root),
         "main",
         TreeConfig::default(),
         RepoOptions::default(),
     )
     .await
-    .unwrap()
+    .unwrap();
+    r.set_protected_branches(vec![]).await.unwrap(); // experiments write to main
+    r
 }
 
 fn pct(v: &mut [f64], p: f64) -> f64 {

@@ -39,6 +39,7 @@ def open_repo(prefix: str, create: bool) -> ledgers.Repository:
 def test_python_writes_rust_reads() -> None:
     prefix = f"roundtrip/py-{uuid.uuid4().hex}"
     repo = open_repo(prefix, create=True)
+    repo.set_protected_branches([])  # the round trip commits to main
     repo.commit_files("main", {"from-python.txt": "héllo from Python".encode()}, "written from Python")
     assert rust("read", prefix, "main", "from-python.txt") == "héllo from Python"
 

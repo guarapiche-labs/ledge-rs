@@ -81,6 +81,7 @@ async fn repository_on_disk_with_concurrent_commits() {
     )
     .await
     .unwrap();
+    r.set_protected_branches(vec![]).await.unwrap();
     let r2 = Repository::open(
         LocalStore::arc(dir.path()).unwrap(),
         "repo",

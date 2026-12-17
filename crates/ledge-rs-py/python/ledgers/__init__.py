@@ -2,6 +2,7 @@
 
 from ledgers._ledgers import (
     AlreadyExistsError,
+    BranchProtectedError,
     ConcurrentUpdateError,
     ConflictError,
     DirtyBranchError,
@@ -16,6 +17,7 @@ from ledgers._ledgers import (
 
 __all__ = [
     "AlreadyExistsError",
+    "BranchProtectedError",
     "ConcurrentUpdateError",
     "ConflictError",
     "DirtyBranchError",

@@ -5,9 +5,17 @@ use assert_cmd::Command;
 struct Repo(tempfile::TempDir);
 
 impl Repo {
-    fn new() -> Self {
+    /// A fresh repository with default settings (main protected).
+    fn raw() -> Self {
         let r = Self(tempfile::tempdir().unwrap());
         r.ok(&["init"]);
+        r
+    }
+
+    /// For workflows that write to main directly; protection has its own test.
+    fn new() -> Self {
+        let r = Self::raw();
+        r.ok(&["protect", "remove", "main"]);
         r
     }
     fn cmd(&self, args: &[&str]) -> assert_cmd::assert::Assert {
@@ -122,4 +130,38 @@ fn gc_is_a_dry_run_unless_asked() {
         serde_json::from_str(&r.ok(&["--json", "gc", "--grace", "0s"])).unwrap();
     assert_eq!(again["data_deleted"], 0);
     r.cmd(&["gc", "--grace", "3w"]).failure();
+}
+
+#[test]
+fn main_is_protected_by_default_and_merges_still_land() {
+    let r = Repo::raw();
+    assert_eq!(r.ok(&["protect"]).trim(), "main");
+    Command::cargo_bin("ledge")
+        .unwrap()
+        .env("LEDGE_REPO", r.0.path())
+        .args(["put", "main", "-", "x"])
+        .write_stdin("direct")
+        .assert()
+        .failure()
+        .code(6);
+    r.ok(&["branch", "run"]);
+    r.put("run", "x", "via merge");
+    r.ok(&[
+        "commit",
+        "run",
+        "-m",
+        "out",
+        "--author",
+        "alice@example.com",
+    ]);
+    r.ok(&["merge", "run", "main"]);
+    assert_eq!(r.ok(&["cat", "main", "x"]), "via merge");
+    let log = r.ok(&["log", "run", "-n", "1"]);
+    assert!(
+        log.contains("Author: alice@example.com") && log.contains("Commit: tester"),
+        "{log}"
+    );
+    r.ok(&["protect", "add", "release-*"]);
+    r.ok(&["branch", "release-1"]);
+    r.cmd(&["branch", "-d", "release-1"]).failure().code(6);
 }

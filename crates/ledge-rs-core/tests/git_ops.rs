@@ -10,7 +10,7 @@ use ledge_rs_core::{
 use object_store::memory::InMemory;
 
 async fn repo() -> Repository {
-    Repository::create(
+    let r = Repository::create(
         Arc::new(InMemory::new()),
         "",
         "main",
@@ -18,7 +18,10 @@ async fn repo() -> Repository {
         RepoOptions::default(),
     )
     .await
-    .unwrap()
+    .unwrap();
+    // Tests write to main directly; protection has its own tests.
+    r.set_protected_branches(vec![]).await.unwrap();
+    r
 }
 
 fn b(s: &'static str) -> Bytes {
@@ -227,4 +230,81 @@ async fn object_options_are_stored_and_part_of_identity() {
         .await
         .unwrap();
     assert_eq!(r.uncommitted("main").await.unwrap(), vec![]);
+}
+
+#[tokio::test]
+async fn default_branch_is_protected_and_accepts_only_merges() {
+    let r = Repository::create(
+        Arc::new(InMemory::new()),
+        "",
+        "main",
+        TreeConfig::default(),
+        RepoOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(r.protected_branches().await.unwrap(), vec!["main"]);
+    let protected = |e: Error| matches!(e, Error::BranchProtected(_));
+    assert!(protected(r.put("main", "x", b("1")).await.unwrap_err()));
+    assert!(protected(r.delete("main", "x").await.unwrap_err()));
+    assert!(protected(
+        r.commit("main", "m", BTreeMap::new()).await.unwrap_err()
+    ));
+    assert!(protected(
+        r.commit_changes("main", BTreeMap::new(), "m", BTreeMap::new())
+            .await
+            .unwrap_err()
+    ));
+    assert!(protected(
+        r.reset("main", ResetScope::All).await.unwrap_err()
+    ));
+    assert!(protected(r.reset_hard("main", "main").await.unwrap_err()));
+    assert!(protected(r.revert("main", "main", None).await.unwrap_err()));
+
+    // The run-branch pattern still works.
+    r.create_branch("run", "main").await.unwrap();
+    r.put("run", "x", b("1")).await.unwrap();
+    r.commit("run", "out", BTreeMap::new()).await.unwrap();
+    r.merge("run", "main", &MergeOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(read(&r, "main", "x").await.as_deref(), Some(&b"1"[..]));
+
+    // Patterns, deletion, and settings shared through repo.json.
+    r.set_protected_branches(vec!["main".into(), "release-*".into()])
+        .await
+        .unwrap();
+    r.create_branch("release-1", "main").await.unwrap();
+    assert!(protected(r.delete_branch("release-1").await.unwrap_err()));
+    assert!(r.is_protected("release-x").await.unwrap());
+    assert!(!r.is_protected("releasex").await.unwrap());
+    assert!(matches!(
+        r.set_protected_branches(vec!["a/b".into()])
+            .await
+            .unwrap_err(),
+        Error::Invalid { .. }
+    ));
+    r.set_protected_branches(vec![]).await.unwrap();
+    r.put("main", "y", b("2")).await.unwrap();
+}
+
+#[tokio::test]
+async fn author_and_committer_are_recorded_per_handle() {
+    let r = repo().await;
+    let ci = r.with_identity("ci-pipeline", Some("alice@example.com".into()));
+    ci.put("main", "a", b("1")).await.unwrap();
+    let id = ci.commit("main", "run 7", BTreeMap::new()).await.unwrap();
+    let c = r.commit_info(id).await.unwrap();
+    assert_eq!(
+        (c.committer.as_str(), c.author.as_deref()),
+        ("ci-pipeline", Some("alice@example.com"))
+    );
+    // The original handle is unchanged.
+    assert_eq!(r.committer(), "ledge");
+    r.put("main", "b", b("1")).await.unwrap();
+    let c2 = r
+        .commit_info(r.commit("main", "x", BTreeMap::new()).await.unwrap())
+        .await
+        .unwrap();
+    assert_eq!((c2.committer.as_str(), c2.author), ("ledge", None));
 }

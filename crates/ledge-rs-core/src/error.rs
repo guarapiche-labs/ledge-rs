@@ -55,6 +55,10 @@ pub enum Error {
     #[error("destination branch {0} has uncommitted changes")]
     DestinationDirty(String),
 
+    /// The branch is protected: it accepts only merges.
+    #[error("branch {0} is protected: it accepts only merges")]
+    BranchProtected(String),
+
     /// The merge found paths changed differently on both sides.
     #[error("merge conflict on {} path(s): {}", .0.len(), preview(.0))]
     Conflict(Vec<String>),

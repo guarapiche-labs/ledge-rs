@@ -41,6 +41,9 @@ struct Cli {
         default_value = "ledge-cli"
     )]
     committer: String,
+    /// Author recorded in commits, if different from the committer (git `--author`).
+    #[arg(long, env = "LEDGE_AUTHOR", global = true)]
+    author: Option<String>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -147,6 +150,11 @@ enum Cmd {
     },
     /// Resolve a ref expression to a commit id.
     RevParse { reference: String },
+    /// Branch protection: protected branches accept only merges.
+    Protect {
+        #[command(subcommand)]
+        action: Option<ProtectAction>,
+    },
     /// Delete unreferenced data objects and staging tokens (dry run unless --delete).
     Gc {
         /// Keep anything younger than this (`90s`, `30m`, `24h`, `7d`).
@@ -156,6 +164,16 @@ enum Cmd {
         #[arg(long)]
         delete: bool,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum ProtectAction {
+    /// List protected-branch patterns (default).
+    List,
+    /// Protect branches matching a pattern (`*` and `?` globs).
+    Add { pattern: String },
+    /// Stop protecting a pattern.
+    Remove { pattern: String },
 }
 
 #[derive(Debug, Args)]
@@ -244,6 +262,7 @@ fn exit_code(e: &Error) -> u8 {
         Error::Conflict(_) => 3,
         Error::DestinationDirty(_) => 4,
         Error::NoChanges(_) | Error::NothingToMerge(_) => 5,
+        Error::BranchProtected(_) => 6,
         _ => 1,
     }
 }
@@ -316,7 +335,9 @@ async fn run(cli: Cli) -> Result<(), Failure> {
         }
         return Ok(());
     }
-    let r = Repository::open(store, &prefix, opts).await?;
+    let r = Repository::open(store, &prefix, opts)
+        .await?
+        .with_identity(cli.committer.clone(), cli.author.clone());
     let json_out = cli.json;
     match cli.cmd {
         Cmd::Init { .. } => unreachable!("handled above"),
@@ -486,7 +507,11 @@ async fn run(cli: Cli) -> Result<(), Failure> {
                                 .collect();
                             println!("Merge: {}", ps.join(" "));
                         }
-                        println!("Author: {}\nDate:   {} (unix ms)\n", c.committer, c.time_ms);
+                        let author = c.author.as_deref().unwrap_or(&c.committer);
+                        println!(
+                            "Author: {author}\nCommit: {}\nDate:   {} (unix ms)\n",
+                            c.committer, c.time_ms
+                        );
                         for line in c.message.lines() {
                             println!("    {line}");
                         }
@@ -567,6 +592,29 @@ async fn run(cli: Cli) -> Result<(), Failure> {
             );
         }
         Cmd::RevParse { reference } => println!("{}", r.resolve(&reference).await?),
+        Cmd::Protect { action } => {
+            let mut patterns = r.protected_branches().await?;
+            match action.unwrap_or(ProtectAction::List) {
+                ProtectAction::List => {}
+                ProtectAction::Add { pattern } => {
+                    if !patterns.contains(&pattern) {
+                        patterns.push(pattern);
+                    }
+                    r.set_protected_branches(patterns.clone()).await?;
+                }
+                ProtectAction::Remove { pattern } => {
+                    patterns.retain(|p| p != &pattern);
+                    r.set_protected_branches(patterns.clone()).await?;
+                }
+            }
+            if json_out {
+                println!("{}", json!(patterns));
+            } else {
+                for p in patterns {
+                    println!("{p}");
+                }
+            }
+        }
         Cmd::Gc { grace, delete } => {
             let rep = r
                 .gc(GcOptions {

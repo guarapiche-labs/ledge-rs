@@ -7,7 +7,9 @@ import ledgers
 
 @pytest.fixture
 def repo() -> ledgers.Repository:
-    return ledgers.Repository.in_memory()
+    r = ledgers.Repository.in_memory()
+    r.set_protected_branches([])  # these tests write to main directly
+    return r
 
 
 def test_put_get_commit_and_isolation(repo: ledgers.Repository) -> None:
@@ -74,6 +76,7 @@ def test_errors_are_typed(repo: ledgers.Repository) -> None:
 
 def test_local_repository_shared_between_handles(tmp_path) -> None:
     a = ledgers.Repository.local(tmp_path, "repo", create=True)
+    a.set_protected_branches([])
     a.put("main", "t.parquet", b"x", content_type="application/vnd.apache.parquet", metadata={"rows": "1"})
     a.commit("main", "c")
     b = ledgers.Repository.local(tmp_path, "repo")
@@ -108,3 +111,16 @@ def test_gc_dry_run_then_delete(repo: ledgers.Repository) -> None:
     assert repo.gc(grace_seconds=0)["data_deleted"] == 1
     assert repo.gc(grace_seconds=0, dry_run=False)["data_deleted"] == 1
     assert repo.gc(grace_seconds=0)["data_deleted"] == 0
+
+
+def test_main_protected_by_default_and_author() -> None:
+    repo = ledgers.Repository.in_memory(committer="ci-pipeline")
+    assert repo.protected_branches() == ["main"]
+    with pytest.raises(ledgers.BranchProtectedError):
+        repo.put("main", "x", b"1")
+    repo.create_branch("run")
+    repo.commit_files("run", {"x": b"1"}, "out", author="alice@example.com")
+    repo.merge("run", "main", author="alice@example.com")
+    head = repo.log("main", 1)[0]
+    assert (head["committer"], head["author"]) == ("ci-pipeline", "alice@example.com")
+    assert repo.get("main", "x") == b"1"

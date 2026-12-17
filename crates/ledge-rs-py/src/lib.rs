@@ -68,6 +68,12 @@ create_exception!(
     LedgeError,
     "Destination branch has uncommitted changes."
 );
+create_exception!(
+    ledgers,
+    BranchProtectedError,
+    LedgeError,
+    "The branch is protected: it accepts only merges."
+);
 
 #[allow(clippy::needless_pass_by_value)] // used as `map_err(to_py)`
 fn to_py(e: core::Error) -> PyErr {
@@ -81,6 +87,7 @@ fn to_py(e: core::Error) -> PyErr {
         core::Error::NoChanges(_) => NoChangesError::new_err(msg),
         core::Error::NothingToMerge(_) => NothingToMergeError::new_err(msg),
         core::Error::DestinationDirty(_) => DirtyBranchError::new_err(msg),
+        core::Error::BranchProtected(_) => BranchProtectedError::new_err(msg),
         _ => LedgeError::new_err(msg),
     }
 }
@@ -160,8 +167,30 @@ impl Repository {
     }
 }
 
+impl Repository {
+    /// The core handle, recording `author` if given (committer unchanged).
+    fn acting(&self, author: Option<String>) -> core::Repository {
+        match author {
+            Some(a) => self
+                .inner
+                .with_identity(self.inner.committer().to_owned(), Some(a)),
+            None => self.inner.clone(),
+        }
+    }
+}
+
 #[pymethods]
 impl Repository {
+    /// Protected-branch patterns (they accept only merges).
+    fn protected_branches(&self, py: Python<'_>) -> PyResult<Vec<String>> {
+        block(py, self.inner.protected_branches())
+    }
+
+    /// Replace the protected-branch patterns (`*` and `?` globs).
+    fn set_protected_branches(&self, py: Python<'_>, patterns: Vec<String>) -> PyResult<()> {
+        block(py, self.inner.set_protected_branches(patterns))
+    }
+
     /// A new, empty repository held in memory (for tests and experiments).
     #[staticmethod]
     #[pyo3(signature = (default_branch = "main", committer = "ledgers"))]
@@ -345,15 +374,17 @@ impl Repository {
     }
 
     /// New commit on `branch` undoing `reference` (git `revert`; `parent` is git's `-m`).
-    #[pyo3(signature = (branch, reference, parent = None))]
+    #[pyo3(signature = (branch, reference, parent = None, *, author = None))]
     fn revert(
         &self,
         py: Python<'_>,
         branch: &str,
         reference: &str,
         parent: Option<usize>,
+        author: Option<String>,
     ) -> PyResult<String> {
-        Ok(block(py, self.inner.revert(branch, reference, parent))?.to_string())
+        let repo = self.acting(author);
+        Ok(block(py, repo.revert(branch, reference, parent))?.to_string())
     }
 
     /// Delete `path` on `branch` (uncommitted until `commit`).
@@ -382,25 +413,26 @@ impl Repository {
     }
 
     /// Commit uncommitted changes on `branch`. Returns the commit id.
-    #[pyo3(signature = (branch, message, metadata = None))]
+    #[pyo3(signature = (branch, message, metadata = None, *, author = None))]
     fn commit(
         &self,
         py: Python<'_>,
         branch: &str,
         message: &str,
         metadata: Option<BTreeMap<String, String>>,
+        author: Option<String>,
     ) -> PyResult<String> {
+        let repo = self.acting(author);
         Ok(block(
             py,
-            self.inner
-                .commit(branch, message, metadata.unwrap_or_default()),
+            repo.commit(branch, message, metadata.unwrap_or_default()),
         )?
         .to_string())
     }
 
     /// Upload `files` and commit them to `branch` in one atomic step,
     /// bypassing staging. A value of `None` deletes the path. Returns the commit id.
-    #[pyo3(signature = (branch, files, message, metadata = None))]
+    #[pyo3(signature = (branch, files, message, metadata = None, *, author = None))]
     fn commit_files(
         &self,
         py: Python<'_>,
@@ -408,8 +440,9 @@ impl Repository {
         files: BTreeMap<String, Option<Vec<u8>>>,
         message: &str,
         metadata: Option<BTreeMap<String, String>>,
+        author: Option<String>,
     ) -> PyResult<String> {
-        let repo = self.inner.clone();
+        let repo = self.acting(author);
         let fut = async move {
             let mut changes = BTreeMap::new();
             for (path, data) in files {
@@ -426,7 +459,7 @@ impl Repository {
     }
 
     /// Merge `source` into branch `dest`. `strategy`: 'fail', 'source-wins' or 'dest-wins'.
-    #[pyo3(signature = (source, dest, strategy = "fail", message = ""))]
+    #[pyo3(signature = (source, dest, strategy = "fail", message = "", *, author = None))]
     fn merge(
         &self,
         py: Python<'_>,
@@ -434,13 +467,15 @@ impl Repository {
         dest: &str,
         strategy: &str,
         message: &str,
+        author: Option<String>,
     ) -> PyResult<String> {
         let opts = core::MergeOptions {
             strategy: self::strategy(strategy)?,
             message: message.to_owned(),
             metadata: BTreeMap::new(),
         };
-        Ok(block(py, self.inner.merge(source, dest, &opts))?.to_string())
+        let repo = self.acting(author);
+        Ok(block(py, repo.merge(source, dest, &opts))?.to_string())
     }
 
     /// Committed differences between two refs: list of `(path, 'added'|'removed'|'changed')`.
@@ -493,6 +528,7 @@ impl Repository {
                         .collect::<Vec<_>>(),
                 )?;
                 d.set_item("committer", c.committer)?;
+                d.set_item("author", c.author)?;
                 d.set_item("time_ms", c.time_ms)?;
                 d.set_item("metadata", c.metadata)?;
                 Ok(d)
@@ -556,6 +592,10 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
         ("NoChangesError", py.get_type::<NoChangesError>()),
         ("NothingToMergeError", py.get_type::<NothingToMergeError>()),
         ("DirtyBranchError", py.get_type::<DirtyBranchError>()),
+        (
+            "BranchProtectedError",
+            py.get_type::<BranchProtectedError>(),
+        ),
     ] {
         m.add(name, ty)?;
     }

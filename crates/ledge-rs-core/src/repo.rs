@@ -124,6 +124,14 @@ enum Resolved {
 #[derive(Debug, Clone)]
 pub struct Repository {
     inner: Arc<Inner>,
+    identity: Arc<Identity>,
+}
+
+/// Who is acting: recorded on every commit this handle creates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Identity {
+    committer: String,
+    author: Option<String>,
 }
 
 #[derive(Debug)]
@@ -134,6 +142,25 @@ struct Inner {
     opts: RepoOptions,
     /// Commits are immutable, so caching never needs invalidation.
     commits: std::sync::Mutex<HashMap<CommitId, Commit>>,
+    /// Protected-branch patterns, refreshed from `repo.json` at most every
+    /// `SETTINGS_TTL` so changes made elsewhere take effect quickly.
+    protection: std::sync::Mutex<Option<(std::time::Instant, Vec<String>)>>,
+}
+
+const SETTINGS_TTL: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Simple glob: `*` matches any run of characters, `?` exactly one.
+fn glob_match(pattern: &str, name: &str) -> bool {
+    fn go(p: &[u8], n: &[u8]) -> bool {
+        match (p.first(), n.first()) {
+            (None, None) => true,
+            (Some(b'*'), _) => go(&p[1..], n) || (!n.is_empty() && go(p, &n[1..])),
+            (Some(b'?'), Some(_)) => go(&p[1..], &n[1..]),
+            (Some(a), Some(b)) if a == b => go(&p[1..], &n[1..]),
+            _ => false,
+        }
+    }
+    go(pattern.as_bytes(), name.as_bytes())
 }
 
 fn now_ms() -> i64 {
@@ -255,6 +282,7 @@ impl Repository {
             default_branch: default_branch.into(),
             tree,
             created_ms: now_ms(),
+            protected_branches: vec![default_branch.to_owned()],
         };
         let repo = Self::from_parts(store, config, opts);
         // Initial commit and branch first, settings last: the repository only
@@ -267,7 +295,8 @@ impl Repository {
                 tree: empty,
                 generation: 1,
                 message: "Repository created".into(),
-                committer: repo.inner.opts.committer.clone(),
+                committer: repo.identity.committer.clone(),
+                author: None,
                 time_ms: now_ms(),
                 metadata: BTreeMap::new(),
             })
@@ -307,6 +336,10 @@ impl Repository {
 
     fn from_parts(store: Store, config: RepoConfig, opts: RepoOptions) -> Self {
         let trees = Trees::new(store.clone(), config.tree);
+        let identity = Arc::new(Identity {
+            committer: opts.committer.clone(),
+            author: None,
+        });
         Self {
             inner: Arc::new(Inner {
                 store,
@@ -314,7 +347,120 @@ impl Repository {
                 config,
                 opts,
                 commits: std::sync::Mutex::default(),
+                protection: std::sync::Mutex::default(),
             }),
+            identity,
+        }
+    }
+
+    /// A handle to the same repository that records `committer` (and
+    /// optionally a different `author`) on the commits it creates. Cheap:
+    /// shares stores and caches. The service uses one per request, with the
+    /// authenticated principal as committer.
+    #[must_use]
+    pub fn with_identity(&self, committer: impl Into<String>, author: Option<String>) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            identity: Arc::new(Identity {
+                committer: committer.into(),
+                author,
+            }),
+        }
+    }
+
+    /// Committer recorded by this handle.
+    #[must_use]
+    pub fn committer(&self) -> &str {
+        &self.identity.committer
+    }
+
+    // ---- settings: branch protection -------------------------------------
+
+    /// Protected-branch patterns (globs with `*` and `?`). Protected branches
+    /// accept only merges: no direct writes, commits, resets or reverts, and
+    /// they cannot be deleted. Read from `repo.json`, cached for 10 s.
+    pub async fn protected_branches(&self) -> Result<Vec<String>> {
+        {
+            let guard = self
+                .inner
+                .protection
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some((at, p)) = &*guard
+                && at.elapsed() < SETTINGS_TTL
+            {
+                return Ok(p.clone());
+            }
+        }
+        let (bytes, _) = self
+            .inner
+            .store
+            .get(REPO_KEY)
+            .await?
+            .ok_or_else(|| Error::NotFound("repository".into()))?;
+        let cfg: RepoConfig = from_json(&bytes, REPO_KEY)?;
+        *self
+            .inner
+            .protection
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((std::time::Instant::now(), cfg.protected_branches.clone()));
+        Ok(cfg.protected_branches)
+    }
+
+    /// Replace the protected-branch patterns (compare-and-swap on `repo.json`).
+    pub async fn set_protected_branches(&self, patterns: Vec<String>) -> Result<()> {
+        for p in &patterns {
+            if p.is_empty()
+                || !p
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-*?".contains(&b))
+            {
+                return Err(Error::invalid("branch pattern", p.clone()));
+            }
+        }
+        for _ in 0..MAX_ATTEMPTS {
+            let (bytes, version) = self
+                .inner
+                .store
+                .get(REPO_KEY)
+                .await?
+                .ok_or_else(|| Error::NotFound("repository".into()))?;
+            let mut cfg: RepoConfig = from_json(&bytes, REPO_KEY)?;
+            cfg.protected_branches.clone_from(&patterns);
+            if self
+                .inner
+                .store
+                .put_if_match(REPO_KEY, to_json(&cfg), &version)
+                .await?
+                .is_some()
+            {
+                *self
+                    .inner
+                    .protection
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    Some((std::time::Instant::now(), patterns));
+                return Ok(());
+            }
+        }
+        Err(Error::ConcurrentUpdate("repository settings".into()))
+    }
+
+    /// `true` if `branch` matches a protected pattern.
+    pub async fn is_protected(&self, branch: &str) -> Result<bool> {
+        Ok(self
+            .protected_branches()
+            .await?
+            .iter()
+            .any(|p| glob_match(p, branch)))
+    }
+
+    async fn ensure_unprotected(&self, branch: &str) -> Result<()> {
+        if self.is_protected(branch).await? {
+            Err(Error::BranchProtected(branch.into()))
+        } else {
+            Ok(())
         }
     }
 
@@ -457,6 +603,7 @@ impl Repository {
 
     /// Delete a branch. Its uncommitted changes are discarded.
     pub async fn delete_branch(&self, name: &str) -> Result<()> {
+        self.ensure_unprotected(name).await?;
         if name == self.inner.config.default_branch {
             return Err(Error::invalid("branch to delete (default branch)", name));
         }
@@ -636,6 +783,7 @@ impl Repository {
         message: &str,
         metadata: BTreeMap<String, String>,
     ) -> Result<CommitId> {
+        self.ensure_unprotected(branch).await?;
         for path in changes.keys() {
             validate_path(path)?;
         }
@@ -656,7 +804,8 @@ impl Repository {
                     tree,
                     generation: head.generation + 1,
                     message: message.into(),
-                    committer: self.inner.opts.committer.clone(),
+                    committer: self.identity.committer.clone(),
+                    author: self.identity.author.clone(),
                     time_ms: now_ms(),
                     metadata: metadata.clone(),
                 })
@@ -714,6 +863,7 @@ impl Repository {
     ///    acknowledged. Otherwise a commit may have missed it: retry on the
     ///    new token. Re-writing an already-committed record is a no-op.
     async fn stage(&self, branch: &str, path: &str, entry: Option<Entry>) -> Result<()> {
+        self.ensure_unprotected(branch).await?;
         let record = to_json(&StagedRecord {
             path: path.into(),
             entry,
@@ -878,6 +1028,7 @@ impl Repository {
         message: &str,
         metadata: BTreeMap<String, String>,
     ) -> Result<CommitId> {
+        self.ensure_unprotected(branch).await?;
         // 1. seal (retrying is safe: sealing never drops a token)
         let (mut state, mut version) = 'seal: {
             for _ in 0..MAX_ATTEMPTS {
@@ -923,7 +1074,8 @@ impl Repository {
                         tree,
                         generation: head.generation + 1,
                         message: message.into(),
-                        committer: self.inner.opts.committer.clone(),
+                        committer: self.identity.committer.clone(),
+                        author: self.identity.author.clone(),
                         time_ms: now_ms(),
                         metadata: metadata.clone(),
                     })
@@ -950,6 +1102,7 @@ impl Repository {
     /// `All` swaps in a fresh staging token and drops the sealed ones; a
     /// commit racing with it finds its tokens gone and commits nothing.
     pub async fn reset(&self, branch: &str, scope: ResetScope) -> Result<()> {
+        self.ensure_unprotected(branch).await?;
         match scope {
             ResetScope::All => {
                 for _ in 0..MAX_ATTEMPTS {
@@ -990,6 +1143,7 @@ impl Repository {
     /// Point `branch` at the commit `to` resolves to and discard its
     /// uncommitted changes (git `reset --hard`). Returns that commit.
     pub async fn reset_hard(&self, branch: &str, to: &str) -> Result<CommitId> {
+        self.ensure_unprotected(branch).await?;
         let target = self.resolve(to).await?;
         for _ in 0..MAX_ATTEMPTS {
             let (s, v) = self.branch(branch).await?;
@@ -1016,6 +1170,7 @@ impl Repository {
         reference: &str,
         parent: Option<usize>,
     ) -> Result<CommitId> {
+        self.ensure_unprotected(branch).await?;
         let id = self.resolve(reference).await?;
         let c = self.commit_info(id).await?;
         let parent_id = match (c.parents.len(), parent) {
@@ -1065,7 +1220,8 @@ impl Repository {
                         "Revert \"{}\"\n\nThis reverts commit {id}.",
                         c.message.lines().next().unwrap_or("")
                     ),
-                    committer: self.inner.opts.committer.clone(),
+                    committer: self.identity.committer.clone(),
+                    author: self.identity.author.clone(),
                     time_ms: now_ms(),
                     metadata,
                 })
@@ -1167,7 +1323,8 @@ impl Repository {
                     tree,
                     generation: dc.generation.max(sc.generation) + 1,
                     message,
-                    committer: self.inner.opts.committer.clone(),
+                    committer: self.identity.committer.clone(),
+                    author: self.identity.author.clone(),
                     time_ms: now_ms(),
                     metadata: opts.metadata.clone(),
                 })

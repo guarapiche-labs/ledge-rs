@@ -21,8 +21,12 @@ pub struct Commit {
     pub generation: u64,
     /// Commit message.
     pub message: String,
-    /// Who committed.
+    /// Who committed: the identity that performed the operation.
     pub committer: String,
+    /// Who authored the change, if different from the committer (git semantics:
+    /// a claim by the committer, e.g. the user a CI identity acts for).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
     /// Commit time, Unix milliseconds.
     pub time_ms: i64,
     /// User metadata.
@@ -73,6 +77,10 @@ pub struct RepoConfig {
     pub tree: TreeConfig,
     /// Creation time, Unix milliseconds.
     pub created_ms: i64,
+    /// Protected-branch patterns: these branches accept only merges.
+    /// Defaults to the default branch at creation. Mutable (CAS on `repo.json`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub protected_branches: Vec<String>,
 }
 
 /// A staged (uncommitted) change, stored at `_ledge/staging/<token>/<hash(path)>`.

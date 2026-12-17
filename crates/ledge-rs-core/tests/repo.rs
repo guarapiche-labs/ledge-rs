@@ -16,7 +16,7 @@ const SMALL: TreeConfig = TreeConfig {
 };
 
 async fn repo() -> Repository {
-    Repository::create(
+    let r = Repository::create(
         Arc::new(InMemory::new()),
         "repos/test",
         "main",
@@ -24,7 +24,10 @@ async fn repo() -> Repository {
         RepoOptions::default(),
     )
     .await
-    .unwrap()
+    .unwrap();
+    // Tests write to main directly; protection has its own tests.
+    r.set_protected_branches(vec![]).await.unwrap();
+    r
 }
 
 fn b(s: &str) -> Bytes {
@@ -311,6 +314,7 @@ async fn staging_race(skip_validation: bool, seed: u64) -> usize {
     let r = Repository::create_on(store, "main", SMALL, opts)
         .await
         .unwrap();
+    r.set_protected_branches(vec![]).await.unwrap();
     let writers = 16;
     let per_writer = 40;
     let done = Arc::new(std::sync::atomic::AtomicBool::new(false));

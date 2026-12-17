@@ -9,7 +9,7 @@ use ledge_rs_core::{Error, GcOptions, RepoOptions, Repository, ResetScope, TreeC
 use object_store::memory::InMemory;
 
 async fn repo() -> Repository {
-    Repository::create(
+    let r = Repository::create(
         Arc::new(InMemory::new()),
         "",
         "main",
@@ -17,7 +17,10 @@ async fn repo() -> Repository {
         RepoOptions::default(),
     )
     .await
-    .unwrap()
+    .unwrap();
+    // Tests write to main directly; protection has its own tests.
+    r.set_protected_branches(vec![]).await.unwrap();
+    r
 }
 
 fn now() -> GcOptions {

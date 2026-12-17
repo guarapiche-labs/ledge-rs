@@ -25,17 +25,18 @@ async fn repo(name: &str) -> Option<Repository> {
         .build()
         .unwrap();
     let root = format!("it/{name}-{}", ulid::Ulid::new().to_string().to_lowercase());
-    Some(
-        Repository::create(
-            Arc::new(store),
-            &root,
-            "main",
-            TreeConfig::default(),
-            RepoOptions::default(),
-        )
-        .await
-        .unwrap(),
+    let r = Repository::create(
+        Arc::new(store),
+        &root,
+        "main",
+        TreeConfig::default(),
+        RepoOptions::default(),
     )
+    .await
+    .unwrap();
+    // The race test writes to main directly.
+    r.set_protected_branches(vec![]).await.unwrap();
+    Some(r)
 }
 
 /// Milestone 1 flow: failed run leaves main unchanged; successful run lands as one commit.

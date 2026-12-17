@@ -43,9 +43,19 @@ async fn main() {
             let repo = match Repository::open(store.clone(), prefix, opts()).await {
                 Ok(r) => r,
                 Err(Error::NotFound(_)) => {
-                    Repository::create(store, prefix, "main", TreeConfig::default(), opts())
+                    {
+                        let r = Repository::create(
+                            store,
+                            prefix,
+                            "main",
+                            TreeConfig::default(),
+                            opts(),
+                        )
                         .await
-                        .unwrap()
+                        .unwrap();
+                        r.set_protected_branches(vec![]).await.unwrap(); // the round trip commits to main
+                        r
+                    }
                 }
                 Err(e) => panic!("{e}"),
             };
