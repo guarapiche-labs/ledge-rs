@@ -32,3 +32,9 @@ allow-wildcard-paths = true
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+
+# Narrow, per-crate exceptions. Each needs an ADR.
+[[licenses.exceptions]]
+# Mozilla's root CA bundle as data; pulled in by object_store's S3 client. ADR 0006.
+name = "webpki-root-certs"
+allow = ["CDLA-Permissive-2.0"]

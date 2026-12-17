@@ -9,3 +9,4 @@ One file per decision: `NNNN-short-title.md`, numbered in order and never renumb
 | [0003](0003-naming.md) | `ledge-rs-*` naming | Accepted |
 | [0004](0004-metadata-in-object-storage.md) | Refs and metadata in object storage via conditional writes | Proposed |
 | [0005](0005-test-object-store.md) | RustFS instead of MinIO for tests and the demo | Proposed |
+| [0006](0006-cdla-permissive-root-certs.md) | CDLA-Permissive-2.0 for `webpki-root-certs` only | Proposed |

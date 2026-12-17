@@ -359,3 +359,27 @@ async fn staging_race(skip_validation: bool, seed: u64) -> usize {
         .collect();
     acked.iter().filter(|p| !present.contains(*p)).count()
 }
+
+#[tokio::test]
+async fn commit_changes_is_atomic_and_keeps_staged_writes() {
+    let r = repo().await;
+    r.put("main", "staged.txt", b("s")).await.unwrap();
+    let mut changes = BTreeMap::new();
+    for i in 0..50 {
+        changes.insert(
+            format!("run/out{i:02}"),
+            Some(r.upload(b("x")).await.unwrap()),
+        );
+    }
+    let before = r.log("main", 100).await.unwrap().len();
+    r.commit_changes("main", changes, "run outputs", BTreeMap::new())
+        .await
+        .unwrap();
+    assert_eq!(r.log("main", 100).await.unwrap().len(), before + 1);
+    let head = r.resolve("main").await.unwrap().to_string();
+    assert_eq!(r.list(&head, "run/").await.unwrap().len(), 50);
+    // The staged write is still staged, on top of the new head.
+    assert_eq!(read(&r, &head, "staged.txt").await, None);
+    assert_eq!(read(&r, "main", "staged.txt").await.as_deref(), Some("s"));
+    assert_eq!(r.uncommitted("main").await.unwrap().len(), 1);
+}

@@ -42,6 +42,7 @@ struct Counters {
     deletes: AtomicU64,
     bytes_read: AtomicU64,
     bytes_written: AtomicU64,
+    cas_conflicts: AtomicU64,
     rng: AtomicU64,
 }
 
@@ -60,6 +61,8 @@ pub struct Stats {
     pub bytes_read: u64,
     /// Payload bytes written.
     pub bytes_written: u64,
+    /// Conditional writes rejected because the object had changed.
+    pub cas_conflicts: u64,
 }
 
 impl Stats {
@@ -80,6 +83,7 @@ impl std::ops::Sub for Stats {
             deletes: self.deletes - o.deletes,
             bytes_read: self.bytes_read - o.bytes_read,
             bytes_written: self.bytes_written - o.bytes_written,
+            cas_conflicts: self.cas_conflicts - o.cas_conflicts,
         }
     }
 }
@@ -145,6 +149,7 @@ impl Store {
             deletes: c.deletes.load(Ordering::Relaxed),
             bytes_read: c.bytes_read.load(Ordering::Relaxed),
             bytes_written: c.bytes_written.load(Ordering::Relaxed),
+            cas_conflicts: c.cas_conflicts.load(Ordering::Relaxed),
         }
     }
 
@@ -243,7 +248,10 @@ impl Store {
             Err(
                 object_store::Error::Precondition { .. }
                 | object_store::Error::AlreadyExists { .. },
-            ) => Ok(None),
+            ) => {
+                self.counters.cas_conflicts.fetch_add(1, Ordering::Relaxed);
+                Ok(None)
+            }
             Err(e) => Err(e.into()),
         }
     }

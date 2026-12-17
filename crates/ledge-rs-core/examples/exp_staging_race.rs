@@ -6,6 +6,8 @@
 //! over an in-memory store with 50us..3ms random latency per request.
 //! Afterwards, every acknowledged path must be on main (committed or staged).
 
+#![allow(clippy::doc_markdown)]
+
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

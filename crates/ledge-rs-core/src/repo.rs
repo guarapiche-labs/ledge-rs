@@ -35,6 +35,15 @@ const FORMAT: u32 = 1;
 const REPO_KEY: &str = "_ledge/repo.json";
 const STAGING_CONCURRENCY: usize = 64;
 const MAX_ATTEMPTS: usize = 16;
+/// Merges into a busy branch retry more, with jittered exponential backoff.
+const MERGE_ATTEMPTS: usize = 64;
+
+/// Sleep for a random duration in `[0, min(2^attempt * 5ms, 500ms)]` (full jitter).
+async fn backoff(attempt: usize) {
+    let cap_ms = (5u64 << attempt.min(10)).min(500);
+    let r = u64::try_from(ulid::Ulid::new().random() & u128::from(u64::MAX)).unwrap_or(0);
+    tokio::time::sleep(std::time::Duration::from_millis(r % (cap_ms + 1))).await;
+}
 
 /// How to resolve paths changed differently on both sides of a merge.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -100,6 +109,8 @@ struct Inner {
     trees: Trees,
     config: RepoConfig,
     opts: RepoOptions,
+    /// Commits are immutable, so caching never needs invalidation.
+    commits: std::sync::Mutex<HashMap<CommitId, Commit>>,
 }
 
 fn now_ms() -> i64 {
@@ -249,6 +260,7 @@ impl Repository {
                 trees,
                 config,
                 opts,
+                commits: std::sync::Mutex::default(),
             }),
         }
     }
@@ -285,6 +297,15 @@ impl Repository {
 
     /// Read a commit.
     pub async fn commit_info(&self, id: CommitId) -> Result<Commit> {
+        let lock = || {
+            self.inner
+                .commits
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        if let Some(c) = lock().get(&id) {
+            return Ok(c.clone());
+        }
         let key = commit_key(&id);
         let (bytes, _) = self
             .inner
@@ -295,7 +316,13 @@ impl Repository {
         if CommitId::of(&bytes) != id {
             return Err(Error::corrupt(key, "content hash mismatch"));
         }
-        from_json(&bytes, &key)
+        let c: Commit = from_json(&bytes, &key)?;
+        let mut cache = lock();
+        if cache.len() > 100_000 {
+            cache.clear();
+        }
+        cache.insert(id, c.clone());
+        Ok(c)
     }
 
     /// First-parent history from `reference`, newest first.
@@ -443,9 +470,9 @@ impl Repository {
 
     // ---- staging: writes -------------------------------------------------
 
-    /// Write `bytes` to `path` on `branch` (uncommitted until [`Repository::commit`]).
-    pub async fn put(&self, branch: &str, path: &str, bytes: Bytes) -> Result<Entry> {
-        validate_path(path)?;
+    /// Upload `bytes` as a new immutable data object, without referencing it
+    /// from any branch yet. Use with [`Repository::commit_changes`].
+    pub async fn upload(&self, bytes: Bytes) -> Result<Entry> {
         let id = ulid::Ulid::new().to_string().to_lowercase();
         let shard = &blake3::hash(id.as_bytes()).to_hex()[..2];
         let address = format!("data/{shard}/{id}");
@@ -457,8 +484,64 @@ impl Repository {
             mtime_ms: now_ms(),
             metadata: BTreeMap::new(),
         };
-        // Data first: a staged record must never point at missing bytes.
         self.inner.store.put(&address, bytes).await?;
+        Ok(entry)
+    }
+
+    /// Commit `changes` (`None` = delete) directly onto `branch` in one
+    /// atomic step, bypassing staging: the batch path for writers that know
+    /// their whole output, such as a pipeline run.
+    ///
+    /// Cost is independent of how the entries were produced: one tree apply
+    /// plus one CAS, retried with backoff if the branch moves. Uncommitted
+    /// changes already on the branch stay uncommitted, on top of the new head.
+    pub async fn commit_changes(
+        &self,
+        branch: &str,
+        changes: BTreeMap<String, Option<Entry>>,
+        message: &str,
+        metadata: BTreeMap<String, String>,
+    ) -> Result<CommitId> {
+        for path in changes.keys() {
+            validate_path(path)?;
+        }
+        for attempt in 0..MERGE_ATTEMPTS {
+            if attempt > 0 {
+                backoff(attempt).await;
+            }
+            let (state, version) = self.branch(branch).await?;
+            let head = self.commit_info(state.commit).await?;
+            let tree = self.inner.trees.apply(head.tree, changes.clone()).await?;
+            if tree == head.tree {
+                return Err(Error::NoChanges(branch.into()));
+            }
+            let id = self
+                .write_commit(Commit {
+                    format: FORMAT,
+                    parents: vec![state.commit],
+                    tree,
+                    generation: head.generation + 1,
+                    message: message.into(),
+                    committer: self.inner.opts.committer.clone(),
+                    time_ms: now_ms(),
+                    metadata: metadata.clone(),
+                })
+                .await?;
+            let mut next = state;
+            next.commit = id;
+            next.seq += 1;
+            if self.cas_branch(branch, &next, &version).await?.is_some() {
+                return Ok(id);
+            }
+        }
+        Err(Error::ConcurrentUpdate(branch.into()))
+    }
+
+    /// Write `bytes` to `path` on `branch` (uncommitted until [`Repository::commit`]).
+    pub async fn put(&self, branch: &str, path: &str, bytes: Bytes) -> Result<Entry> {
+        validate_path(path)?;
+        // Data first: a staged record must never point at missing bytes.
+        let entry = self.upload(bytes).await?;
         self.stage(branch, path, Some(entry.clone())).await?;
         Ok(entry)
     }
@@ -762,7 +845,10 @@ impl Repository {
     /// "Merge"). Retries automatically if `dest` moves while merging.
     pub async fn merge(&self, source: &str, dest: &str, opts: &MergeOptions) -> Result<CommitId> {
         let src = self.resolve(source).await?;
-        for _ in 0..MAX_ATTEMPTS {
+        for attempt in 0..MERGE_ATTEMPTS {
+            if attempt > 0 {
+                backoff(attempt).await;
+            }
             let (state, version) = self.branch(dest).await?;
             if !self.uncommitted(dest).await?.is_empty() {
                 return Err(Error::DestinationDirty(dest.into()));
