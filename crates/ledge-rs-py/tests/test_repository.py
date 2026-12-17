@@ -70,3 +70,32 @@ def test_errors_are_typed(repo: ledgers.Repository) -> None:
     with pytest.raises(ledgers.DirtyBranchError):
         repo.merge("dev", "main")
     assert issubclass(ledgers.ConflictError, ledgers.LedgeError)
+
+
+def test_local_repository_shared_between_handles(tmp_path) -> None:
+    a = ledgers.Repository.local(tmp_path, "repo", create=True)
+    a.put("main", "t.parquet", b"x", content_type="application/vnd.apache.parquet", metadata={"rows": "1"})
+    a.commit("main", "c")
+    b = ledgers.Repository.local(tmp_path, "repo")
+    st = b.stat("main", "t.parquet")
+    assert st is not None and st["metadata"] == {"rows": "1"} and st["size"] == 1
+    assert b.get("main~0", "t.parquet") == b"x"
+    with pytest.raises(ledgers.AlreadyExistsError):
+        ledgers.Repository.local(tmp_path, "repo", create=True)
+
+
+def test_reset_and_revert(repo: ledgers.Repository) -> None:
+    repo.put("main", "a", b"1")
+    first = repo.commit("main", "first")
+    repo.put("main", "a", b"2")
+    repo.commit("main", "second")
+    repo.revert("main", "main")
+    assert repo.get("main", "a") == b"1"
+    repo.put("main", "x", b"x")
+    repo.put("main", "y/1", b"y")
+    repo.reset("main", path="x")
+    assert repo.uncommitted("main") == [("y/1", "added")]
+    repo.reset("main")
+    assert repo.uncommitted("main") == []
+    assert repo.reset_hard("main", first[:8]) == first
+    assert repo.get("main", "a") == b"1"

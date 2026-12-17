@@ -1,3 +1,4 @@
+import os
 from typing import Literal, TypedDict
 
 __version__: str
@@ -24,7 +25,25 @@ class CommitInfo(TypedDict):
     time_ms: int
     metadata: dict[str, str]
 
+class ObjectStat(TypedDict):
+    path: str
+    size: int
+    checksum: str
+    content_type: str | None
+    mtime_ms: int
+    metadata: dict[str, str]
+    address: str
+
 class Repository:
+    @staticmethod
+    def local(
+        path: str | os.PathLike[str],
+        prefix: str = "",
+        *,
+        create: bool = False,
+        default_branch: str = "main",
+        committer: str = "ledgers",
+    ) -> Repository: ...
     @staticmethod
     def in_memory(default_branch: str = "main", committer: str = "ledgers") -> Repository: ...
     @staticmethod
@@ -48,7 +67,19 @@ class Repository:
     def delete_branch(self, name: str) -> None: ...
     def create_tag(self, name: str, reference: str) -> str: ...
     def resolve(self, reference: str) -> str: ...
-    def put(self, branch: str, path: str, data: bytes) -> None: ...
+    def put(
+        self,
+        branch: str,
+        path: str,
+        data: bytes,
+        *,
+        content_type: str | None = None,
+        metadata: dict[str, str] | None = None,
+    ) -> None: ...
+    def stat(self, reference: str, path: str) -> ObjectStat | None: ...
+    def reset(self, branch: str, *, prefix: str | None = None, path: str | None = None) -> None: ...
+    def reset_hard(self, branch: str, to: str) -> str: ...
+    def revert(self, branch: str, reference: str, parent: int | None = None) -> str: ...
     def delete(self, branch: str, path: str) -> None: ...
     def get(self, reference: str, path: str) -> bytes | None: ...
     def list(self, reference: str, prefix: str = "") -> list[str]: ...

@@ -1,2 +1,2 @@
 # Proper nouns that are not code identifiers (for clippy::doc_markdown).
-doc-valid-idents = ["RustFS", "MinIO", "PyO3", "lakeFS", "DynamoDB", "PostgreSQL", "..", "S3"]
+doc-valid-idents = ["ETag", "ETags", "RustFS", "MinIO", "PyO3", "lakeFS", "DynamoDB", "PostgreSQL", "..", "S3"]

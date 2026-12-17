@@ -28,7 +28,7 @@ A repository is one storage namespace (a bucket prefix):
 | `_ledge/repo.json` | settings: format, default branch, tree parameters | create (last, at creation) |
 | `_ledge/refs/branches/<name>` | `BranchState` (JSON) | **CAS only** |
 | `_ledge/refs/tags/<name>` | `TagState` (JSON) | create |
-| `_ledge/commits/<id>` | `Commit` (JSON), `id = BLAKE3(bytes)` | create |
+| `_ledge/commits/<xx>/<id>` | `Commit` (JSON), `id = BLAKE3(bytes)`, sharded by first byte for prefix lookup | create |
 | `_ledge/nodes/<id>` | tree node (binary), `id = BLAKE3(bytes)` | create |
 | `_ledge/staging/<token>/<h(path)>` | one staged record per path | overwrite (last writer wins) |
 | `data/<xx>/<ulid>` | object bytes | overwrite (unique key) |
@@ -130,6 +130,33 @@ lakeFS keeps uncommitted metadata in a key-value store under a per-branch *stagi
 - **Dirty destination:** merging into a branch with uncommitted changes is refused (`DestinationDirty`). **Decided 2026-12-17 (Gian): merges only go into clean branches.** The protocol could allow it (a merge only replaces `commit` and keeps `staging` and `sealed`), but this is deliberately not offered.
 - **Concurrency:** the merge publishes with a CAS. On conflict it waits a jittered exponential backoff (5 ms to 500 ms, 64 attempts) and recomputes against the new head. On RustFS, 32 simultaneous merges into `main` all landed, needing 163 retries in total; the slowest took 1.6 s (E5).
 
+## Git-style operations
+
+Added after the first review, with the same semantics as their git counterparts.
+
+- **Ref expressions:** `<base>` followed by any number of `~N` (the N-th first-parent ancestor) or `^N` (the N-th parent; `^0` is the commit itself). Bases are tried in this order:
+  1. branch;
+  2. tag;
+  3. full commit id;
+  4. a unique commit-id prefix of at least 4 hex digits.
+
+  An ambiguous prefix is an error. Commits are stored under `_ledge/commits/<first byte>/<id>`, so a prefix lookup lists one directory, about 1/256 of all commits.
+- **`reset(branch, scope)`:** discards uncommitted changes, for everything, a prefix or one path (lakectl's `branch reset`, [CLI reference](https://docs.lakefs.io/reference/cli/oss/)).
+  - `All` swaps in a fresh staging token and drops the sealed ones. A commit racing with it finds its tokens gone and commits nothing: reset wins.
+  - Path and prefix resets delete the matching staged records.
+- **`reset_hard(branch, ref)`:** moves the branch to any commit and drops its uncommitted changes (git `reset --hard`).
+- **`revert(branch, ref, parent)`:** a new commit that undoes another, computed as a three-way merge with base = the commit, source = its parent, destination = the branch head. If a path was changed again after the commit, that is a conflict. A merge commit needs `parent` (git `-m`). Like merge, revert refuses dirty branches. The revert commit records `ledge.revert = <id>` in its metadata.
+- **Object options:** content type and user metadata on `put` and `upload`. Both are part of the entry's identity, so changing metadata is a change.
+
+## Local store
+
+`LocalStore` (in the `local` module) wraps `object_store`'s `LocalFileSystem` and adds compare-and-swap:
+1. take an exclusive `flock` on `<root>/.ledge-cas.lock`;
+2. compare the current ETag with the expected one;
+3. write by atomic rename.
+
+Only compare-and-swap takes the lock. It is safe across threads and processes on one host, not on network filesystems. Tests show exactly one winner in 32-way races (10 trials), and no lost writes with writers and committers running through two separate handles. This is for development and single-host use; ETags are `inode-mtime-size`, so a remote filesystem with coarse timestamps would weaken them.
+
 ## Repository creation
 
 Write in this order: empty tree, initial commit, default branch, and `repo.json` **last** (create-only). A crash leaves only unreachable objects, never a half-visible repository. lakeFS uses the same "create dependents first" idea for its KV partitions ([internals](https://docs.lakefs.io/concepts/internals/)).
@@ -150,8 +177,8 @@ Write in this order: empty tree, initial commit, default branch, and `repo.json`
 2. **The write path makes 4 sequential requests** (data PUT, ref GET, record PUT, ref GET). On AWS that is about 4 × 10–30 ms. The data PUT and the first ref GET could run in parallel.
 3. **No garbage collection.** Committed staging records, unreferenced data and nodes from failed commits accumulate.
 4. **Hot-branch merges cost O(n²) work** under contention. That is fine for tens of concurrent merges; a merge queue would be needed beyond that.
-5. **`LocalFileSystem` in `object_store` has no CAS** (`PutMode::Update` is not implemented). Local, database-free development needs our own CAS, for example lock file plus rename, or uses `InMemory` and RustFS.
-6. **Not implemented yet:** ref expressions (`~N`, `^N`), commit-id prefixes, `revert`, `reset`, `squash`, `allow-empty`, content type and metadata on `put`, compression of nodes (about 166 B per entry uncompressed).
+5. ~~`LocalFileSystem` has no CAS~~: solved by `LocalStore` (see "Local store").
+6. **Not implemented yet:** `squash`, `allow-empty`, compression of nodes (about 166 B per entry uncompressed). Ref expressions, id prefixes, `reset`, `revert` and object options were added later; see "Git-style operations".
 7. **Criss-cross merges** use a single merge base.
 
 ## Alternatives considered

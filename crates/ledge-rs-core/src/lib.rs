@@ -15,6 +15,7 @@ mod encoding;
 pub mod entry;
 pub mod error;
 pub mod id;
+pub mod local;
 pub mod model;
 pub mod repo;
 pub mod store;
@@ -23,8 +24,9 @@ pub mod tree;
 pub use entry::Entry;
 pub use error::{Error, Result};
 pub use id::{CommitId, TreeId};
+pub use local::LocalStore;
 pub use model::{BranchState, Commit, RepoConfig};
-pub use repo::{MergeOptions, MergeStrategy, RepoOptions, Repository};
+pub use repo::{MergeOptions, MergeStrategy, ObjectOptions, RepoOptions, Repository, ResetScope};
 pub use store::{Stats, Store};
 pub use tree::{Change, TreeConfig, Trees};
 

@@ -68,6 +68,26 @@ pub struct MergeOptions {
     pub metadata: BTreeMap<String, String>,
 }
 
+/// Optional attributes of a written object.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ObjectOptions {
+    /// MIME type.
+    pub content_type: Option<String>,
+    /// User metadata (part of the entry's identity, so changing it is a change).
+    pub metadata: BTreeMap<String, String>,
+}
+
+/// Which uncommitted changes [`Repository::reset`] discards.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResetScope {
+    /// All uncommitted changes on the branch.
+    All,
+    /// Uncommitted changes to paths starting with this prefix.
+    Prefix(String),
+    /// The uncommitted change to exactly this path.
+    Path(String),
+}
+
 /// Client-side options (not stored in the repository).
 #[derive(Clone, Debug)]
 pub struct RepoOptions {
@@ -140,7 +160,37 @@ fn tag_key(name: &str) -> String {
 }
 
 fn commit_key(id: &CommitId) -> String {
-    format!("_ledge/commits/{id}")
+    // Sharded by the first byte so a prefix lookup lists one small directory.
+    let hex = id.to_string();
+    format!("_ledge/commits/{}/{hex}", &hex[..2])
+}
+
+/// Minimum length of an abbreviated commit id (as in git).
+const MIN_PREFIX: usize = 4;
+
+/// Split `main~2^2` into `("main", [Tilde(2), Caret(2)])`.
+fn parse_ref_expr(reference: &str) -> Result<(&str, Vec<(char, usize)>)> {
+    let bad = || Error::invalid("ref expression", reference);
+    let split = reference.find(['~', '^']).unwrap_or(reference.len());
+    let (base, mut rest) = reference.split_at(split);
+    if base.is_empty() {
+        return Err(bad());
+    }
+    let mut ops = Vec::new();
+    while let Some(op) = rest.chars().next() {
+        rest = &rest[1..];
+        let digits = rest
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        let n = if digits == 0 {
+            1
+        } else {
+            rest[..digits].parse().map_err(|_| bad())?
+        };
+        rest = &rest[digits..];
+        ops.push((op, n));
+    }
+    Ok((base, ops))
 }
 
 fn staging_prefix(token: &str) -> String {
@@ -443,24 +493,83 @@ impl Repository {
     }
 
     async fn resolve_full(&self, reference: &str) -> Result<Resolved> {
-        if validate_name("ref", reference).is_ok() {
-            if let Some((s, _)) = self.read_branch(reference).await? {
+        let (base, ops) = parse_ref_expr(reference)?;
+        let resolved = self.resolve_base(base).await?;
+        if ops.is_empty() {
+            return Ok(resolved);
+        }
+        let mut id = match resolved {
+            Resolved::Branch(s) => s.commit,
+            Resolved::Commit(c) => c,
+        };
+        for (op, n) in ops {
+            let missing = || Error::NotFound(format!("ref {reference}"));
+            if op == '~' {
+                // n-th first-parent ancestor
+                for _ in 0..n {
+                    id = *self
+                        .commit_info(id)
+                        .await?
+                        .parents
+                        .first()
+                        .ok_or_else(missing)?;
+                }
+            } else if n > 0 {
+                // n-th parent (^0 is the commit itself)
+                id = *self
+                    .commit_info(id)
+                    .await?
+                    .parents
+                    .get(n - 1)
+                    .ok_or_else(missing)?;
+            }
+        }
+        Ok(Resolved::Commit(id))
+    }
+
+    /// Branch, then tag, then full commit id, then unique commit-id prefix.
+    async fn resolve_base(&self, base: &str) -> Result<Resolved> {
+        if validate_name("ref", base).is_ok() {
+            if let Some((s, _)) = self.read_branch(base).await? {
                 return Ok(Resolved::Branch(s));
             }
-            let key = tag_key(reference);
+            let key = tag_key(base);
             if let Some((b, _)) = self.inner.store.get(&key).await? {
                 let t: TagState = from_json(&b, &key)?;
                 return Ok(Resolved::Commit(t.commit));
             }
         }
-        if let Ok(id) = reference.parse::<CommitId>() {
+        if let Ok(id) = base.parse::<CommitId>() {
             self.commit_info(id).await?;
             return Ok(Resolved::Commit(id));
         }
-        Err(Error::NotFound(format!("ref {reference}")))
+        let prefix = base.to_ascii_lowercase();
+        if prefix.len() >= MIN_PREFIX
+            && prefix.len() < 64
+            && prefix.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            let dir = format!("_ledge/commits/{}", &prefix[..2]);
+            let matches: Vec<String> = self
+                .inner
+                .store
+                .list(&dir)
+                .await?
+                .into_iter()
+                .filter_map(|k| k.rsplit('/').next().map(str::to_owned))
+                .filter(|name| name.starts_with(&prefix))
+                .collect();
+            match matches.as_slice() {
+                [one] => return Ok(Resolved::Commit(one.parse()?)),
+                [] => {}
+                _ => return Err(Error::invalid("ref (ambiguous commit prefix)", base)),
+            }
+        }
+        Err(Error::NotFound(format!("ref {base}")))
     }
 
-    /// Resolve a branch, tag or full commit id to a commit.
+    /// Resolve a ref expression to a commit: a branch, tag, commit id or
+    /// unique id prefix (at least 4 hex digits), optionally followed by
+    /// git-style `~N` (N-th first-parent ancestor) and `^N` (N-th parent).
     pub async fn resolve(&self, reference: &str) -> Result<CommitId> {
         Ok(match self.resolve_full(reference).await? {
             Resolved::Branch(s) => s.commit,
@@ -473,6 +582,11 @@ impl Repository {
     /// Upload `bytes` as a new immutable data object, without referencing it
     /// from any branch yet. Use with [`Repository::commit_changes`].
     pub async fn upload(&self, bytes: Bytes) -> Result<Entry> {
+        self.upload_with(bytes, &ObjectOptions::default()).await
+    }
+
+    /// Like [`Repository::upload`], with a content type and user metadata.
+    pub async fn upload_with(&self, bytes: Bytes, opts: &ObjectOptions) -> Result<Entry> {
         let id = ulid::Ulid::new().to_string().to_lowercase();
         let shard = &blake3::hash(id.as_bytes()).to_hex()[..2];
         let address = format!("data/{shard}/{id}");
@@ -480,9 +594,9 @@ impl Repository {
             checksum: blake3::hash(&bytes).to_hex().to_string(),
             size: bytes.len() as u64,
             address: address.clone(),
-            content_type: None,
+            content_type: opts.content_type.clone(),
             mtime_ms: now_ms(),
-            metadata: BTreeMap::new(),
+            metadata: opts.metadata.clone(),
         };
         self.inner.store.put(&address, bytes).await?;
         Ok(entry)
@@ -539,9 +653,21 @@ impl Repository {
 
     /// Write `bytes` to `path` on `branch` (uncommitted until [`Repository::commit`]).
     pub async fn put(&self, branch: &str, path: &str, bytes: Bytes) -> Result<Entry> {
+        self.put_with(branch, path, bytes, &ObjectOptions::default())
+            .await
+    }
+
+    /// Like [`Repository::put`], with a content type and user metadata.
+    pub async fn put_with(
+        &self,
+        branch: &str,
+        path: &str,
+        bytes: Bytes,
+        opts: &ObjectOptions,
+    ) -> Result<Entry> {
         validate_path(path)?;
         // Data first: a staged record must never point at missing bytes.
-        let entry = self.upload(bytes).await?;
+        let entry = self.upload_with(bytes, opts).await?;
         self.stage(branch, path, Some(entry.clone())).await?;
         Ok(entry)
     }
@@ -792,6 +918,139 @@ impl Repository {
             }
             // 4. rebase: the branch moved; start again from its current state.
             (state, version) = self.branch(branch).await?;
+        }
+        Err(Error::ConcurrentUpdate(branch.into()))
+    }
+
+    // ---- reset and revert ------------------------------------------------
+
+    /// Discard uncommitted changes on `branch` (all of them, under a prefix,
+    /// or one path). Committed history is not touched.
+    ///
+    /// `All` swaps in a fresh staging token and drops the sealed ones; a
+    /// commit racing with it finds its tokens gone and commits nothing.
+    pub async fn reset(&self, branch: &str, scope: ResetScope) -> Result<()> {
+        match scope {
+            ResetScope::All => {
+                for _ in 0..MAX_ATTEMPTS {
+                    let (s, v) = self.branch(branch).await?;
+                    let next = BranchState {
+                        commit: s.commit,
+                        staging: new_token(),
+                        sealed: vec![],
+                        seq: s.seq + 1,
+                    };
+                    if self.cas_branch(branch, &next, &v).await?.is_some() {
+                        return Ok(());
+                    }
+                }
+                Err(Error::ConcurrentUpdate(branch.into()))
+            }
+            ResetScope::Path(path) => {
+                validate_path(&path)?;
+                let (s, _) = self.branch(branch).await?;
+                for token in s.tokens() {
+                    self.inner.store.delete(&staging_key(&token, &path)).await?;
+                }
+                Ok(())
+            }
+            ResetScope::Prefix(prefix) => {
+                let (s, _) = self.branch(branch).await?;
+                for token in s.tokens() {
+                    let staged = self.read_staged(std::slice::from_ref(&token)).await?;
+                    for path in staged.keys().filter(|p| p.starts_with(&prefix)) {
+                        self.inner.store.delete(&staging_key(&token, path)).await?;
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Point `branch` at the commit `to` resolves to and discard its
+    /// uncommitted changes (git `reset --hard`). Returns that commit.
+    pub async fn reset_hard(&self, branch: &str, to: &str) -> Result<CommitId> {
+        let target = self.resolve(to).await?;
+        for _ in 0..MAX_ATTEMPTS {
+            let (s, v) = self.branch(branch).await?;
+            let next = BranchState {
+                commit: target,
+                staging: new_token(),
+                sealed: vec![],
+                seq: s.seq + 1,
+            };
+            if self.cas_branch(branch, &next, &v).await?.is_some() {
+                return Ok(target);
+            }
+        }
+        Err(Error::ConcurrentUpdate(branch.into()))
+    }
+
+    /// Record a new commit on `branch` that undoes the changes `reference`
+    /// introduced (git `revert`). For a merge commit, `parent` (1-based, git
+    /// `-m`) picks the side to revert to. Fails with [`Error::Conflict`] if
+    /// a path was changed again after that commit, and refuses dirty branches.
+    pub async fn revert(
+        &self,
+        branch: &str,
+        reference: &str,
+        parent: Option<usize>,
+    ) -> Result<CommitId> {
+        let id = self.resolve(reference).await?;
+        let c = self.commit_info(id).await?;
+        let parent_id = match (c.parents.len(), parent) {
+            (0, _) => return Err(Error::invalid("commit to revert (root commit)", reference)),
+            (1, None | Some(1)) => c.parents[0],
+            (n, Some(p)) if p >= 1 && p <= n => c.parents[p - 1],
+            (_, None) => {
+                return Err(Error::invalid(
+                    "revert of a merge commit needs a parent number",
+                    reference,
+                ));
+            }
+            (_, Some(p)) => return Err(Error::invalid("parent number", p.to_string())),
+        };
+        let pc = self.commit_info(parent_id).await?;
+        for attempt in 0..MERGE_ATTEMPTS {
+            if attempt > 0 {
+                backoff(attempt).await;
+            }
+            let (state, version) = self.branch(branch).await?;
+            if !self.uncommitted(branch).await?.is_empty() {
+                return Err(Error::DestinationDirty(branch.into()));
+            }
+            let head = self.commit_info(state.commit).await?;
+            // Three-way: base = the commit, "source" = its parent (the undo), dest = branch head.
+            let changes = self
+                .three_way(c.tree, pc.tree, head.tree, MergeStrategy::Fail)
+                .await?;
+            let tree = self.inner.trees.apply(head.tree, changes).await?;
+            if tree == head.tree {
+                return Err(Error::NoChanges(branch.into()));
+            }
+            let mut metadata = BTreeMap::new();
+            metadata.insert("ledge.revert".to_owned(), id.to_string());
+            let new = self
+                .write_commit(Commit {
+                    format: FORMAT,
+                    parents: vec![state.commit],
+                    tree,
+                    generation: head.generation + 1,
+                    message: format!(
+                        "Revert \"{}\"\n\nThis reverts commit {id}.",
+                        c.message.lines().next().unwrap_or("")
+                    ),
+                    committer: self.inner.opts.committer.clone(),
+                    time_ms: now_ms(),
+                    metadata,
+                })
+                .await?;
+            let mut next = state;
+            next.commit = new;
+            next.seq += 1;
+            if self.cas_branch(branch, &next, &version).await?.is_some() {
+                return Ok(new);
+            }
         }
         Err(Error::ConcurrentUpdate(branch.into()))
     }

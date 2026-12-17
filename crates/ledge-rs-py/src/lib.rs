@@ -176,6 +176,24 @@ impl Repository {
         )
     }
 
+    /// Open (or, with `create=True`, create) a repository in a local directory.
+    ///
+    /// Safe for several processes on one host; not for network filesystems.
+    #[staticmethod]
+    #[pyo3(signature = (path, prefix = "", *, create = false, default_branch = "main", committer = "ledgers"))]
+    #[allow(clippy::needless_pass_by_value)] // PyO3 extracts an owned PathBuf
+    fn local(
+        py: Python<'_>,
+        path: std::path::PathBuf,
+        prefix: &str,
+        create: bool,
+        default_branch: &str,
+        committer: &str,
+    ) -> PyResult<Self> {
+        let store = core::LocalStore::arc(&path).map_err(|e| LedgeError::new_err(e.to_string()))?;
+        Self::open_or_create(py, store, prefix, create, default_branch, committer)
+    }
+
     /// Open (or, with `create=True`, create) a repository in an S3 bucket under `prefix`.
     ///
     /// Unset arguments fall back to the standard `AWS_*` environment variables.
@@ -260,9 +278,82 @@ impl Repository {
     }
 
     /// Write `data` to `path` on `branch` (uncommitted until `commit`).
-    fn put(&self, py: Python<'_>, branch: &str, path: &str, data: &[u8]) -> PyResult<()> {
+    #[pyo3(signature = (branch, path, data, *, content_type = None, metadata = None))]
+    fn put(
+        &self,
+        py: Python<'_>,
+        branch: &str,
+        path: &str,
+        data: &[u8],
+        content_type: Option<String>,
+        metadata: Option<BTreeMap<String, String>>,
+    ) -> PyResult<()> {
         let bytes = Bytes::copy_from_slice(data);
-        block(py, self.inner.put(branch, path, bytes)).map(|_| ())
+        let opts = core::ObjectOptions {
+            content_type,
+            metadata: metadata.unwrap_or_default(),
+        };
+        block(py, self.inner.put_with(branch, path, bytes, &opts)).map(|_| ())
+    }
+
+    /// Metadata of `path` on `reference` as a dict, or `None`.
+    fn stat<'py>(
+        &self,
+        py: Python<'py>,
+        reference: &str,
+        path: &str,
+    ) -> PyResult<Option<Bound<'py, pyo3::types::PyDict>>> {
+        let Some(e) = block(py, self.inner.stat(reference, path))? else {
+            return Ok(None);
+        };
+        let d = pyo3::types::PyDict::new(py);
+        d.set_item("path", path)?;
+        d.set_item("size", e.size)?;
+        d.set_item("checksum", e.checksum)?;
+        d.set_item("content_type", e.content_type)?;
+        d.set_item("mtime_ms", e.mtime_ms)?;
+        d.set_item("metadata", e.metadata)?;
+        d.set_item("address", e.address)?;
+        Ok(Some(d))
+    }
+
+    /// Discard uncommitted changes on `branch`: all, those under `prefix`, or one `path`.
+    #[pyo3(signature = (branch, *, prefix = None, path = None))]
+    fn reset(
+        &self,
+        py: Python<'_>,
+        branch: &str,
+        prefix: Option<String>,
+        path: Option<String>,
+    ) -> PyResult<()> {
+        let scope = match (prefix, path) {
+            (None, None) => core::ResetScope::All,
+            (Some(p), None) => core::ResetScope::Prefix(p),
+            (None, Some(p)) => core::ResetScope::Path(p),
+            (Some(_), Some(_)) => {
+                return Err(InvalidArgumentError::new_err(
+                    "pass prefix or path, not both",
+                ));
+            }
+        };
+        block(py, self.inner.reset(branch, scope))
+    }
+
+    /// Point `branch` at `to` and discard its uncommitted changes (git `reset --hard`).
+    fn reset_hard(&self, py: Python<'_>, branch: &str, to: &str) -> PyResult<String> {
+        Ok(block(py, self.inner.reset_hard(branch, to))?.to_string())
+    }
+
+    /// New commit on `branch` undoing `reference` (git `revert`; `parent` is git's `-m`).
+    #[pyo3(signature = (branch, reference, parent = None))]
+    fn revert(
+        &self,
+        py: Python<'_>,
+        branch: &str,
+        reference: &str,
+        parent: Option<usize>,
+    ) -> PyResult<String> {
+        Ok(block(py, self.inner.revert(branch, reference, parent))?.to_string())
     }
 
     /// Delete `path` on `branch` (uncommitted until `commit`).
