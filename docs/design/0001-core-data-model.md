@@ -175,24 +175,22 @@ Only compare-and-swap takes the lock. It is safe across threads and processes on
 
 `Repository::gc(GcOptions { grace, dry_run })`. The CLI is `ledge gc [--grace 24h] [--delete]`. It is a dry run unless asked otherwise.
 
-**Marking.**
-1. Read every branch and tag (the roots).
-2. Walk all reachable commits: the whole history is retained, with no retention policy yet.
-3. Read each distinct leaf of their trees to collect live data addresses.
-4. Add the addresses of staged records in referenced tokens.
-5. Re-read the roots. If any moved, mark again.
+**Order matters.**
+1. **List the candidates first:** staging tokens and data objects. A candidate exists before the refs are read. If the refs read later do not reference it, it is truly dead, because tokens never come back once dropped. Anything created after the listing is not a candidate at all.
+2. **Mark from the refs:** every branch and tag, every reachable commit (the whole history is retained, with no retention policy yet), each distinct leaf for live data addresses, and the staged records of referenced tokens.
+3. **If the refs moved during marking, also mark from the new refs.** Marks only ever grow, so this is always safe, and it is incremental: commits and leaves already seen are skipped. After at most 5 rounds GC proceeds; it never gives up. (The first version restarted from scratch and gave up after 5 restarts. Under steady commits that failed in most release-mode runs.)
 
 **What is collected:**
-- **Data objects** that are unreferenced and older than `grace`. Each upload gets a fresh ULID address and is never deduplicated, so an unreferenced old object cannot be revived by a concurrent writer. The one exception is a client that uploads, then waits longer than `grace` before `commit_changes`; `grace` must exceed that delay (default 24 h).
-- **Staging tokens** that no branch references and whose ULID is older than `grace`, together with their records. A dropped token never becomes current again, and a writer that lands in one retries on the current token, because of the validation step.
+- **Data objects** that are unreferenced and older than `grace` (since upload). Each upload gets a fresh ULID address and is never deduplicated, so an unreferenced old object cannot be revived by a concurrent writer. The one exception is a client that uploads, then waits longer than `grace` before `commit_changes`; `grace` must exceed that delay (default 24 h).
+- **Staging tokens** that no ref references, once they have been **seen dead for at least `grace`**. The grace period counts from death, not birth: a token can be days old yet alive on an idle branch, then die in a commit while someone is still reading it. Each run records first-seen-dead times in `_ledge/gc/dead-tokens.json` (updated with compare-and-swap; a dry run reads it but does not write). Readers also tolerate a staged record that disappears between LIST and GET, which `reset` can cause too.
 
 **Not collected yet: tree nodes and commits.** They are content-addressed. A commit being built can reuse an old, currently unreachable node without rewriting it, because the create-only write finds that it exists. A concurrent delete would then leave the new commit pointing at a missing node. Collecting them safely needs either a conditional delete or a mark-epoch protocol. Metadata is small (about 166 B per entry), so this is deferred.
 
 **Tested:**
 - deleted-branch data is collected while every file in history stays readable;
-- dead tokens are collected after `reset` and commit;
+- dead tokens are collected after `reset` and commit, and a token's grace period starts when it dies;
 - the grace period protects pending uploads;
-- three GC runs alongside writers and committers lose nothing (`tests/gc.rs`).
+- three GC runs alongside writers and committers lose nothing (`tests/gc.rs`). This test passed 50 of 50 runs in release mode and 20 of 20 in debug after the fixes above; before them it failed in CI.
 
 ## Repository creation
 

@@ -197,3 +197,30 @@ async fn gc_concurrent_with_writers_and_commits() {
     assert_eq!(r.list("main", "w").await.unwrap().len(), 120);
     assert_history_intact(&r).await;
 }
+
+/// A token can be old yet alive (idle branch). Its grace period starts when
+/// it dies (is committed), not when it was created.
+#[tokio::test]
+async fn token_grace_counts_from_death_not_birth() {
+    let r = repo().await;
+    r.put("main", "a", Bytes::from_static(b"1")).await.unwrap(); // token born now...
+    tokio::time::sleep(Duration::from_millis(400)).await; // ...and ages while alive
+    let grace = GcOptions {
+        grace: Duration::from_millis(300),
+        dry_run: false,
+    };
+    assert_eq!(r.gc(grace).await.unwrap().tokens_deleted, 0, "alive");
+    r.commit("main", "c", BTreeMap::new()).await.unwrap(); // the token dies now
+    assert_eq!(
+        r.gc(grace).await.unwrap().tokens_deleted,
+        0,
+        "just died: within grace"
+    );
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(
+        r.gc(grace).await.unwrap().tokens_deleted,
+        1,
+        "dead for longer than grace"
+    );
+    assert_history_intact(&r).await;
+}

@@ -908,20 +908,19 @@ impl Repository {
         let mut out = BTreeMap::new();
         for token in tokens.iter().rev() {
             let keys = self.inner.store.list(&staging_prefix(token)).await?;
-            let recs: Vec<StagedRecord> =
+            // A record listed but gone by the time we read it was removed by
+            // `reset` or by GC of a dead token: treat it as absent.
+            let recs: Vec<Option<StagedRecord>> =
                 futures::stream::iter(keys.into_iter().map(|k| async move {
-                    let (b, _) = self
-                        .inner
-                        .store
-                        .get(&k)
-                        .await?
-                        .ok_or_else(|| Error::NotFound(k.clone()))?;
-                    from_json::<StagedRecord>(&b, &k)
+                    match self.inner.store.get(&k).await? {
+                        Some((b, _)) => from_json::<StagedRecord>(&b, &k).map(Some),
+                        None => Ok(None),
+                    }
                 }))
                 .buffer_unordered(STAGING_CONCURRENCY)
                 .try_collect()
                 .await?;
-            for r in recs {
+            for r in recs.into_iter().flatten() {
                 out.insert(r.path, r.entry);
             }
         }

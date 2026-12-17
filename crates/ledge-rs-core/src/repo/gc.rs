@@ -5,9 +5,12 @@
 //!   record references, and that are older than the grace period. Data
 //!   addresses are unique per upload and never deduplicated, so an
 //!   unreferenced old object cannot be revived by a concurrent writer.
-//! - **staging tokens** that no branch references and whose ULID is older
-//!   than the grace period. Tokens never become referenced again once
-//!   dropped, and writers that hit a dropped token retry on the current one.
+//! - **staging tokens** that no branch references, once they have been seen
+//!   dead for at least the grace period. A token can be old yet alive (an
+//!   idle branch), so the grace period counts from death, not birth: each run
+//!   records first-seen-dead times in `_ledge/gc/dead-tokens.json` (updated by
+//!   compare-and-swap). Dead tokens never become referenced again, and
+//!   writers that hit one retry on the current token.
 //!
 //! Not collected (yet): tree nodes and commits. They are content-addressed,
 //! so a commit being built may reuse an "unreachable" node without rewriting
@@ -77,18 +80,23 @@ pub struct GcReport {
     pub dry_run: bool,
 }
 
+/// Everything found live so far. Marking only ever adds, so marking again
+/// after refs moved (on top of earlier marks) is always safe.
 #[derive(Default)]
 struct Marks {
-    roots: Vec<CommitId>,
+    roots: HashSet<CommitId>,
     tokens: HashSet<String>,
-    commits: usize,
-    leaves: usize,
+    commits: HashSet<CommitId>,
+    leaves: HashSet<TreeId>,
     live: HashSet<String>,
 }
 
-fn token_age_ms(token: &str, now: i64) -> Option<i64> {
-    let u = ulid::Ulid::from_string(&token.to_ascii_uppercase()).ok()?;
-    Some(now - i64::try_from(u.timestamp_ms()).ok()?)
+const DEAD_TOKENS_KEY: &str = "_ledge/gc/dead-tokens.json";
+
+/// First time each unreferenced staging token was seen by GC (Unix ms).
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+struct DeadTokens {
+    tokens: std::collections::BTreeMap<String, i64>,
 }
 
 impl Repository {
@@ -103,44 +111,53 @@ impl Repository {
         Ok((states, tags))
     }
 
-    async fn gc_mark(&self, states: &[BranchState], tags: &[CommitId]) -> Result<Marks> {
-        let mut m = Marks {
-            roots: states
-                .iter()
-                .map(|s| s.commit)
-                .chain(tags.iter().copied())
-                .collect(),
-            tokens: states.iter().flat_map(BranchState::tokens).collect(),
-            ..Marks::default()
-        };
+    /// Add everything reachable from `states` and `tags` to `m`. Commits and
+    /// leaves already marked are skipped, so re-marking is incremental.
+    async fn gc_mark_into(
+        &self,
+        m: &mut Marks,
+        states: &[BranchState],
+        tags: &[CommitId],
+    ) -> Result<()> {
+        let new_roots: Vec<CommitId> = states
+            .iter()
+            .map(|s| s.commit)
+            .chain(tags.iter().copied())
+            .collect();
+        m.roots.extend(new_roots.iter().copied());
+        let new_tokens: Vec<String> = states
+            .iter()
+            .flat_map(BranchState::tokens)
+            .filter(|t| m.tokens.insert(t.clone()))
+            .collect();
 
-        // Reachable commits and their trees.
-        let mut seen: HashSet<CommitId> = HashSet::new();
-        let mut stack = m.roots.clone();
+        // Newly reachable commits and their trees.
+        let mut stack = new_roots;
         let mut trees: HashSet<TreeId> = HashSet::new();
         while let Some(id) = stack.pop() {
-            if !seen.insert(id) {
+            if !m.commits.insert(id) {
                 continue;
             }
             let c = self.commit_info(id).await?;
             trees.insert(c.tree);
             stack.extend(c.parents);
         }
-        m.commits = seen.len();
 
-        // Distinct leaves of all reachable trees -> live data addresses.
+        // Their not-yet-seen leaves -> live data addresses.
         let trees_api = &self.inner.trees;
-        let mut leaves: HashSet<TreeId> = HashSet::new();
+        let mut new_leaves: Vec<TreeId> = Vec::new();
         for t in trees {
             for r in trees_api.leaf_refs(t).await? {
-                leaves.insert(r.id);
+                if m.leaves.insert(r.id) {
+                    new_leaves.push(r.id);
+                }
             }
         }
-        m.leaves = leaves.len();
-        let nodes: Vec<_> = futures::stream::iter(leaves.into_iter().map(|id| trees_api.load(id)))
-            .buffer_unordered(32)
-            .try_collect()
-            .await?;
+        let nodes: Vec<_> =
+            futures::stream::iter(new_leaves.into_iter().map(|id| trees_api.load(id)))
+                .buffer_unordered(32)
+                .try_collect()
+                .await?;
         for n in nodes {
             if let Node::Leaf(entries) = &*n {
                 m.live
@@ -148,14 +165,51 @@ impl Repository {
             }
         }
 
-        // Live staged records keep their data too.
-        let tokens: Vec<String> = m.tokens.iter().cloned().collect();
-        for (_, e) in self.read_staged(&tokens).await? {
-            if let Some(e) = e {
-                m.live.insert(e.address);
+        // Newly referenced staging tokens keep their data too.
+        for e in self.read_staged(&new_tokens).await?.into_values().flatten() {
+            m.live.insert(e.address);
+        }
+        Ok(())
+    }
+
+    /// Merge `dead` into the persisted first-seen-dead map (keeping the
+    /// earliest time per token, forgetting tokens that no longer exist) and
+    /// return it. A dry run reads but does not write.
+    async fn gc_record_dead_tokens(
+        &self,
+        dead: &HashMap<String, Vec<String>>,
+        now: i64,
+        dry_run: bool,
+    ) -> Result<std::collections::BTreeMap<String, i64>> {
+        let store = &self.inner.store;
+        for _ in 0..16 {
+            let current = store.get(DEAD_TOKENS_KEY).await?;
+            let mut state: DeadTokens = match &current {
+                Some((b, _)) => {
+                    serde_json::from_slice(b).map_err(|e| Error::corrupt(DEAD_TOKENS_KEY, e))?
+                }
+                None => DeadTokens::default(),
+            };
+            state.tokens.retain(|t, _| dead.contains_key(t));
+            for t in dead.keys() {
+                state.tokens.entry(t.clone()).or_insert(now);
+            }
+            if dry_run {
+                return Ok(state.tokens);
+            }
+            let bytes = bytes::Bytes::from(serde_json::to_vec(&state).expect("serializable"));
+            let written = match &current {
+                Some((_, v)) => store
+                    .put_if_match(DEAD_TOKENS_KEY, bytes, v)
+                    .await?
+                    .is_some(),
+                None => store.put_if_absent(DEAD_TOKENS_KEY, bytes).await?,
+            };
+            if written {
+                return Ok(state.tokens);
             }
         }
-        Ok(m)
+        Err(Error::ConcurrentUpdate("gc state".into()))
     }
 
     /// Delete unreferenced data objects and staging tokens older than
@@ -167,27 +221,9 @@ impl Repository {
             ..GcReport::default()
         };
 
-        // Mark, then confirm refs did not move; otherwise mark again.
-        let (mut states, mut tags) = self.gc_snapshot().await?;
-        let marks = loop {
-            let marks = self.gc_mark(&states, &tags).await?;
-            let (s2, t2) = self.gc_snapshot().await?;
-            if s2 == states && t2 == tags {
-                break marks;
-            }
-            report.rescans += 1;
-            if report.rescans > 5 {
-                return Err(Error::ConcurrentUpdate("gc: refs keep moving".into()));
-            }
-            (states, tags) = (s2, t2);
-        };
-        report.roots = marks.roots.len();
-        report.commits = marks.commits;
-        report.leaves_scanned = marks.leaves;
-        report.live_data = marks.live.len();
-        let now = now_ms();
-
-        // Staging tokens: unreferenced and old.
+        // 1. Candidates are listed *before* the refs are read. A token that
+        //    exists now but is unreferenced by refs read later is truly dead
+        //    (tokens never come back); anything created later is not a candidate.
         let mut by_token: HashMap<String, Vec<String>> = HashMap::new();
         for key in self.inner.store.list("_ledge/staging").await? {
             if let Some(token) = key
@@ -200,10 +236,36 @@ impl Repository {
                     .push(key.clone());
             }
         }
+        let data = self.inner.store.list_meta("data").await?;
+
+        // 2. Mark from the refs. If they moved meanwhile, also mark from the
+        //    new refs (marks only grow). Then proceed: never give up.
+        let mut marks = Marks::default();
+        let (mut states, mut tags) = self.gc_snapshot().await?;
+        for _ in 0..5 {
+            self.gc_mark_into(&mut marks, &states, &tags).await?;
+            let (s2, t2) = self.gc_snapshot().await?;
+            if s2 == states && t2 == tags {
+                break;
+            }
+            report.rescans += 1;
+            (states, tags) = (s2, t2);
+        }
+        report.roots = marks.roots.len();
+        report.commits = marks.commits.len();
+        report.leaves_scanned = marks.leaves.len();
+        report.live_data = marks.live.len();
+        let now = now_ms();
+
+        let dead: HashMap<String, Vec<String>> = by_token
+            .into_iter()
+            .filter(|(t, _)| !marks.tokens.contains(t))
+            .collect();
+        let first_seen = self.gc_record_dead_tokens(&dead, now, opts.dry_run).await?;
         let mut doomed: Vec<String> = Vec::new();
-        for (token, keys) in by_token {
-            let old = token_age_ms(&token, now).is_some_and(|age| age >= grace_ms);
-            if !marks.tokens.contains(&token) && old {
+        for (token, keys) in dead {
+            let seen = first_seen.get(&token).copied().unwrap_or(now);
+            if now - seen >= grace_ms {
                 report.tokens_deleted += 1;
                 report.records_deleted += keys.len();
                 doomed.extend(keys);
@@ -211,7 +273,7 @@ impl Repository {
         }
 
         // Data objects: unreferenced and old.
-        for (key, size, modified) in self.inner.store.list_meta("data").await? {
+        for (key, size, modified) in data {
             if marks.live.contains(&key) {
                 continue;
             }
@@ -236,18 +298,5 @@ impl Repository {
             .await?;
         }
         Ok(report)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::token_age_ms;
-
-    #[test]
-    fn token_age_from_ulid() {
-        let t = ulid::Ulid::new().to_string().to_lowercase();
-        let age = token_age_ms(&t, super::now_ms()).unwrap();
-        assert!((0..5_000).contains(&age));
-        assert_eq!(token_age_ms("not-a-ulid", 0), None);
     }
 }
