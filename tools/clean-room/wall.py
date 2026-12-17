@@ -169,6 +169,24 @@ RULES: tuple[Rule, ...] = (
         _r(r"maven2?/io/lakefs/|\bio\.lakefs:[\w-]+-(sources|javadoc)\b"),
         "downloading lakeFS Java/Hadoop client sources",
     ),
+    # ---- access: API specs and post-license-change releases (decided 2026-12-17)
+    Rule(
+        "openapi-spec",
+        "access",
+        # ledge's own future spec is named openapi.yaml, so only swagger.* is
+        # blocked generally; openapi.* only next to a lakeFS name.
+        _r(r"\bswagger\.(ya?ml|json)\b|(lakefs|treeverse)\S*\bopenapi\.(ya?ml|json)\b"),
+        "lakeFS OpenAPI spec file (not used, from any host or version)",
+    ),
+    Rule(
+        "lakefs-release-1.87-plus",
+        "access",
+        _r(
+            r"(?<![/\w.-])treeverse/lakefs(?::(latest|v?1\.(8[7-9]|9\d|[1-9]\d{2,})|v?[2-9]\d*\.)|(?![\w:.-]))"
+            r"|github\.com/treeverse/lakefs/releases/download/v?(1\.(8[7-9]|9\d|[1-9]\d{2,})|[2-9]\d*\.)"
+        ),
+        "lakeFS release 1.87.0 or later, or an untagged/latest image (only pre-1.87.0 releases may be run)",
+    ),
     # ---- content: text that is lakeFS source ------------------------------
     Rule(
         "go-import-path",

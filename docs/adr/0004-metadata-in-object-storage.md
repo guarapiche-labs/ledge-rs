@@ -1,6 +1,6 @@
 # 0004: Refs and metadata in object storage via conditional writes
 
-- **Status:** Proposed. Feasibility is verified; the design is still to be written.
+- **Status:** Accepted (2026-12-17, Gian). Design: [design note 0001](../design/0001-core-data-model.md); evidence: [findings](../verification/2026-12-17-core-prototype.md).
 - **Date:** 2026-12-17
 
 ## Context
@@ -15,7 +15,7 @@ Versioning needs one atomic primitive: move a branch ref from commit A to commit
   - Concurrent conditional writes: "the first write operation to finish succeeds", and later ones get 412. A 409 is possible during concurrent deletes, and the request can be retried.
 - **RustFS 1.0.7** matches this behavior, including races where 32 concurrent writers produced exactly one winner in every trial. See [verification record](../verification/2026-12-17-conditional-writes.md).
 
-## Proposed decision
+## Decision
 
 - Content-addressed, immutable objects (commits, trees and metadata ranges) are written with `If-None-Match: *`.
 - A **small number of mutable ref objects** (branch heads) are updated with `If-Match` compare-and-swap. A 412 or 409 means "someone else moved the branch": re-read, re-plan, retry.

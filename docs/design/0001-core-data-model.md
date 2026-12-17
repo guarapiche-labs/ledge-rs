@@ -127,7 +127,7 @@ lakeFS keeps uncommitted metadata in a key-value store under a per-branch *stagi
   - changed differently on both sides, including change versus delete: **conflict**.
 - **Strategies:** `Fail` (default), `SourceWins`, `DestWins`. These match lakectl's `--strategy source-wins|dest-wins` ([CLI reference](https://docs.lakefs.io/reference/cli/oss/)). A strategy applies to every conflict in the merge.
 - **Result:** always a new commit with parents `[dest head, source]`, even when a fast-forward would be possible. That keeps "a successful run appears on main as one commit". If the source is already contained in the destination, the result is `NothingToMerge` (compare lakectl's `--allow-empty`, not implemented).
-- **Dirty destination:** merging into a branch with uncommitted changes is refused (`DestinationDirty`). This is our own policy; what lakeFS does here is not in the docs we read, and should be checked black-box in milestone 3. The protocol would allow it, since a merge only replaces `commit` and keeps `staging` and `sealed`.
+- **Dirty destination:** merging into a branch with uncommitted changes is refused (`DestinationDirty`). **Decided 2026-12-17 (Gian): merges only go into clean branches.** The protocol could allow it (a merge only replaces `commit` and keeps `staging` and `sealed`), but this is deliberately not offered.
 - **Concurrency:** the merge publishes with a CAS. On conflict it waits a jittered exponential backoff (5 ms to 500 ms, 64 attempts) and recomputes against the new head. On RustFS, 32 simultaneous merges into `main` all landed, needing 163 retries in total; the slowest took 1.6 s (E5).
 
 ## Repository creation

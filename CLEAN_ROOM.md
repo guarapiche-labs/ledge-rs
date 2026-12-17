@@ -15,7 +15,7 @@ Note that older lakeFS releases are Apache-2.0, so copying from them would proba
 ## The rules
 
 1. **Allowed sources.** Use only these:
-   - the public documentation at `docs.lakefs.io` and `lakefs.io`, including the rendered API reference;
+   - the public prose documentation at `docs.lakefs.io` and `lakefs.io`;
    - the lakeFS `README` and `LICENSE` files;
    - discussion pages on GitHub (issues, release notes, pull request conversations), but never diffs;
    - the *observed behavior* of a lakeFS release **before 1.87.0**, run as a black box (for example its Docker image), by calling its API and looking at responses.
@@ -27,11 +27,11 @@ Note that older lakeFS releases are Apache-2.0, so copying from them would proba
    - the source of published client packages (Python SDK, Java/Hadoop clients, npm packages);
    - code search engines and mirrors;
    - AI-generated summaries of the repository (for example DeepWiki);
-   - the raw OpenAPI spec file from the repository (use the rendered reference instead).
+   - OpenAPI spec files (the "swagger" YAML/JSON files) of any version, from any host, including the copy the docs site loads for its API reference page. API compatibility comes from prose docs and from responses observed on a running pre-1.87.0 server.
 3. **Never paste lakeFS source into any AI tool.** This includes the tools used to build ledge-rs, any other AI tool, and AI tools used outside the project.
 4. **Cite your sources.** Every design note in [`docs/design/`](docs/design/) lists the public pages its behavior came from. This is how we can show independent creation later.
 5. **Use the name for description only.** Call ledge-rs "lakeFS-compatible" when describing it. Never use the lakeFS name or logo as ledge-rs branding.
-6. **Running lakeFS is fine; opening it up is not.** Black-box tests may run pre-1.87.0 lakeFS binaries or images. They must not unpack, decompile or inspect what is inside.
+6. **Black-box runs: only releases before 1.87.0, and only from the outside.** Tests may run official lakeFS releases **before 1.87.0** (the Apache-2.0 ones), as a release binary or a container image. Extracting a release archive in order to run the binary is allowed. Nothing else is: no reading, decompiling or browsing what is inside the archive, binary or image (including its web UI bundle). Only network behavior is observed: requests and responses. Releases 1.87.0 and later are never run. (Decided 2026-12-17.)
 
 Third-party code that integrates with lakeFS but is **not** Treeverse code is outside the wall. Examples are delta-rs's `deltalake-lakefs` crate and `lakefs-spec`. Read their own documentation and licenses as usual.
 

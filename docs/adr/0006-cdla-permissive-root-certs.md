@@ -1,6 +1,6 @@
 # 0006: Allow CDLA-Permissive-2.0 for `webpki-root-certs` only
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-17, Gian)
 - **Date:** 2026-12-17
 
 ## Context

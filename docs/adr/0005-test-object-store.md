@@ -1,13 +1,13 @@
 # 0005: RustFS instead of MinIO for tests and the demo
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-17, Gian)
 - **Date:** 2026-12-17
 
 ## Context
 
 The scope planned MinIO in docker-compose for the demo and CI. As of 2026-12-17, the `minio/minio` GitHub repository is **archived**, its README says the community edition is "distributed as source code only", and `dl.min.io` returns `410 Gone` for the server binary.
 
-## Proposed decision
+## Decision
 
 Use **[RustFS](https://github.com/rustfs/rustfs)** (Apache-2.0, written in Rust, S3-compatible, actively released) as the local and CI object store. It passed the conditional-write checks ADR 0004 depends on.
 

@@ -7,6 +7,6 @@ One file per decision: `NNNN-short-title.md`, numbered in order and never renumb
 | [0001](0001-dual-license.md) | Dual license MIT OR Apache-2.0, DCO, no CLA | Accepted |
 | [0002](0002-clean-room-wall.md) | Clean-room wall enforced by tooling | Accepted |
 | [0003](0003-naming.md) | `ledge-rs-*` naming | Accepted |
-| [0004](0004-metadata-in-object-storage.md) | Refs and metadata in object storage via conditional writes | Proposed |
-| [0005](0005-test-object-store.md) | RustFS instead of MinIO for tests and the demo | Proposed |
-| [0006](0006-cdla-permissive-root-certs.md) | CDLA-Permissive-2.0 for `webpki-root-certs` only | Proposed |
+| [0004](0004-metadata-in-object-storage.md) | Refs and metadata in object storage via conditional writes | Accepted |
+| [0005](0005-test-object-store.md) | RustFS instead of MinIO for tests and the demo | Accepted |
+| [0006](0006-cdla-permissive-root-certs.md) | CDLA-Permissive-2.0 for `webpki-root-certs` only | Accepted |

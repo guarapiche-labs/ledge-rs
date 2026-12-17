@@ -44,6 +44,14 @@ MUST_BLOCK = [
     ".venv/lib/python3.12/site-packages/lakefs_sdk/api/branches_api.py",
     'import "github.com/treeverse/lakefs/pkg/graveler"',
     "Licensor: Treeverse, Inc.",
+    "curl -O https://docs.lakefs.io/assets/v1.89/swagger.yml",
+    "curl http://localhost:8000/swagger.json",
+    "cat lakefs-openapi.yaml",
+    "docker run treeverse/lakefs:1.87.0 run --quickstart",
+    "docker run treeverse/lakefs:latest run",
+    "docker pull treeverse/lakefs",
+    "docker run -it treeverse/lakefs:2.0.1",
+    "curl -LO https://github.com/treeverse/lakeFS/releases/download/v1.90.0/lakeFS_1.90.0_Linux_x86_64.tar.gz",
 ]
 
 MUST_ALLOW = [
@@ -63,6 +71,10 @@ MUST_ALLOW = [
     "git clone https://github.com/delta-io/delta-rs",
     "ledge is lakeFS-compatible",
     "pip install lakefsx",
+    "docker run treeverse/lakefs:1.86.0 run --quickstart",
+    "docker run treeverse/lakefs:1.8.2",
+    "curl -LO https://github.com/treeverse/lakeFS/releases/download/v1.86.0/lakeFS_1.86.0_Linux_x86_64.tar.gz",
+    "crates/ledge-rs-server/openapi.yaml",
 ]
 
 

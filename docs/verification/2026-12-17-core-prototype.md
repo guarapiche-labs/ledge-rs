@@ -75,13 +75,11 @@ See the [raw output](2026-12-17-core-prototype/e4-e7-s3-rustfs.md) for all table
 
 **Projection to AWS S3** (assuming ~15 ms per request and 64-way concurrency for fan-out): a put is about 60 ms (4 sequential requests), a merge about 100 ms, a direct commit of 20k entries about 1 s. A staged commit of 20k entries would take about 5 s, which is why `commit_changes` exists. These are estimates, not measurements.
 
-## Decisions I need from you
+## Decisions (resolved 2026-12-17 by Gian)
 
-1. **Accept ADR 0004** (metadata in object storage) and **ADR 0005** (RustFS instead of MinIO)? The evidence supports both.
-2. **Accept ADR 0006**, a crate-scoped license exception: the S3 client pulls in Mozilla's root CA bundle, which is CDLA-Permissive-2.0 (a permissive *data* license). Without it, `cargo deny` fails as soon as S3 is enabled.
-3. **Merge into a dirty destination:** refuse (current) or allow? The protocol supports both. I refused to be safe; lakeFS behavior should be checked black-box later.
-4. **Clean-room clarification: the API reference.** docs.lakefs.io's rendered API reference is built in the browser from a `swagger.yml` hosted on the docs site, currently v1.89, which is under the BSL. Our policy forbids the *repository* copy but is silent on the docs-hosted one. I did **not** fetch it. Suggestion: allow only the docs-hosted spec of a version **before 1.87.0** (Apache-2.0), for milestone 3.
-5. **Clean-room clarification: black-box runs.** Rule 6 forbids "unpacking" lakeFS, but the release archives must be unpacked to run the binary. Suggestion: allow extracting and running the official pre-1.87.0 binary or container, and forbid inspecting anything other than its network behavior.
+1. **ADR 0004** (metadata in object storage), **ADR 0005** (RustFS instead of MinIO) and **ADR 0006** (crate-scoped CDLA-Permissive-2.0 exception): **accepted**.
+2. **Merge into a dirty destination:** **refused**. Merges only go into clean branches.
+3. **Black-box lakeFS:** only official releases **before 1.87.0** may be run, as black boxes (see CLEAN_ROOM.md rule 6). OpenAPI spec files are not used, from any source, including the docs-hosted copy; API compatibility comes from prose docs and observed responses. Enforced by new wall rules.
 
 ## Not done / next steps
 
