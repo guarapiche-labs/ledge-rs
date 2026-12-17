@@ -70,6 +70,8 @@ podLabels: {}
 
 podSecurityContext:
   runAsNonRoot: true
+  runAsUser: 65532      # distroless "nonroot"
+  runAsGroup: 65532
   seccompProfile:
     type: RuntimeDefault
 

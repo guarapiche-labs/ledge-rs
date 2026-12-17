@@ -80,6 +80,7 @@ jobs:
         if: failure()
         run: |
           kubectl get pods -A -o wide
+          kubectl get events --sort-by=.lastTimestamp | tail -40
           kubectl describe pods -l app.kubernetes.io/name=ledge | tail -60
           kubectl logs -l app.kubernetes.io/name=ledge --tail=100 --prefix || true
           kubectl logs deploy/rustfs --tail=50 || true

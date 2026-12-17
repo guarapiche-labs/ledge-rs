@@ -32,6 +32,7 @@ LABEL org.opencontainers.image.source="https://github.com/gfvioli/ledge-rs" \
       org.opencontainers.image.description="ledge-rs: git-style version control for data lakes" \
       org.opencontainers.image.licenses="MIT OR Apache-2.0"
 COPY --from=build /out/ledge-server /out/ledge /usr/local/bin/
-USER nonroot:nonroot
+# Numeric (distroless "nonroot"), so Kubernetes can verify runAsNonRoot.
+USER 65532:65532
 EXPOSE 8080 9090
 ENTRYPOINT ["/usr/local/bin/ledge-server"]
