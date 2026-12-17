@@ -15,6 +15,7 @@ Adopt the rules in [CLEAN_ROOM.md](../../CLEAN_ROOM.md) and **enforce them mecha
 - Thin adapters call the engine, so there is exactly one rule set:
   - a pi extension that blocks tool calls, redacts results and refuses pasted input;
   - Claude Code hooks;
+  - Antigravity hooks (added 2026-12-17, for Mack's harness);
   - git hooks;
   - a CI job.
 - Every adapter **fails closed**.
@@ -31,4 +32,5 @@ Adopt the rules in [CLEAN_ROOM.md](../../CLEAN_ROOM.md) and **enforce them mecha
 
 - A small runtime cost per tool call (one Python process, tens of milliseconds).
 - False positives are possible, and they block. That is the right failure direction. Fix them by adding a test case and narrowing the rule.
+- Antigravity treats failing hooks as "allow", so its adapter returns explicit deny decisions instead of relying on exit codes (see CLEAN_ROOM.md).
 - The wall only recognises known routes. Known limits are listed in CLEAN_ROOM.md.

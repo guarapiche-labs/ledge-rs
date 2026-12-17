@@ -11,6 +11,7 @@ Read [CLEAN_ROOM.md](CLEAN_ROOM.md) before doing anything else. In short:
 - If a tool call is **blocked by the clean-room wall**, do not look for another route to the same information. Use the public docs, or ask the human.
 - If a tool result is **redacted** by the wall, disregard it completely and tell the human.
 - If you realise you may have seen lakeFS source, **stop and tell the human** (see "If something gets through" in CLEAN_ROOM.md).
+- Check that the wall is active in your harness (see "Setting up your harness" in CLEAN_ROOM.md). If it is not, tell the human before you do any research.
 - Never weaken, bypass or disable `tools/clean-room/` or its adapters. Changes there need explicit human approval and must keep or add test cases.
 
 ## Working agreements

@@ -1,0 +1,35 @@
+{
+  "ledge-rs-clean-room-wall": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/tools/clean-room/wall.py\" antigravity-hook || echo '{\"decision\":\"deny\",\"reason\":\"clean-room wall engine could not run (failing closed). See CLEAN_ROOM.md.\"}'",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/tools/clean-room/wall.py\" antigravity-hook || echo '{\"overwriteResult\":\"[REDACTED: clean-room wall engine could not run (failing closed)]\"}'",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/tools/clean-room/wall.py\" antigravity-hook || echo '{\"injectSteps\":[{\"errorMessage\":{\"userMessage\":\"clean-room wall engine could not run (failing closed). See CLEAN_ROOM.md.\"}}],\"terminationBehavior\":\"terminate\"}'",
+        "timeout": 10
+      }
+    ]
+  }
+}

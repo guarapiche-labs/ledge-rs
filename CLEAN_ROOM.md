@@ -35,7 +35,7 @@ Note that older lakeFS releases are Apache-2.0, so copying from them would proba
 
 Third-party code that integrates with lakeFS but is **not** Treeverse code is outside the wall. Examples are delta-rs's `deltalake-lakefs` crate and `lakefs-spec`. Read their own documentation and licenses as usual.
 
-## Enforcement: one engine, four adapters
+## Enforcement: one engine, five adapters
 
 The engine has two kinds of rules:
 
@@ -52,10 +52,31 @@ The engine has two kinds of rules:
 | **Claude Code** `.claude/settings.json` | `PreToolUse` | blocked |
 | | `UserPromptSubmit` | prompt discarded |
 | | `PostToolUse` | the model is told to disregard the output (Claude Code cannot redact output after the fact) |
+| **Antigravity** `.agents/hooks.json` | `PreToolUse` | `{"decision": "deny"}` |
+| | `PostToolUse` | output replaced with a redaction notice (`overwriteResult`) |
+| | `PreInvocation` | the turn is terminated if the last user message contains source |
 | **git** `.githooks/pre-commit` | each commit | staged files that link to or contain source are refused |
 | **CI** `clean-room` job | each push and pull request | the whole tree is scanned, and the engine's own tests run |
 
 All adapters **fail closed**. If the engine is missing, crashes or times out, the action is blocked.
+
+Antigravity is the exception to keep in mind. It ignores hooks that fail (non-zero exit, timeout, invalid JSON) and lets the action through. To compensate:
+- the Antigravity adapter always exits 0 and returns an explicit deny or redact decision, even on internal errors;
+- each hook command ends in `|| echo '<deny JSON>'`, which covers the case where `python3` itself cannot start.
+
+The one remaining gap is a hook *timeout* (10 s), which Antigravity still treats as "allow". The engine normally answers in about 30 ms.
+
+### Setting up your harness
+
+Each harness only loads project hooks after you trust the workspace. Check that the wall is active before you start work:
+
+| Harness | Enable | Check |
+| --- | --- | --- |
+| pi | Trust the project when asked, then `/reload` | The footer shows `🧱 clean-room wall` |
+| Claude Code | Accept the project's hooks when asked | `/hooks` lists `wall.py claude-hook` |
+| Antigravity (App, IDE or CLI) | Trust every folder in the workspace (hooks are blocked in Restricted Mode) | CLI: `/hooks`. App/IDE: … › Customizations › Hooks lists `ledge-rs-clean-room-wall` |
+
+Antigravity needs **App v2.38.0+ or CLI v1.5.22+**. Older versions do not send tool output to `PostToolUse`, so output redaction silently does nothing. All three harnesses load `AGENTS.md` (Claude Code through `CLAUDE.md`).
 
 ### Known limits
 
@@ -63,6 +84,7 @@ The wall is a seatbelt, not a vault:
 
 - It recognises known routes to the source. It cannot recognise source text that has been retyped, renamed or translated into another language.
 - Agents without an adapter are not covered. That includes other harnesses, web chat UIs, and agents run outside this repository.
+- Antigravity hook timeouts fail open (see above).
 - Humans can bypass the git hook with `--no-verify`. CI still catches this.
 
 So the rules above bind every contributor, human or AI, whether or not a tool is watching. If you find a gap, add a rule and a test case to `tools/clean-room/test_wall.py` in the same pull request.

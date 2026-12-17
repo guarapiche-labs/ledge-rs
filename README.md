@@ -24,12 +24,13 @@ Unless you explicitly state otherwise, any contribution you intentionally submit
 
 ledge-rs is built only from **public documentation** and the **black-box behavior** of lakeFS releases before 1.87.0. No one working on it, human or AI, reads lakeFS source code.
 
-Because most of this code is written with AI agents, the wall is **enforced by tooling**, not just stated as policy. One rule engine, [`tools/clean-room/wall.py`](tools/clean-room/wall.py), blocks any attempt to reach lakeFS source. It runs in four places:
+Because most of this code is written with AI agents, the wall is **enforced by tooling**, not just stated as policy. One rule engine, [`tools/clean-room/wall.py`](tools/clean-room/wall.py), blocks any attempt to reach lakeFS source. It runs in five places:
 
 | Where | Adapter | What it does |
 | --- | --- | --- |
 | pi agent | [`.pi/extensions/clean-room-wall.ts`](.pi/extensions/clean-room-wall.ts) | Blocks tool calls, redacts tool output, refuses pasted source |
 | Claude Code | [`.claude/settings.json`](.claude/settings.json) | Same, via `PreToolUse`, `PostToolUse` and `UserPromptSubmit` hooks |
+| Antigravity | [`.agents/hooks.json`](.agents/hooks.json) | Same, via `PreToolUse`, `PostToolUse` and `PreInvocation` hooks |
 | git | [`.githooks/`](.githooks) | Scans staged files and checks DCO sign-off |
 | CI | [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | Scans the whole tree on every push and pull request |
 

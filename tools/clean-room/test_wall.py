@@ -111,5 +111,70 @@ class WallAdapters(unittest.TestCase):
         self.assertEqual(run("check-tool", "not json").returncode, 1)
 
 
+REPO = Path(__file__).resolve().parents[2]
+
+
+def antigravity_commands():
+    """The hook commands exactly as configured in .agents/hooks.json."""
+    cfg = json.loads((REPO / ".agents" / "hooks.json").read_text())["ledge-rs-clean-room-wall"]
+    return {
+        "PreToolUse": cfg["PreToolUse"][0]["hooks"][0]["command"],
+        "PostToolUse": cfg["PostToolUse"][0]["hooks"][0]["command"],
+        "PreInvocation": cfg["PreInvocation"][0]["command"],
+    }
+
+
+def run_antigravity(event, payload, env=None):
+    """Run a hook the way Antigravity does: `sh -c <command>`, JSON on stdin, exit 0 + JSON stdout."""
+    payload = {"hookEventName": event, "cwd": str(REPO), "workspacePaths": [str(REPO)], **payload}
+    p = subprocess.run(["/bin/sh", "-c", antigravity_commands()[event]], input=json.dumps(payload),
+                       capture_output=True, text=True, cwd=REPO, env=env)
+    return p.returncode, json.loads(p.stdout)
+
+
+class AntigravityAdapter(unittest.TestCase):
+    """Payload shapes follow https://antigravity.google/docs/hooks (read 2026-12-17)."""
+
+    def test_pre_tool_use_denies_source_access(self):
+        code, out = run_antigravity("PreToolUse", {"toolCall": {"id": "t1", "name": "run_command", "args": {
+            "CommandLine": "git clone https://github.com/treeverse/lakeFS", "WaitMsBeforeAsync": 5000}}})
+        self.assertEqual(code, 0)  # Antigravity ignores non-zero exits
+        self.assertEqual(out["decision"], "deny")
+        self.assertIn("git-clone", out["reason"])
+
+    def test_pre_tool_use_allows_normal_work(self):
+        code, out = run_antigravity("PreToolUse", {"toolCall": {"id": "t2", "name": "read_file", "args": {
+            "Path": str(REPO / "README.md")}}})
+        self.assertEqual((code, out), (0, {}))
+
+    def test_post_tool_use_redacts_source(self):
+        code, out = run_antigravity("PostToolUse", {"toolCall": {"id": "t3", "name": "run_command", "args": {}},
+                                                    "result": 'import "github.com/treeverse/lakefs/pkg/kv"', "error": ""})
+        self.assertEqual(code, 0)
+        self.assertTrue(out["overwriteResult"].startswith("[REDACTED"))
+
+    def test_pre_invocation_blocks_pasted_source(self):
+        code, out = run_antigravity("PreInvocation", {"invocationNum": 0, "lastUserInput": "Licensor: Treeverse ..."})
+        self.assertEqual(code, 0)
+        self.assertEqual(out["terminationBehavior"], "terminate")
+        code, out = run_antigravity("PreInvocation", {"invocationNum": 0, "lastUserInput": "fix the tests"})
+        self.assertEqual(out, {})
+
+    def test_garbage_input_denies(self):
+        p = subprocess.run([sys.executable, WALL, "antigravity-hook"], input="{not json", capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0)
+        self.assertEqual(json.loads(p.stdout)["decision"], "deny")
+
+    def test_missing_python_still_denies(self):
+        # sh finds no python3 on PATH: the `|| echo` fallback must still deny.
+        env = {"PATH": "/nonexistent"}
+        for event, key in [("PreToolUse", "decision"), ("PostToolUse", "overwriteResult"),
+                           ("PreInvocation", "terminationBehavior")]:
+            with self.subTest(event=event):
+                code, out = run_antigravity(event, {"toolCall": {"name": "x", "args": {}}}, env=env)
+                self.assertEqual(code, 0)
+                self.assertIn(key, out)
+
+
 if __name__ == "__main__":
     unittest.main()

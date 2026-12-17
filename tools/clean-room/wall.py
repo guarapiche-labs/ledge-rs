@@ -15,11 +15,14 @@ Adapters (all call this file, so there is exactly one rule set):
 
 * pi           .pi/extensions/clean-room-wall.ts   (tool_call, tool_result, input)
 * Claude Code  .claude/settings.json hooks          (PreToolUse, PostToolUse, UserPromptSubmit)
+* Antigravity  .agents/hooks.json                   (PreToolUse, PostToolUse, PreInvocation)
 * git          .githooks/pre-commit                 (staged files)
 * CI           .github/workflows/ci.yml             (whole tree)
 
 Stdlib only, Python >= 3.9. Exit codes: 0 allow, 2 block, 1 engine error.
 Every adapter must treat anything other than 0 as "block" (fail closed).
+Exception: `antigravity-hook` always exits 0 and puts the decision in JSON on
+stdout, because Antigravity ignores (fails open on) non-zero exits.
 
 See CLEAN_ROOM.md for the policy this file enforces.
 """
@@ -279,6 +282,51 @@ def cmd_claude_hook(payload: dict) -> int:
     return 0
 
 
+def _antigravity_block(event: str, reason: str) -> dict:
+    """The JSON that blocks `event` in Antigravity's hook contract."""
+    if event == "PreToolUse":
+        return {"decision": "deny", "reason": reason}
+    if event == "PostToolUse":
+        return {"overwriteResult": f"[REDACTED by the clean-room wall]\n{reason}\nDisregard this tool call entirely."}
+    if event == "PreInvocation":
+        return {
+            "injectSteps": [{"errorMessage": {"userMessage": reason}}],
+            "terminationBehavior": "terminate",
+        }
+    return {}
+
+
+def antigravity_decide(payload: dict) -> dict:
+    """Antigravity hook protocol (camelCase JSON in, JSON decision out)."""
+    event = payload.get("hookEventName", "")
+    hits: list[Hit] = []
+    where = event
+    if event == "PreToolUse":
+        call = payload.get("toolCall") or {}
+        where = f"tool call: {call.get('name', '?')}"
+        hits = find(_flatten(call.get("args", {})), RULES)
+    elif event == "PostToolUse":
+        where = "tool output"
+        hits = find(_flatten([payload.get("result", ""), payload.get("error", "")]), CONTENT_RULES)
+    elif event == "PreInvocation":
+        where = "user prompt"
+        hits = find(payload.get("lastUserInput", ""), CONTENT_RULES)
+    return _antigravity_block(event, explain(hits, where)) if hits else {}
+
+
+def cmd_antigravity_hook(raw: str) -> int:
+    """Always exit 0: Antigravity fails open on errors, so errors must deny in JSON."""
+    event = "PreToolUse"
+    try:
+        payload = json.loads(raw)
+        event = payload.get("hookEventName", event)
+        out = antigravity_decide(payload)
+    except Exception as e:  # noqa: BLE001 - fail closed
+        out = _antigravity_block(event, f"clean-room wall engine error: {e!r} (failing closed)")
+    print(json.dumps(out))
+    return 0
+
+
 def _tracked_files(root: Path, staged: bool) -> list[Path]:
     args = ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR"] if staged else ["git", "ls-files"]
     out = subprocess.run(args, cwd=root, check=True, capture_output=True, text=True).stdout
@@ -310,6 +358,7 @@ USAGE = """usage: wall.py <command>
   check-tool     stdin: {"tool": ..., "input": {...}}
   check-text     stdin: raw text
   claude-hook    stdin: Claude Code hook JSON
+  antigravity-hook  stdin: Antigravity hook JSON (always exits 0; decision on stdout)
   scan [--staged]  scan git-tracked (or staged) files under the repo root
   rules          list rules"""
 
@@ -326,6 +375,8 @@ def main(argv: list[str]) -> int:
             return cmd_check_text(sys.stdin.read())
         if cmd == "claude-hook":
             return cmd_claude_hook(json.load(sys.stdin))
+        if cmd == "antigravity-hook":
+            return cmd_antigravity_hook(sys.stdin.read())
         if cmd == "scan":
             root = Path(__file__).resolve().parents[2]
             return cmd_scan(root, staged="--staged" in argv[2:])
