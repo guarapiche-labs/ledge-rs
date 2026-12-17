@@ -1,0 +1,26 @@
+# API errors
+
+Errors from `ledge-server` are [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) `application/problem+json` documents:
+
+```json
+{ "type": "https://github.com/gfvioli/ledge-rs/blob/main/docs/errors.md#merge-conflict",
+  "title": "merge-conflict", "status": 409, "detail": "merge conflict on 1 path(s): f", "paths": ["f"] }
+```
+
+`title` is the stable slug below; clients should branch on it, not on `detail`.
+
+| Slug | HTTP | Meaning | What to do |
+| --- | --- | --- | --- |
+| <a id="not-found"></a>`not-found` | 404 | Repository, branch, tag, ref, commit, path or route does not exist | Check the name or ref |
+| <a id="already-exists"></a>`already-exists` | 409 | Repository, branch or tag already exists | Pick another name |
+| <a id="merge-conflict"></a>`merge-conflict` | 409 | Paths changed differently on both sides; listed in `paths` | Resolve on a branch, or merge with `strategy` `source-wins` / `dest-wins` |
+| <a id="dirty-branch"></a>`dirty-branch` | 409 | Merge or revert into a branch with uncommitted changes | Commit or reset the destination first |
+| <a id="no-changes"></a>`no-changes` | 409 | Commit with nothing to commit | Nothing to do |
+| <a id="nothing-to-merge"></a>`nothing-to-merge` | 409 | The destination already contains the source | Nothing to do |
+| <a id="branch-protected"></a>`branch-protected` | 403 | Direct write, commit, reset, revert or deletion on a protected branch | Work on another branch and merge |
+| <a id="forbidden"></a>`forbidden` | 403 | Admin-only operation (repository deletion, settings, GC, principals) | Use an admin identity |
+| <a id="unauthenticated"></a>`unauthenticated` | 401 | Missing or invalid credentials | Send a valid bearer token or access key |
+| <a id="invalid-argument"></a>`invalid-argument` | 422 | Malformed name, path, ref, entry or request field | Fix the request |
+| <a id="bad-request-body"></a>`bad-request-body` | 400 | The request body stream failed while uploading | Retry the upload |
+| <a id="concurrent-update"></a>`concurrent-update` | 503 + `Retry-After` | The branch kept moving under heavy contention | Retry after `Retry-After` seconds |
+| <a id="storage-error"></a>`storage-error` | 502 | The object store failed | Retry; check storage health |

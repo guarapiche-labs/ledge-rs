@@ -1,0 +1,38 @@
+[package]
+name = "ledge-rs-server"
+description = "HTTP service for ledge-rs: git-style versioning of data lakes over object storage"
+readme = "../../README.md"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[[bin]]
+name = "ledge-server"
+path = "src/main.rs"
+
+[dependencies]
+axum = "0.8"
+bytes = "1"
+clap.workspace = true
+futures = "0.3"
+ledge-rs-core = { workspace = true, features = ["s3"] }
+metrics = "0.25"
+metrics-exporter-prometheus = { version = "0.19", default-features = false }
+object_store = "0.14"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync"] }
+tower-http = { version = "0.7", features = ["trace", "request-id", "util"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+
+[dev-dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream"] }
+tempfile = "3"
+
+[lints]
+workspace = true

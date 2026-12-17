@@ -1,0 +1,134 @@
+//! Repositories under one storage root: `<root>/repos/<name>/`.
+//!
+//! The layout *is* the catalog: listing repositories lists that prefix, so
+//! there is no index to keep consistent across replicas.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use ledge_rs_core::{Error, RepoOptions, Repository, Store, TreeConfig};
+use object_store::ObjectStore;
+use tokio::sync::RwLock;
+
+/// Repository names: DNS-label-like, safe in URLs and key prefixes.
+pub fn validate_repo_name(name: &str) -> Result<(), Error> {
+    let ok = (3..=63).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !name.starts_with('-')
+        && !name.ends_with('-');
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::Invalid {
+            what: "repository name ([a-z0-9-], 3-63 chars)",
+            value: name.to_owned(),
+        })
+    }
+}
+
+/// The set of repositories served by this process. Handles are cached;
+/// deletions by other replicas are noticed within the core's 10 s settings cache.
+#[derive(Debug)]
+pub struct Catalog {
+    store: Arc<dyn ObjectStore>,
+    root: String,
+    cache: RwLock<HashMap<String, Repository>>,
+}
+
+impl Catalog {
+    /// Serve repositories under `root` in `store`.
+    #[must_use]
+    pub fn new(store: Arc<dyn ObjectStore>, root: impl Into<String>) -> Self {
+        Self {
+            store,
+            root: root.into().trim_matches('/').to_owned(),
+            cache: RwLock::default(),
+        }
+    }
+
+    fn repo_root(&self, name: &str) -> String {
+        if self.root.is_empty() {
+            format!("repos/{name}")
+        } else {
+            format!("{}/repos/{name}", self.root)
+        }
+    }
+
+    fn opts() -> RepoOptions {
+        RepoOptions {
+            committer: "ledge-server".into(),
+            ..RepoOptions::default()
+        }
+    }
+
+    /// Check the storage root is reachable (readiness probe).
+    pub async fn ping(&self) -> Result<(), Error> {
+        Store::new(self.store.clone(), self.root.clone())
+            .list_dirs("repos")
+            .await
+            .map(|_| ())
+    }
+
+    /// Create a repository.
+    pub async fn create(&self, name: &str, default_branch: &str) -> Result<Repository, Error> {
+        validate_repo_name(name)?;
+        let r = Repository::create(
+            self.store.clone(),
+            &self.repo_root(name),
+            default_branch,
+            TreeConfig::default(),
+            Self::opts(),
+        )
+        .await?;
+        self.cache.write().await.insert(name.to_owned(), r.clone());
+        Ok(r)
+    }
+
+    /// Open a repository (cached).
+    pub async fn get(&self, name: &str) -> Result<Repository, Error> {
+        validate_repo_name(name)?;
+        if let Some(r) = self.cache.read().await.get(name).cloned() {
+            match r.ensure_exists().await {
+                Ok(()) => return Ok(r),
+                Err(Error::NotFound(_)) => {
+                    self.cache.write().await.remove(name);
+                    return Err(Error::NotFound(format!("repository {name}")));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        let r = match Repository::open(self.store.clone(), &self.repo_root(name), Self::opts())
+            .await
+        {
+            Err(Error::NotFound(_)) => return Err(Error::NotFound(format!("repository {name}"))),
+            other => other?,
+        };
+        self.cache.write().await.insert(name.to_owned(), r.clone());
+        Ok(r)
+    }
+
+    /// Names of existing repositories, sorted.
+    pub async fn list(&self) -> Result<Vec<String>, Error> {
+        let dirs = Store::new(self.store.clone(), self.root.clone())
+            .list_dirs("repos")
+            .await?;
+        let mut out = Vec::new();
+        for name in dirs {
+            if validate_repo_name(&name).is_ok() && self.get(&name).await.is_ok() {
+                out.push(name);
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+
+    /// Delete a repository and all its objects.
+    pub async fn delete(&self, name: &str) -> Result<usize, Error> {
+        let r = self.get(name).await?;
+        let n = r.destroy().await?;
+        self.cache.write().await.remove(name);
+        Ok(n)
+    }
+}

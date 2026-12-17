@@ -1,0 +1,15 @@
+//! The ledge HTTP service. See `docs/design/0002-service.md`.
+//!
+//! Stateless: every request is served from object storage through
+//! `ledge-rs-core`, so replicas are interchangeable.
+
+#![forbid(unsafe_code)]
+
+pub mod api;
+pub mod catalog;
+pub mod error;
+pub mod identity;
+pub mod observability;
+
+pub use api::{AppState, router};
+pub use catalog::Catalog;

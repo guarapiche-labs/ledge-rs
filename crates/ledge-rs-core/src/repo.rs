@@ -247,6 +247,30 @@ fn validate_name(what: &'static str, name: &str) -> Result<()> {
     }
 }
 
+/// Entries supplied by callers (`commit_changes`, `put_entry`) may only point
+/// at data objects in this repository's `data/` area, never at metadata.
+fn validate_entry(entry: &Entry) -> Result<()> {
+    let a = &entry.address;
+    let ok = a.strip_prefix("data/").is_some_and(|rest| {
+        let mut parts = rest.split('/');
+        matches!(
+            (parts.next(), parts.next(), parts.next()),
+            (Some(shard), Some(id), None)
+                if shard.len() == 2
+                    && !id.is_empty()
+                    && shard.bytes().chain(id.bytes()).all(|b| b.is_ascii_alphanumeric())
+        )
+    });
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::invalid(
+            "entry address (must be data/<xx>/<id>)",
+            a.clone(),
+        ))
+    }
+}
+
 fn validate_path(path: &str) -> Result<()> {
     if path.is_empty() || path.len() > 4096 || path.starts_with('/') || path.contains('\0') {
         return Err(Error::invalid("path", path));
@@ -626,6 +650,44 @@ impl Repository {
         Ok(names)
     }
 
+    /// Delete a tag.
+    pub async fn delete_tag(&self, name: &str) -> Result<()> {
+        validate_name("tag name", name)?;
+        let key = tag_key(name);
+        if self.inner.store.get(&key).await?.is_none() {
+            return Err(Error::NotFound(format!("tag {name}")));
+        }
+        self.inner.store.delete(&key).await
+    }
+
+    /// Fail with [`Error::NotFound`] if the repository was deleted (possibly
+    /// by another process; noticed within the 10 s settings cache).
+    pub async fn ensure_exists(&self) -> Result<()> {
+        self.protected_branches().await.map(|_| ())
+    }
+
+    /// Delete the repository: its settings first (so it disappears at once),
+    /// then every object in its namespace. Returns the number of objects deleted.
+    pub async fn destroy(&self) -> Result<usize> {
+        self.inner.store.delete(REPO_KEY).await?;
+        *self
+            .inner
+            .protection
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        let keys = self.inner.store.list("").await?;
+        let n = keys.len();
+        let store = &self.inner.store;
+        futures::stream::iter(
+            keys.into_iter()
+                .map(|k| async move { store.delete(&k).await }),
+        )
+        .buffer_unordered(64)
+        .try_collect::<Vec<()>>()
+        .await?;
+        Ok(n)
+    }
+
     /// Tags and the commits they point to, sorted by name.
     pub async fn tags(&self) -> Result<Vec<(String, CommitId)>> {
         let prefix = "_ledge/refs/tags/";
@@ -784,8 +846,11 @@ impl Repository {
         metadata: BTreeMap<String, String>,
     ) -> Result<CommitId> {
         self.ensure_unprotected(branch).await?;
-        for path in changes.keys() {
+        for (path, entry) in &changes {
             validate_path(path)?;
+            if let Some(e) = entry {
+                validate_entry(e)?;
+            }
         }
         for attempt in 0..MERGE_ATTEMPTS {
             if attempt > 0 {
@@ -820,6 +885,45 @@ impl Repository {
         Err(Error::ConcurrentUpdate(branch.into()))
     }
 
+    /// Like [`Repository::upload_with`], from a byte stream: constant memory
+    /// for any size (multipart above 8 MiB), checksum computed on the way.
+    pub async fn upload_stream<S>(&self, body: S, opts: &ObjectOptions) -> Result<Entry>
+    where
+        S: futures::Stream<Item = std::io::Result<Bytes>> + Unpin + Send,
+    {
+        let id = ulid::Ulid::new().to_string().to_lowercase();
+        let shard = &blake3::hash(id.as_bytes()).to_hex()[..2];
+        let address = format!("data/{shard}/{id}");
+        let (size, hash) = self.inner.store.put_stream(&address, body).await?;
+        Ok(Entry {
+            checksum: hash.to_hex().to_string(),
+            size,
+            address,
+            content_type: opts.content_type.clone(),
+            mtime_ms: now_ms(),
+            metadata: opts.metadata.clone(),
+        })
+    }
+
+    /// Like [`Repository::put_with`], from a byte stream.
+    pub async fn put_stream<S>(
+        &self,
+        branch: &str,
+        path: &str,
+        body: S,
+        opts: &ObjectOptions,
+    ) -> Result<Entry>
+    where
+        S: futures::Stream<Item = std::io::Result<Bytes>> + Unpin + Send,
+    {
+        validate_path(path)?;
+        self.ensure_unprotected(branch).await?; // before uploading anything
+        self.branch(branch).await?;
+        let entry = self.upload_stream(body, opts).await?;
+        self.stage(branch, path, Some(entry.clone())).await?;
+        Ok(entry)
+    }
+
     /// Write `bytes` to `path` on `branch` (uncommitted until [`Repository::commit`]).
     pub async fn put(&self, branch: &str, path: &str, bytes: Bytes) -> Result<Entry> {
         self.put_with(branch, path, bytes, &ObjectOptions::default())
@@ -835,6 +939,7 @@ impl Repository {
         opts: &ObjectOptions,
     ) -> Result<Entry> {
         validate_path(path)?;
+        self.ensure_unprotected(branch).await?; // before uploading anything
         // Data first: a staged record must never point at missing bytes.
         let entry = self.upload_with(bytes, opts).await?;
         self.stage(branch, path, Some(entry.clone())).await?;
@@ -845,6 +950,7 @@ impl Repository {
     /// (e.g. uploaded directly to the object store).
     pub async fn put_entry(&self, branch: &str, path: &str, entry: Entry) -> Result<()> {
         validate_path(path)?;
+        validate_entry(&entry)?;
         self.stage(branch, path, Some(entry)).await
     }
 
@@ -957,6 +1063,24 @@ impl Repository {
             .await?
             .ok_or_else(|| Error::NotFound(format!("data for {path} at {}", entry.address)))?;
         Ok(Some(b))
+    }
+
+    /// Entry and a stream of the bytes at `path` on `reference`, or `None`.
+    pub async fn read_stream(
+        &self,
+        reference: &str,
+        path: &str,
+    ) -> Result<Option<(Entry, futures::stream::BoxStream<'static, Result<Bytes>>)>> {
+        let Some(entry) = self.stat(reference, path).await? else {
+            return Ok(None);
+        };
+        let (_, stream) = self
+            .inner
+            .store
+            .get_stream(&entry.address)
+            .await?
+            .ok_or_else(|| Error::NotFound(format!("data for {path} at {}", entry.address)))?;
+        Ok(Some((entry, stream)))
     }
 
     /// Entries under `prefix` on `reference` (branch: including uncommitted changes).

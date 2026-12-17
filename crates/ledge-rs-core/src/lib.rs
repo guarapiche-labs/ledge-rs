@@ -16,6 +16,7 @@ pub mod entry;
 pub mod error;
 pub mod id;
 pub mod local;
+pub mod location;
 pub mod model;
 pub mod repo;
 pub mod store;

@@ -11,11 +11,21 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures::TryStreamExt;
+use futures::stream::BoxStream;
+use futures::{Stream, StreamExt, TryStreamExt};
 use object_store::path::Path;
-use object_store::{ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload, UpdateVersion};
+use object_store::{
+    ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload, UpdateVersion, WriteMultipart,
+};
 
-use crate::error::Result;
+use crate::error::{Error, Result};
+
+/// Bodies up to this size are written with one PUT; larger ones use multipart.
+const SINGLE_PUT_MAX: usize = 8 << 20;
+/// Multipart part size (S3 allows 5 MiB..5 GiB, up to 10,000 parts).
+const PART_SIZE: usize = 8 << 20;
+/// Parts uploaded concurrently.
+const PART_CONCURRENCY: usize = 4;
 
 /// Opaque version token of a stored object, used for compare-and-swap.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -298,6 +308,96 @@ impl Store {
                     m.last_modified.timestamp_millis(),
                 )
             })
+            .collect())
+    }
+
+    /// Stream an object's bytes. `Ok(None)` if it does not exist.
+    pub async fn get_stream(
+        &self,
+        key: &str,
+    ) -> Result<Option<(u64, BoxStream<'static, Result<Bytes>>)>> {
+        self.delay().await;
+        self.counters.gets.fetch_add(1, Ordering::Relaxed);
+        match self.inner.get(&self.path(key)).await {
+            Ok(r) => {
+                let size = r.meta.size;
+                self.counters.bytes_read.fetch_add(size, Ordering::Relaxed);
+                Ok(Some((size, r.into_stream().map_err(Error::from).boxed())))
+            }
+            Err(object_store::Error::NotFound { .. }) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Write a byte stream to `key` (overwrite), hashing it on the way.
+    /// Up to 8 MiB is buffered and written with one PUT; beyond that the
+    /// upload switches to multipart (8 MiB parts, 4 in flight), so memory
+    /// stays bounded for any size. Returns `(size, BLAKE3 hash)`.
+    pub async fn put_stream<S>(&self, key: &str, mut body: S) -> Result<(u64, blake3::Hash)>
+    where
+        S: Stream<Item = std::io::Result<Bytes>> + Unpin + Send,
+    {
+        self.delay().await;
+        let path = self.path(key);
+        let mut hasher = blake3::Hasher::new();
+        let mut size: u64 = 0;
+        let mut buffered: Vec<Bytes> = Vec::new();
+        let mut buffered_len = 0usize;
+        let mut multipart: Option<WriteMultipart> = None;
+        while let Some(chunk) = body.next().await {
+            let chunk = match chunk {
+                Ok(c) => c,
+                Err(e) => {
+                    if let Some(w) = multipart {
+                        let _ = w.abort().await;
+                    }
+                    return Err(Error::Io(e));
+                }
+            };
+            hasher.update(&chunk);
+            size += chunk.len() as u64;
+            if let Some(w) = multipart.as_mut() {
+                w.wait_for_capacity(PART_CONCURRENCY).await?;
+                w.put(chunk);
+                continue;
+            }
+            buffered_len += chunk.len();
+            buffered.push(chunk);
+            if buffered_len > SINGLE_PUT_MAX {
+                let upload = self.inner.put_multipart(&path).await?;
+                let mut w = WriteMultipart::new_with_chunk_size(upload, PART_SIZE);
+                for c in buffered.drain(..) {
+                    w.put(c);
+                }
+                multipart = Some(w);
+            }
+        }
+        self.counters
+            .bytes_written
+            .fetch_add(size, Ordering::Relaxed);
+        if let Some(w) = multipart {
+            // parts + initiate + complete
+            self.counters
+                .puts
+                .fetch_add(2 + size.div_ceil(PART_SIZE as u64), Ordering::Relaxed);
+            w.finish().await?;
+        } else {
+            self.counters.puts.fetch_add(1, Ordering::Relaxed);
+            let payload: PutPayload = buffered.into_iter().collect();
+            self.inner.put(&path, payload).await?;
+        }
+        Ok((size, hasher.finalize()))
+    }
+
+    /// Names of the "directories" directly under `prefix` (one LIST with delimiter).
+    pub async fn list_dirs(&self, prefix: &str) -> Result<Vec<String>> {
+        self.delay().await;
+        self.counters.lists.fetch_add(1, Ordering::Relaxed);
+        let full = self.path(prefix.trim_end_matches('/'));
+        let r = self.inner.list_with_delimiter(Some(&full)).await?;
+        Ok(r.common_prefixes
+            .into_iter()
+            .filter_map(|p| p.filename().map(str::to_owned))
             .collect())
     }
 

@@ -42,6 +42,7 @@ The full policy, including what is allowed, what is forbidden and what to do if 
 | --- | --- |
 | `crates/ledge-rs-core` | The core library: refs, commits, staging, diff, merge |
 | `crates/ledge-rs-cli` | The `ledge` command-line tool |
+| `crates/ledge-rs-server` | The `ledge-server` HTTP service |
 | `crates/ledge-rs-py` | Python bindings (PyO3 + maturin), published to PyPI as `ledge-rs`, imported as `ledgers` |
 | `docs/scope.md` | Project scope and milestone plan |
 | `docs/adr/` | Architecture decision records |
@@ -68,6 +69,17 @@ ledge put run-42 part-0.parquet out/part-0.parquet
 ledge commit run-42 -m "run 42 outputs"
 ledge merge run-42 main                      # exit code 3 on conflict, 4 if main has uncommitted changes
 ledge log --oneline
+```
+
+Run the service (design in [docs/design/0002](docs/design/0002-service.md); authentication lands next):
+
+```sh
+ledge-server --storage ./lake --auth none          # or s3://bucket/prefix; metrics on :9090
+curl -XPOST localhost:8080/api/v1/repos -H 'content-type: application/json' -d '{"name":"sales"}'
+curl -XPOST localhost:8080/api/v1/repos/sales/branches -H 'content-type: application/json' -d '{"name":"run-1"}'
+curl -XPUT  localhost:8080/api/v1/repos/sales/branches/run-1/objects/out/a.csv --data-binary @a.csv
+curl -XPOST localhost:8080/api/v1/repos/sales/branches/run-1/commits -H 'content-type: application/json' -d '{"message":"run 1"}'
+curl -XPOST localhost:8080/api/v1/repos/sales/branches/main/merge   -H 'content-type: application/json' -d '{"source":"run-1"}'
 ```
 
 The design and its measurements are in [docs/design/0001](docs/design/0001-core-data-model.md) and [docs/verification/2026-12-17-core-prototype.md](docs/verification/2026-12-17-core-prototype.md).

@@ -13,6 +13,10 @@ pub enum Error {
     #[error("object store: {0}")]
     Store(#[from] object_store::Error),
 
+    /// Reading a client-supplied byte stream failed.
+    #[error("reading upload stream: {0}")]
+    Io(#[from] std::io::Error),
+
     /// Stored metadata could not be decoded.
     #[error("corrupt metadata at {key}: {reason}")]
     Corrupt {

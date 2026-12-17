@@ -1,0 +1,389 @@
+//! The HTTP API end to end: a real server on a random port, an in-memory store.
+
+use std::sync::Arc;
+
+use ledge_rs_server::identity::AuthMode;
+use ledge_rs_server::{AppState, Catalog, router};
+use reqwest::{Client, StatusCode};
+use serde_json::{Value, json};
+
+struct Server {
+    base: String,
+    http: Client,
+}
+
+impl Server {
+    async fn start() -> Self {
+        let store = Arc::new(object_store::memory::InMemory::new());
+        let state = Arc::new(AppState {
+            catalog: Catalog::new(store, "lake"),
+            auth: AuthMode::None,
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap() });
+        Self {
+            base: format!("http://{addr}"),
+            http: Client::new(),
+        }
+    }
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.base)
+    }
+    async fn json(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut req = self.http.request(method, self.url(path));
+        if let Some(b) = body {
+            req = req.json(&b);
+        }
+        let resp = req.send().await.unwrap();
+        let status = resp.status();
+        let text = resp.text().await.unwrap();
+        (
+            status,
+            serde_json::from_str(&text).unwrap_or(Value::String(text)),
+        )
+    }
+    async fn get(&self, path: &str) -> (StatusCode, Value) {
+        self.json(reqwest::Method::GET, path, None).await
+    }
+    async fn post(&self, path: &str, body: Value) -> (StatusCode, Value) {
+        self.json(reqwest::Method::POST, path, Some(body)).await
+    }
+    async fn put_bytes(&self, path: &str, bytes: Vec<u8>) -> StatusCode {
+        self.http
+            .put(self.url(path))
+            .header("content-type", "text/csv")
+            .header("x-ledge-meta-rows", "2")
+            .body(bytes)
+            .send()
+            .await
+            .unwrap()
+            .status()
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // one end-to-end story
+async fn run_branch_workflow_over_http() {
+    let s = Server::start().await;
+    assert_eq!(s.get("/healthz").await.0, StatusCode::OK);
+    assert_eq!(s.get("/readyz").await.0, StatusCode::OK);
+    assert_eq!(s.get("/api/v1/whoami").await.1["name"], "anonymous");
+
+    let (st, repo) = s.post("/api/v1/repos", json!({"name": "sales"})).await;
+    assert_eq!(st, StatusCode::CREATED, "{repo}");
+    assert_eq!(repo["protected_branches"], json!(["main"]));
+    assert_eq!(
+        s.post("/api/v1/repos", json!({"name": "sales"})).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        s.post("/api/v1/repos", json!({"name": "Bad_Name"})).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(s.get("/api/v1/repos").await.1, json!(["sales"]));
+
+    // main is protected
+    assert_eq!(
+        s.put_bytes(
+            "/api/v1/repos/sales/branches/main/objects/x.csv",
+            b"a".to_vec()
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
+
+    // a run writes to its own branch
+    assert_eq!(
+        s.post("/api/v1/repos/sales/branches", json!({"name": "run-1"}))
+            .await
+            .0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        s.put_bytes(
+            "/api/v1/repos/sales/branches/run-1/objects/out/2026/a.csv",
+            b"x,y\n1,2\n".to_vec()
+        )
+        .await,
+        StatusCode::CREATED
+    );
+    let (_, status) = s.get("/api/v1/repos/sales/branches/run-1/status").await;
+    assert_eq!(status[0]["path"], "out/2026/a.csv");
+    assert_eq!(status[0]["change"], "added");
+    let (st, c) = s
+        .post(
+            "/api/v1/repos/sales/branches/run-1/commits",
+            json!({"message": "run 1", "author": "alice@example.com", "metadata": {"run": "1"}}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{c}");
+    assert_eq!(
+        (c["committer"].as_str(), c["author"].as_str()),
+        (Some("anonymous"), Some("alice@example.com"))
+    );
+
+    // compare and merge
+    let (_, diff) = s.get("/api/v1/repos/sales/compare/main...run-1").await;
+    assert_eq!(diff.as_array().unwrap().len(), 1);
+    let (st, m) = s
+        .post(
+            "/api/v1/repos/sales/branches/main/merge",
+            json!({"source": "run-1"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{m}");
+    assert_eq!(m["parents"].as_array().unwrap().len(), 2);
+
+    // read back: bytes, headers, stat, tree, log, rev-parse with ref expressions
+    let resp = s
+        .http
+        .get(s.url("/api/v1/repos/sales/refs/main/objects/out/2026/a.csv"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.headers()["content-type"], "text/csv");
+    assert_eq!(resp.headers()["x-ledge-meta-rows"], "2");
+    assert_eq!(resp.bytes().await.unwrap().as_ref(), b"x,y\n1,2\n");
+    let head = s
+        .http
+        .head(s.url("/api/v1/repos/sales/refs/main/objects/out/2026/a.csv"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(head.headers()["content-length"], "8");
+    assert_eq!(
+        s.get("/api/v1/repos/sales/refs/main/stat/out/2026/a.csv")
+            .await
+            .1["entry"]["size"],
+        8
+    );
+    assert_eq!(
+        s.get("/api/v1/repos/sales/refs/main/tree?prefix=out/")
+            .await
+            .1["entries"][0]["path"],
+        "out/2026/a.csv"
+    );
+    let (_, log) = s.get("/api/v1/repos/sales/refs/main/log?limit=1").await;
+    assert_eq!(log["commits"][0]["id"], m["id"]);
+    let (_, log2) = s
+        .get(&format!(
+            "/api/v1/repos/sales/refs/main/log?limit=1&after={}",
+            log["next"].as_str().unwrap()
+        ))
+        .await;
+    assert_eq!(log2["commits"][0]["message"], "Repository created");
+    assert_eq!(log2["next"], Value::Null);
+    let (_, rp) = s.get("/api/v1/repos/sales/refs/main%5E2").await;
+    assert_eq!(rp["commit"], c["id"], "main^2 is the run commit");
+    let (_, shown) = s
+        .get(&format!(
+            "/api/v1/repos/sales/commits/{}",
+            &c["id"].as_str().unwrap()[..10]
+        ))
+        .await;
+    assert_eq!(shown["metadata"]["run"], "1");
+
+    // tags, branch deletion, protected deletion
+    assert_eq!(
+        s.post(
+            "/api/v1/repos/sales/tags",
+            json!({"name": "v1", "ref": "main"})
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    assert_eq!(s.get("/api/v1/repos/sales/tags").await.1[0]["name"], "v1");
+    assert_eq!(
+        s.json(
+            reqwest::Method::DELETE,
+            "/api/v1/repos/sales/branches/run-1",
+            None
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        s.json(
+            reqwest::Method::DELETE,
+            "/api/v1/repos/sales/branches/main",
+            None
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[tokio::test]
+async fn errors_are_problem_json() {
+    let s = Server::start().await;
+    s.post("/api/v1/repos", json!({"name": "repo"})).await;
+    s.json(
+        reqwest::Method::PUT,
+        "/api/v1/repos/repo/settings",
+        Some(json!({"protected_branches": []})),
+    )
+    .await;
+    for b in ["a", "b"] {
+        s.post("/api/v1/repos/repo/branches", json!({"name": b}))
+            .await;
+    }
+    s.put_bytes("/api/v1/repos/repo/branches/a/objects/f", b"a".to_vec())
+        .await;
+    s.post(
+        "/api/v1/repos/repo/branches/a/commits",
+        json!({"message": "a"}),
+    )
+    .await;
+    s.put_bytes("/api/v1/repos/repo/branches/b/objects/f", b"b".to_vec())
+        .await;
+    s.post(
+        "/api/v1/repos/repo/branches/b/commits",
+        json!({"message": "b"}),
+    )
+    .await;
+    s.post(
+        "/api/v1/repos/repo/branches/main/merge",
+        json!({"source": "a"}),
+    )
+    .await;
+
+    let resp = s
+        .http
+        .post(s.url("/api/v1/repos/repo/branches/main/merge"))
+        .json(&json!({"source": "b"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    assert_eq!(resp.headers()["content-type"], "application/problem+json");
+    let p: Value = resp.json().await.unwrap();
+    assert_eq!(
+        (p["title"].as_str(), p["paths"].clone()),
+        (Some("merge-conflict"), json!(["f"]))
+    );
+
+    assert_eq!(s.get("/api/v1/repos/nope").await.1["title"], "not-found");
+    assert_eq!(s.get("/api/v1/nothing-here").await.0, StatusCode::NOT_FOUND);
+    let (st, p) = s
+        .post(
+            "/api/v1/repos/repo/branches/main/commits",
+            json!({"message": "m", "bogus": 1}),
+        )
+        .await;
+    assert!(st.is_client_error(), "unknown fields rejected: {p}");
+    s.put_bytes(
+        "/api/v1/repos/repo/branches/main/objects/dirty",
+        b"d".to_vec(),
+    )
+    .await;
+    assert_eq!(
+        s.post(
+            "/api/v1/repos/repo/branches/main/merge",
+            json!({"source": "b"})
+        )
+        .await
+        .1["title"],
+        "dirty-branch"
+    );
+}
+
+#[tokio::test]
+async fn large_objects_stream_both_ways() {
+    let s = Server::start().await;
+    s.post("/api/v1/repos", json!({"name": "big"})).await;
+    s.post("/api/v1/repos/big/branches", json!({"name": "run"}))
+        .await;
+    let data: Vec<u8> = (0..(24usize << 20))
+        .map(|i| u8::try_from(i % 249).unwrap())
+        .collect();
+    assert_eq!(
+        s.put_bytes(
+            "/api/v1/repos/big/branches/run/objects/blob.bin",
+            data.clone()
+        )
+        .await,
+        StatusCode::CREATED
+    );
+    let back = s
+        .http
+        .get(s.url("/api/v1/repos/big/refs/run/objects/blob.bin"))
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert!(back.as_ref() == data.as_slice(), "24 MiB round trip");
+}
+
+#[tokio::test]
+async fn batch_commit_via_uploads() {
+    let s = Server::start().await;
+    s.post("/api/v1/repos", json!({"name": "batch"})).await;
+    s.post("/api/v1/repos/batch/branches", json!({"name": "run"}))
+        .await;
+    let mut changes = serde_json::Map::new();
+    for i in 0..3 {
+        let resp = s
+            .http
+            .post(s.url("/api/v1/repos/batch/uploads"))
+            .body(format!("part {i}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED);
+        let v: Value = resp.json().await.unwrap();
+        changes.insert(format!("out/part-{i}"), v["entry"].clone());
+    }
+    let (st, c) = s
+        .post(
+            "/api/v1/repos/batch/branches/run/commits",
+            json!({"message": "batch", "changes": changes}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{c}");
+    assert_eq!(
+        s.get("/api/v1/repos/batch/refs/run/tree").await.1["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    // an entry pointing at metadata is refused
+    let mut evil = changes["out/part-0"].clone();
+    evil["address"] = json!("_ledge/repo.json");
+    let (st, _) = s
+        .post(
+            "/api/v1/repos/batch/branches/run/commits",
+            json!({"message": "x", "changes": {"p": evil}}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn deleting_a_repository() {
+    let s = Server::start().await;
+    s.post("/api/v1/repos", json!({"name": "temp"})).await;
+    assert_eq!(
+        s.json(reqwest::Method::DELETE, "/api/v1/repos/temp", None)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(s.get("/api/v1/repos/temp").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(s.get("/api/v1/repos").await.1, json!([]));
+    assert_eq!(
+        s.post("/api/v1/repos", json!({"name": "temp"})).await.0,
+        StatusCode::CREATED
+    );
+}

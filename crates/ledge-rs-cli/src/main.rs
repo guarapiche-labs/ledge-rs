@@ -15,11 +15,10 @@ use std::sync::Arc;
 use bytes::Bytes;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use ledge_rs_core::{
-    Change, Error, GcOptions, LocalStore, MergeOptions, MergeStrategy, ObjectOptions, RepoOptions,
-    Repository, ResetScope, TreeConfig,
+    Change, Error, GcOptions, MergeOptions, MergeStrategy, ObjectOptions, RepoOptions, Repository,
+    ResetScope, TreeConfig,
 };
 use object_store::ObjectStore;
-use object_store::aws::AmazonS3Builder;
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -214,19 +213,7 @@ fn parse_duration(s: &str) -> Result<std::time::Duration, String> {
 }
 
 fn store_for(location: &str) -> Result<(Arc<dyn ObjectStore>, String), String> {
-    if let Some(rest) = location.strip_prefix("s3://") {
-        let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
-        let s3 = AmazonS3Builder::from_env()
-            .with_bucket_name(bucket)
-            .build()
-            .map_err(|e| e.to_string())?;
-        return Ok((Arc::new(s3), prefix.trim_matches('/').to_owned()));
-    }
-    let dir = location.strip_prefix("file://").unwrap_or(location);
-    Ok((
-        LocalStore::arc(dir).map_err(|e| e.to_string())?,
-        String::new(),
-    ))
+    ledge_rs_core::location::parse(location).map_err(|e| e.to_string())
 }
 
 fn kind(c: &Change) -> &'static str {
