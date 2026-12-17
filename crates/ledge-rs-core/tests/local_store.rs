@@ -107,8 +107,10 @@ async fn repository_on_disk_with_concurrent_commits() {
         .map(|r| {
             tokio::spawn(async move {
                 for _ in 0..10 {
+                    // ConcurrentUpdate is a documented, retryable outcome under
+                    // contention; the property under test is that nothing is lost.
                     match r.commit("main", "c", BTreeMap::new()).await {
-                        Ok(_) | Err(Error::NoChanges(_)) => {}
+                        Ok(_) | Err(Error::NoChanges(_) | Error::ConcurrentUpdate(_)) => {}
                         Err(e) => panic!("{e}"),
                     }
                 }

@@ -1154,7 +1154,10 @@ impl Repository {
         self.ensure_unprotected(branch).await?;
         // 1. seal (retrying is safe: sealing never drops a token)
         let (mut state, mut version) = 'seal: {
-            for _ in 0..MAX_ATTEMPTS {
+            for attempt in 0..MERGE_ATTEMPTS {
+                if attempt > 0 {
+                    backoff(attempt).await;
+                }
                 let (s, v) = self.branch(branch).await?;
                 let mut next = s.clone();
                 next.sealed.insert(0, s.staging.clone());
@@ -1168,7 +1171,12 @@ impl Repository {
         };
         let mine = state.sealed.clone();
 
-        for _ in 0..MAX_ATTEMPTS {
+        // Jittered backoff between rebases, like merge: without it two busy
+        // committers can keep invalidating each other in lockstep.
+        for attempt in 0..MERGE_ATTEMPTS {
+            if attempt > 0 {
+                backoff(attempt).await;
+            }
             // Our tokens that nobody has committed yet.
             let remaining: Vec<String> = state
                 .sealed
