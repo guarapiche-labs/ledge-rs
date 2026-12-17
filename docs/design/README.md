@@ -7,3 +7,4 @@ The **Sources** section is required. It is how ledge-rs shows that its behavior 
 | # | Note | Status |
 | --- | --- | --- |
 | [0001](0001-core-data-model.md) | Core data model and protocols (prolly tree, staging, commit, merge) | Draft, prototyped and measured ([findings](../verification/2026-12-17-core-prototype.md)) |
+| [0002](0002-service.md) | The service: git-style HTTP API, OIDC, clients, Kubernetes packaging | Draft, for review |
