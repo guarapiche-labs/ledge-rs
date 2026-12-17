@@ -41,7 +41,7 @@ The full policy, including what is allowed, what is forbidden and what to do if 
 | --- | --- |
 | `crates/ledge-rs-core` | The core library: refs, commits, staging, diff, merge |
 | `crates/ledge-rs-cli` | The `ledge` command-line tool |
-| `crates/ledge-rs-py` | Python bindings (PyO3 + maturin), published to PyPI as `ledge-rs` |
+| `crates/ledge-rs-py` | Python bindings (PyO3 + maturin), published to PyPI as `ledge-rs`, imported as `ledgers` |
 | `docs/scope.md` | Project scope and milestone plan |
 | `docs/adr/` | Architecture decision records |
 | `docs/design/` | Design notes, each citing the public sources it was built from |

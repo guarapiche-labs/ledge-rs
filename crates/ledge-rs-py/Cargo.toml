@@ -12,7 +12,7 @@ categories.workspace = true
 publish = false # shipped to PyPI as the `ledge-rs` wheel, not to crates.io
 
 [lib]
-name = "_ledge_rs"
+name = "_ledgers"
 crate-type = ["cdylib"]
 
 [dependencies]

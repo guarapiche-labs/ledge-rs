@@ -30,5 +30,5 @@ Read [CLEAN_ROOM.md](CLEAN_ROOM.md) before doing anything else. In short:
 
 - `crates/ledge-rs-core`: the library, and the only place versioning logic lives.
 - `crates/ledge-rs-cli`: the `ledge` binary, a thin layer over core.
-- `crates/ledge-rs-py`: PyO3 bindings, published to PyPI as `ledge-rs` and imported as `ledge_rs`; a thin layer over core.
+- `crates/ledge-rs-py`: PyO3 bindings, published to PyPI as `ledge-rs` and imported as `ledgers`; a thin layer over core.
 - `docs/scope.md`: scope and milestones. `docs/adr/`: decisions. `docs/design/`: design notes. `docs/verification/`: experiments that back decisions.
