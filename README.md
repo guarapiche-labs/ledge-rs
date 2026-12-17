@@ -57,6 +57,11 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo deny check                     # license policy: permissive dependencies only
 python3 -m unittest discover -s tools/clean-room   # the wall's own tests
 
+# experiments backing docs/design/0001 (results: docs/verification/)
+cargo run --release -p ledge-rs-core --example exp_tree
+cargo run --release -p ledge-rs-core --example exp_staging_race
+cargo run --release -p ledge-rs-core --features s3 --example exp_s3   # needs an S3 endpoint, e.g. RustFS
+
 cd crates/ledge-rs-py                # Python bindings
 uv venv && uv pip install maturin pytest
 .venv/bin/maturin develop && .venv/bin/pytest tests

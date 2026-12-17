@@ -3,3 +3,7 @@
 One note per module or behavior, written **before** the code. Copy [TEMPLATE.md](TEMPLATE.md).
 
 The **Sources** section is required. It is how ledge-rs shows that its behavior comes from public documentation and black-box observation, never from lakeFS source (see [CLEAN_ROOM.md](../../CLEAN_ROOM.md)).
+
+| # | Note | Status |
+| --- | --- | --- |
+| [0001](0001-core-data-model.md) | Core data model and protocols (prolly tree, staging, commit, merge) | Draft, prototyped and measured ([findings](../verification/2026-12-17-core-prototype.md)) |

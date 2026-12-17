@@ -58,8 +58,42 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked
-      - run: cargo test --workspace --locked
+      - run: cargo clippy --workspace --all-targets --all-features --locked
+      - run: cargo test --workspace --all-features --locked
+
+  s3:
+    name: S3 integration (RustFS)
+    runs-on: ubuntu-latest
+    env:
+      RUSTFS_VERSION: "1.0.7"
+      S3_ENDPOINT: http://127.0.0.1:9000
+      S3_BUCKET: ledge-test
+      AWS_ACCESS_KEY_ID: ledgeci
+      AWS_SECRET_ACCESS_KEY: ledgeci-secret
+      AWS_REGION: us-east-1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: astral-sh/setup-uv@v10.4.2
+      - name: Start RustFS (static binary, no Docker)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$RUSTFS_VERSION" -R rustfs/rustfs -p "rustfs-linux-x86_64-musl-v${RUSTFS_VERSION}.zip" -D /tmp/rustfs
+          unzip -q /tmp/rustfs/*.zip -d /tmp/rustfs && chmod +x /tmp/rustfs/rustfs
+          mkdir -p /tmp/rustfs-data
+          RUSTFS_ACCESS_KEY="$AWS_ACCESS_KEY_ID" RUSTFS_SECRET_KEY="$AWS_SECRET_ACCESS_KEY" \
+            nohup /tmp/rustfs/rustfs --address 127.0.0.1:9000 /tmp/rustfs-data > /tmp/rustfs.log 2>&1 &
+          for i in $(seq 1 30); do curl -s -o /dev/null http://127.0.0.1:9000/ && break; sleep 1; done
+          uv run --with boto3 python -c "import boto3; boto3.client('s3', endpoint_url='$S3_ENDPOINT').create_bucket(Bucket='$S3_BUCKET')"
+      - name: Verify conditional writes (ADR 0004)
+        run: uv run --with boto3 scripts/verify-conditional-writes.py
+      - name: Integration tests
+        run: cargo test -p ledge-rs-core --features s3 --test s3 --locked
+      - name: RustFS log on failure
+        if: failure()
+        run: tail -100 /tmp/rustfs.log
 
   deny:
     name: Dependency licenses and advisories

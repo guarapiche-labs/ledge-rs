@@ -1,6 +1,6 @@
 //! Experiment E3: does write validation prevent lost writes when commits race writers?
 //!
-//!     cargo run --release -p ledge-rs-core --example exp_staging_race
+//!     SEEDS=5 cargo run --release -p ledge-rs-core --example exp_staging_race
 //!
 //! 16 writers x 40 puts each, 1 or 3 committers looping `commit` concurrently,
 //! over an in-memory store with 50us..3ms random latency per request.
@@ -121,7 +121,11 @@ async fn main() {
         ("naive (no re-read)", true, 1),
     ] {
         let mut total_lost = 0;
-        for seed in 0..5 {
+        let seeds: u64 = std::env::var("SEEDS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(5);
+        for seed in 0..seeds {
             let o = run(skip, committers, seed).await;
             total_lost += o.lost;
             println!(
