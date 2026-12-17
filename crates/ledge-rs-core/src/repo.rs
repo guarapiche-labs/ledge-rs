@@ -31,6 +31,9 @@ use crate::model::{BranchState, Commit, RepoConfig, StagedRecord, TagState};
 use crate::store::{Store, Version};
 use crate::tree::{Change, TreeConfig, Trees};
 
+mod gc;
+pub use gc::{GcOptions, GcReport};
+
 const FORMAT: u32 = 1;
 const REPO_KEY: &str = "_ledge/repo.json";
 const STAGING_CONCURRENCY: usize = 64;

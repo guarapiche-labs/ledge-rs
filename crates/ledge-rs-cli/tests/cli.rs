@@ -101,3 +101,25 @@ fn conflicts_dirty_branches_and_reset() {
         .failure()
         .code(5);
 }
+
+#[test]
+fn gc_is_a_dry_run_unless_asked() {
+    let r = Repo::new();
+    r.ok(&["branch", "tmp"]);
+    r.put("tmp", "junk", "x");
+    r.ok(&["commit", "tmp", "-m", "junk"]);
+    r.ok(&["branch", "-d", "tmp"]);
+    let dry: serde_json::Value =
+        serde_json::from_str(&r.ok(&["--json", "gc", "--grace", "0s"])).unwrap();
+    assert_eq!(
+        (dry["dry_run"].as_bool(), dry["data_deleted"].as_u64()),
+        (Some(true), Some(1))
+    );
+    let real: serde_json::Value =
+        serde_json::from_str(&r.ok(&["--json", "gc", "--grace", "0s", "--delete"])).unwrap();
+    assert_eq!(real["data_deleted"], 1);
+    let again: serde_json::Value =
+        serde_json::from_str(&r.ok(&["--json", "gc", "--grace", "0s"])).unwrap();
+    assert_eq!(again["data_deleted"], 0);
+    r.cmd(&["gc", "--grace", "3w"]).failure();
+}

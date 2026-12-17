@@ -15,8 +15,8 @@ use std::sync::Arc;
 use bytes::Bytes;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use ledge_rs_core::{
-    Change, Error, LocalStore, MergeOptions, MergeStrategy, ObjectOptions, RepoOptions, Repository,
-    ResetScope, TreeConfig,
+    Change, Error, GcOptions, LocalStore, MergeOptions, MergeStrategy, ObjectOptions, RepoOptions,
+    Repository, ResetScope, TreeConfig,
 };
 use object_store::ObjectStore;
 use object_store::aws::AmazonS3Builder;
@@ -147,6 +147,15 @@ enum Cmd {
     },
     /// Resolve a ref expression to a commit id.
     RevParse { reference: String },
+    /// Delete unreferenced data objects and staging tokens (dry run unless --delete).
+    Gc {
+        /// Keep anything younger than this (`90s`, `30m`, `24h`, `7d`).
+        #[arg(long, default_value = "24h", value_parser = parse_duration)]
+        grace: std::time::Duration,
+        /// Actually delete (default: report only).
+        #[arg(long)]
+        delete: bool,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -171,6 +180,19 @@ fn parse_kv(s: &str) -> Result<(String, String), String> {
     s.split_once('=')
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .ok_or_else(|| format!("expected key=value, got {s:?}"))
+}
+
+fn parse_duration(s: &str) -> Result<std::time::Duration, String> {
+    let (num, unit) = s.split_at(s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len()));
+    let n: u64 = num.parse().map_err(|_| format!("invalid duration {s:?}"))?;
+    let secs = match unit {
+        "" | "s" => n,
+        "m" => n * 60,
+        "h" => n * 3600,
+        "d" => n * 86_400,
+        _ => return Err(format!("invalid duration unit in {s:?}; use s, m, h or d")),
+    };
+    Ok(std::time::Duration::from_secs(secs))
 }
 
 fn store_for(location: &str) -> Result<(Arc<dyn ObjectStore>, String), String> {
@@ -545,6 +567,47 @@ async fn run(cli: Cli) -> Result<(), Failure> {
             );
         }
         Cmd::RevParse { reference } => println!("{}", r.resolve(&reference).await?),
+        Cmd::Gc { grace, delete } => {
+            let rep = r
+                .gc(GcOptions {
+                    grace,
+                    dry_run: !delete,
+                })
+                .await?;
+            if json_out {
+                println!(
+                    "{}",
+                    json!({
+                        "dry_run": rep.dry_run, "roots": rep.roots, "commits": rep.commits,
+                        "live_data": rep.live_data, "data_deleted": rep.data_deleted,
+                        "data_bytes_deleted": rep.data_bytes_deleted, "data_kept_young": rep.data_kept_young,
+                        "tokens_deleted": rep.tokens_deleted, "records_deleted": rep.records_deleted,
+                    })
+                );
+            } else {
+                let verb = if rep.dry_run {
+                    "would delete"
+                } else {
+                    "deleted"
+                };
+                println!(
+                    "{} commits reachable from {} refs; {} live objects.\n{verb} {} data objects ({} bytes) and {} staging tokens ({} records); kept {} unreferenced objects younger than the grace period.{}",
+                    rep.commits,
+                    rep.roots,
+                    rep.live_data,
+                    rep.data_deleted,
+                    rep.data_bytes_deleted,
+                    rep.tokens_deleted,
+                    rep.records_deleted,
+                    rep.data_kept_young,
+                    if rep.dry_run {
+                        "\nDry run: pass --delete to delete."
+                    } else {
+                        ""
+                    }
+                );
+            }
+        }
     }
     Ok(())
 }

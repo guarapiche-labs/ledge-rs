@@ -500,6 +500,31 @@ impl Repository {
             .collect()
     }
 
+    /// Delete unreferenced data objects and staging tokens older than
+    /// `grace_seconds`. A dry run (the default) only reports. Returns a dict report.
+    #[pyo3(signature = (*, grace_seconds = 86_400.0, dry_run = true))]
+    fn gc<'py>(
+        &self,
+        py: Python<'py>,
+        grace_seconds: f64,
+        dry_run: bool,
+    ) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+        let grace = std::time::Duration::try_from_secs_f64(grace_seconds)
+            .map_err(|e| InvalidArgumentError::new_err(e.to_string()))?;
+        let r = block(py, self.inner.gc(core::GcOptions { grace, dry_run }))?;
+        let d = pyo3::types::PyDict::new(py);
+        d.set_item("dry_run", r.dry_run)?;
+        d.set_item("roots", r.roots)?;
+        d.set_item("commits", r.commits)?;
+        d.set_item("live_data", r.live_data)?;
+        d.set_item("data_deleted", r.data_deleted)?;
+        d.set_item("data_bytes_deleted", r.data_bytes_deleted)?;
+        d.set_item("data_kept_young", r.data_kept_young)?;
+        d.set_item("tokens_deleted", r.tokens_deleted)?;
+        d.set_item("records_deleted", r.records_deleted)?;
+        Ok(d)
+    }
+
     fn __repr__(&self) -> String {
         format!(
             "<ledgers.Repository default_branch={:?}>",

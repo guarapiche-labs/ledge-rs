@@ -276,6 +276,31 @@ impl Store {
             .collect())
     }
 
+    /// Like [`Store::list`], with each object's size and last-modified time (Unix ms).
+    pub async fn list_meta(&self, prefix: &str) -> Result<Vec<(String, u64, i64)>> {
+        self.delay().await;
+        let full = self.path(prefix.trim_end_matches('/'));
+        let strip = if self.root.is_empty() {
+            0
+        } else {
+            self.root.len() + 1
+        };
+        let metas: Vec<_> = self.inner.list(Some(&full)).try_collect().await?;
+        self.counters
+            .lists
+            .fetch_add(metas.len().div_ceil(1000).max(1) as u64, Ordering::Relaxed);
+        Ok(metas
+            .into_iter()
+            .map(|m| {
+                (
+                    m.location.as_ref()[strip..].to_owned(),
+                    m.size,
+                    m.last_modified.timestamp_millis(),
+                )
+            })
+            .collect())
+    }
+
     /// Delete an object (missing objects are not an error).
     pub async fn delete(&self, key: &str) -> Result<()> {
         self.delay().await;

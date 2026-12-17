@@ -99,3 +99,12 @@ def test_reset_and_revert(repo: ledgers.Repository) -> None:
     assert repo.uncommitted("main") == []
     assert repo.reset_hard("main", first[:8]) == first
     assert repo.get("main", "a") == b"1"
+
+
+def test_gc_dry_run_then_delete(repo: ledgers.Repository) -> None:
+    repo.create_branch("tmp")
+    repo.commit_files("tmp", {"junk": b"x"}, "junk")
+    repo.delete_branch("tmp")
+    assert repo.gc(grace_seconds=0)["data_deleted"] == 1
+    assert repo.gc(grace_seconds=0, dry_run=False)["data_deleted"] == 1
+    assert repo.gc(grace_seconds=0)["data_deleted"] == 0

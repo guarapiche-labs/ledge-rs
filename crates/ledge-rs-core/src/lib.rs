@@ -26,7 +26,10 @@ pub use error::{Error, Result};
 pub use id::{CommitId, TreeId};
 pub use local::LocalStore;
 pub use model::{BranchState, Commit, RepoConfig};
-pub use repo::{MergeOptions, MergeStrategy, ObjectOptions, RepoOptions, Repository, ResetScope};
+pub use repo::{
+    GcOptions, GcReport, MergeOptions, MergeStrategy, ObjectOptions, RepoOptions, Repository,
+    ResetScope,
+};
 pub use store::{Stats, Store};
 pub use tree::{Change, TreeConfig, Trees};
 

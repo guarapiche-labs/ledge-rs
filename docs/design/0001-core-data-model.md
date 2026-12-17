@@ -157,6 +157,29 @@ Added after the first review, with the same semantics as their git counterparts.
 
 Only compare-and-swap takes the lock. It is safe across threads and processes on one host, not on network filesystems. Tests show exactly one winner in 32-way races (10 trials), and no lost writes with writers and committers running through two separate handles. This is for development and single-host use; ETags are `inode-mtime-size`, so a remote filesystem with coarse timestamps would weaken them.
 
+## Garbage collection
+
+`Repository::gc(GcOptions { grace, dry_run })`. The CLI is `ledge gc [--grace 24h] [--delete]`. It is a dry run unless asked otherwise.
+
+**Marking.**
+1. Read every branch and tag (the roots).
+2. Walk all reachable commits: the whole history is retained, with no retention policy yet.
+3. Read each distinct leaf of their trees to collect live data addresses.
+4. Add the addresses of staged records in referenced tokens.
+5. Re-read the roots. If any moved, mark again.
+
+**What is collected:**
+- **Data objects** that are unreferenced and older than `grace`. Each upload gets a fresh ULID address and is never deduplicated, so an unreferenced old object cannot be revived by a concurrent writer. The one exception is a client that uploads, then waits longer than `grace` before `commit_changes`; `grace` must exceed that delay (default 24 h).
+- **Staging tokens** that no branch references and whose ULID is older than `grace`, together with their records. A dropped token never becomes current again, and a writer that lands in one retries on the current token, because of the validation step.
+
+**Not collected yet: tree nodes and commits.** They are content-addressed. A commit being built can reuse an old, currently unreachable node without rewriting it, because the create-only write finds that it exists. A concurrent delete would then leave the new commit pointing at a missing node. Collecting them safely needs either a conditional delete or a mark-epoch protocol. Metadata is small (about 166 B per entry), so this is deferred.
+
+**Tested:**
+- deleted-branch data is collected while every file in history stays readable;
+- dead tokens are collected after `reset` and commit;
+- the grace period protects pending uploads;
+- three GC runs alongside writers and committers lose nothing (`tests/gc.rs`).
+
 ## Repository creation
 
 Write in this order: empty tree, initial commit, default branch, and `repo.json` **last** (create-only). A crash leaves only unreachable objects, never a half-visible repository. lakeFS uses the same "create dependents first" idea for its KV partitions ([internals](https://docs.lakefs.io/concepts/internals/)).
@@ -175,7 +198,7 @@ Write in this order: empty tree, initial commit, default branch, and `repo.json`
 
 1. **Staged commits cost one GET per staged path.** This is fine for thousands of files, slow for hundreds of thousands. Options: staging compaction (fold sealed tokens into a tree, as lakeFS Enterprise does according to the docs), or batch records. `commit_changes` avoids it for pipeline runs.
 2. **The write path makes 4 sequential requests** (data PUT, ref GET, record PUT, ref GET). On AWS that is about 4 × 10–30 ms. The data PUT and the first ref GET could run in parallel.
-3. **No garbage collection.** Committed staging records, unreferenced data and nodes from failed commits accumulate.
+3. **Garbage collection is partial:** data objects and staging tokens are collected; tree nodes and commits are not (see "Garbage collection").
 4. **Hot-branch merges cost O(n²) work** under contention. That is fine for tens of concurrent merges; a merge queue would be needed beyond that.
 5. ~~`LocalFileSystem` has no CAS~~: solved by `LocalStore` (see "Local store").
 6. **Not implemented yet:** `squash`, `allow-empty`, compression of nodes (about 166 B per entry uncompressed). Ref expressions, id prefixes, `reset`, `revert` and object options were added later; see "Git-style operations".

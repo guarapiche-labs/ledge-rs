@@ -34,6 +34,17 @@ class ObjectStat(TypedDict):
     metadata: dict[str, str]
     address: str
 
+class GcReport(TypedDict):
+    dry_run: bool
+    roots: int
+    commits: int
+    live_data: int
+    data_deleted: int
+    data_bytes_deleted: int
+    data_kept_young: int
+    tokens_deleted: int
+    records_deleted: int
+
 class Repository:
     @staticmethod
     def local(
@@ -95,3 +106,4 @@ class Repository:
     def diff(self, left: str, right: str) -> list[tuple[str, ChangeKind]]: ...
     def uncommitted(self, branch: str) -> list[tuple[str, ChangeKind]]: ...
     def log(self, reference: str, limit: int = 100) -> list[CommitInfo]: ...
+    def gc(self, *, grace_seconds: float = 86400.0, dry_run: bool = True) -> GcReport: ...
