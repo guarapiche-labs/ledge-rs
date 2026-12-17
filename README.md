@@ -60,6 +60,16 @@ repo.merge("run-42", "main")                 # one commit on main; ConflictError
 repo.get("main", "out/part-0.parquet")
 ```
 
+```sh
+export LEDGE_REPO=./lake                     # or s3://bucket/prefix with the usual AWS_* variables
+ledge init
+ledge branch run-42
+ledge put run-42 part-0.parquet out/part-0.parquet
+ledge commit run-42 -m "run 42 outputs"
+ledge merge run-42 main                      # exit code 3 on conflict, 4 if main has uncommitted changes
+ledge log --oneline
+```
+
 The design and its measurements are in [docs/design/0001](docs/design/0001-core-data-model.md) and [docs/verification/2026-12-17-core-prototype.md](docs/verification/2026-12-17-core-prototype.md).
 
 ## Development

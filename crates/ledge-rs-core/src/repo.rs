@@ -476,6 +476,23 @@ impl Repository {
         Ok(names)
     }
 
+    /// Tags and the commits they point to, sorted by name.
+    pub async fn tags(&self) -> Result<Vec<(String, CommitId)>> {
+        let prefix = "_ledge/refs/tags/";
+        let mut out = Vec::new();
+        for key in self.inner.store.list(prefix).await? {
+            let Some(name) = key.strip_prefix(prefix) else {
+                continue;
+            };
+            if let Some((b, _)) = self.inner.store.get(&key).await? {
+                let t: TagState = from_json(&b, &key)?;
+                out.push((name.to_owned(), t.commit));
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+
     /// Create tag `name` at the commit `reference` resolves to.
     pub async fn create_tag(&self, name: &str, reference: &str) -> Result<CommitId> {
         validate_name("tag name", name)?;
@@ -999,12 +1016,17 @@ impl Repository {
         let id = self.resolve(reference).await?;
         let c = self.commit_info(id).await?;
         let parent_id = match (c.parents.len(), parent) {
-            (0, _) => return Err(Error::invalid("commit to revert (root commit)", reference)),
+            (0, _) => {
+                return Err(Error::invalid(
+                    "ref for revert (root commit has no parent)",
+                    reference,
+                ));
+            }
             (1, None | Some(1)) => c.parents[0],
             (n, Some(p)) if p >= 1 && p <= n => c.parents[p - 1],
             (_, None) => {
                 return Err(Error::invalid(
-                    "revert of a merge commit needs a parent number",
+                    "ref for revert (merge commit: pass a parent number, git -m)",
                     reference,
                 ));
             }
