@@ -8,3 +8,5 @@ The **Sources** section is required. It is how ledge-rs shows that its behavior 
 | --- | --- | --- |
 | [0001](0001-core-data-model.md) | Core data model and protocols (prolly tree, staging, commit, merge) | Draft, prototyped and measured ([findings](../verification/2026-12-17-core-prototype.md)) |
 | [0002](0002-service.md) | The service: git-style HTTP API, OIDC, clients, Kubernetes packaging | Draft, for review |
+| [0004](0004-storage-protection.md) | Protecting the storage: isolation, immutability, fsck, signed commits | Draft, for review |
+| [0005](0005-rbac.md) | Authorization (RBAC): roles, scopes, enforcement | Draft: plan |

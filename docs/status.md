@@ -1,7 +1,7 @@
 # Project status and plan
 
 **Read this first** when starting a new session, then [AGENTS.md](../AGENTS.md) and [CLEAN_ROOM.md](../CLEAN_ROOM.md).
-Last updated: 2026-12-17 (end of session 1). `main` at `64aa2d8` + this file.
+Last updated: 2026-12-18 (session 2). See "Session 2" below for what changed.
 
 ## 1. Where we are
 
@@ -58,7 +58,21 @@ ledge-rs is a clean-room, permissively licensed (MIT OR Apache-2.0) reimplementa
 - For a local S3: the RustFS static binary (`gh release download 1.0.7 -R rustfs/rustfs`).
 - CI minutes: about 2,000/month on the private repo. Each kind e2e run takes about 9–14 min.
 
-## 4. Next session: three planned items
+## Session 2 (2026-12-18)
+
+Gian reprioritised: UI and Python demo first, then storage protection and RBAC. Items (a)–(c) below moved back a session.
+
+| PR | What | State |
+| --- | --- | --- |
+| #15 | `Catalog` in core; `ledgers.Catalog` (bronze/silver/gold); marimo demo `examples/python/demo.py` | open |
+| #16 (stacked on #15) | Web UI `ledge-rs-ui` ([design 0003](design/0003-web-ui.md)): browse, git-style + row diffs, file history, SQL (DataFusion); `/ui` on the server, `ledge ui` locally | open |
+| this PR | [0004 storage protection](design/0004-storage-protection.md) and [0005 RBAC plan](design/0005-rbac.md) (drafts) | open |
+
+Decisions: marimo for the demo (Jupyter later); "approve" is a demo button until real pull requests exist; UI is server-rendered Rust without JavaScript and read-only; DataFusion for SQL (see the discussion in the PR).
+
+**Local builds:** with DataFusion in the workspace, `cargo test --workspace` with all 8 jobs ran out of memory on a 14 GB machine. Use `CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo test -j 3 --workspace`.
+
+## 4. Planned items (from session 1, now after RBAC/storage work)
 
 Do them in this order. Each is one PR, opened by the bot.
 
@@ -117,11 +131,13 @@ Grouped by theme; **P1** = next, **P2** = soon, **P3** = later. Sizes are rough 
 **Service and API**
 - P1 M: OpenAPI (item a).
 - P2 M: **presigned URLs** (reads first, then multipart uploads); see design 0002, "Large objects". Timing is undecided.
-- P2 M: **general RBAC** (repository-level read/write/admin; policies attached to principals and OIDC groups).
+- **P1** M: **RBAC**, now critical because storage sees only ledge's identity; plan in [design 0005](design/0005-rbac.md).
+- P1 S: storage-protection guide (`docs/securing-storage.md`), then `ledge fsck`, Object-Lock-aware writes and GC, signed commits; plan in [design 0004](design/0004-storage-protection.md).
+- P2 M: **pull requests** (stored review state; approve requires the maintainer role; UI merge button).
 - P2 S: `ledge login` (OIDC device flow) for humans in the CLI.
 - P2 S: rate limiting / request size limits; audit log of admin actions.
 - P3 M: webhooks / hooks (pre-merge checks, e.g. data quality gates), event stream of commits and merges.
-- P3 L: web UI (browse branches, commits, diffs; inspired by the rivers UI).
+- P2 S: UI follow-ups: merge-base compare, uncommitted-changes view, schema diff, pagination, OIDC browser login (auth code + PKCE); per-path "last commit" index if history walks get slow.
 
 **Compatibility (original milestones 2–3)**
 - P2 L: **S3 gateway**: read/write branches as S3 paths (`s3://repo/branch/path`) so delta-rs, Polars, DuckDB and Spark work unchanged. Driven by what delta-rs needs.
@@ -131,6 +147,7 @@ Grouped by theme; **P1** = next, **P2** = soon, **P3** = later. Sizes are rough 
 **Clients and integrations** (integrations live in other repos)
 - P1 S: publish usage docs for `ledgers` and `ledge-rs-client` (README-level quick starts, typed stubs already exist).
 - P2 M: async Python API (`ledgers.aio`) for async orchestrators.
+- P2 S: Jupyter version of the demo notebook (marimo version exists: `examples/python/demo.py`).
 - P2 S: `object_store` adapter that exposes a branch as an `ObjectStore` for Rust consumers (delta-rs in-process).
 - (external) Dagster IO manager `dagster-ledge`; rivers IO handler (ask Ion where it lives).
 
