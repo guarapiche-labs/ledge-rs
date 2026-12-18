@@ -2,6 +2,8 @@
 
 One file per decision: `NNNN-short-title.md`, numbered in order and never renumbered. Status is one of **Proposed**, **Accepted**, **Superseded by NNNN** or **Rejected**. To change an accepted decision, write a new ADR that supersedes it.
 
+Write new ADRs as `- **Status:** Proposed`, with a matching `Proposed` row below. **Don't mark them accepted by hand:** when an approver (repository variable `ADR_APPROVERS`, default `gfvioli`) approves the pull request, the [ADR status workflow](../../.github/workflows/adr-accept.yml) changes the status to `Accepted (date, approver; #PR)`, updates this table and pushes the commit to the PR. If the PR is merged first, the same commit lands on `main`.
+
 | # | Decision | Status |
 | --- | --- | --- |
 | [0001](0001-dual-license.md) | Dual license MIT OR Apache-2.0, DCO, no CLA | Accepted |

@@ -1,0 +1,95 @@
+name: ADR status
+
+# When an approver approves a pull request that changes an ADR whose status is
+# still "Proposed", mark it "Accepted (date, approver; #PR)" and update the
+# index in docs/adr/README.md (#84). If the PR is merged before that happens,
+# the same change is made on main after the merge, provided the PR was
+# approved by an approver. Approvers: repository variable ADR_APPROVERS
+# (comma-separated logins), default `gfvioli`.
+#
+# Pushes made with GITHUB_TOKEN don't trigger workflows, so this can't loop.
+# The commits are signed off, so the DCO check stays green.
+
+on:
+  pull_request_review:
+    types: [submitted]
+  push:
+    branches: [main]
+    paths: ["docs/adr/**"]
+
+permissions:
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: adr-accept-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+env:
+  BOT_NAME: github-actions[bot]
+  BOT_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+
+jobs:
+  on-approval:
+    name: Accept ADRs on approval
+    if: >-
+      github.event_name == 'pull_request_review'
+      && github.event.review.state == 'approved'
+      && github.event.pull_request.state == 'open'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && contains(format(',{0},', vars.ADR_APPROVERS || 'gfvioli'), format(',{0},', github.event.review.user.login))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+          fetch-depth: 0
+      - name: Mark proposed ADRs as accepted
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          APPROVER: ${{ github.event.review.user.login }}
+          PR: ${{ github.event.pull_request.number }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          mapfile -t files < <(git diff --name-only "$BASE...HEAD" -- 'docs/adr/[0-9]*.md')
+          [ "${#files[@]}" -gt 0 ] || { echo "no ADRs in this PR"; exit 0; }
+          changed="$(python3 tools/adr/accept.py --approver "$APPROVER" --pr "$PR" "${files[@]}")"
+          [ -n "$changed" ] || { echo "no proposed ADRs"; exit 0; }
+          echo "$changed"
+          git config user.name "$BOT_NAME"
+          git config user.email "$BOT_EMAIL"
+          git add docs/adr
+          git commit -s -m "docs(adr): accepted on approval by $APPROVER (#$PR)" -m "$changed"
+          git push origin "HEAD:$BRANCH"
+
+  after-merge:
+    name: Accept ADRs merged before the approval hook ran
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Mark proposed ADRs of an approved PR as accepted
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+          APPROVERS: ${{ vars.ADR_APPROVERS || 'gfvioli' }}
+        run: |
+          mapfile -t files < <(git diff --name-only "$BEFORE" HEAD -- 'docs/adr/[0-9]*.md')
+          [ "${#files[@]}" -gt 0 ] || { echo "no ADRs changed"; exit 0; }
+          grep -l '^- \*\*Status:\*\* Proposed' "${files[@]}" >/dev/null || { echo "no proposed ADRs"; exit 0; }
+          pr="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" -q '.[0].number // empty')"
+          [ -n "$pr" ] || { echo "not from a pull request: leaving the status alone"; exit 0; }
+          approver="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr/reviews" --paginate \
+            -q '.[] | select(.state == "APPROVED") | .user.login' \
+            | while read -r u; do [[ ",$APPROVERS," == *",$u,"* ]] && echo "$u"; done | tail -1)"
+          [ -n "$approver" ] || { echo "#$pr was not approved by an ADR approver: leaving the status alone"; exit 0; }
+          changed="$(python3 tools/adr/accept.py --approver "$approver" --pr "$pr" "${files[@]}")"
+          [ -n "$changed" ] || exit 0
+          echo "$changed"
+          git config user.name "$BOT_NAME"
+          git config user.email "$BOT_EMAIL"
+          git add docs/adr
+          git commit -s -m "docs(adr): accepted on approval by $approver (#$pr)" -m "$changed"
+          git push origin HEAD:main

@@ -52,7 +52,7 @@ ledge-rs is a clean-room, permissively licensed (MIT OR Apache-2.0) reimplementa
    - Include a "Decisions made during this PR" section when relevant.
    - Include the clean-room attestation.
 4. **Avoid stacked PRs.** Prefer independent PRs against `main`. If one must be stacked, then after the base PR merges, **retarget it to `main` and rebase it onto `main` before it is merged**. Deleting the base branch first auto-closes it (#4). Merging it while it still targets the old base lands it on that branch, not `main` (#16, re-landed as #18).
-5. **Merging:** Gian approves; merge with `gh pr merge --rebase --delete-branch`. Security decisions (ADRs, advisories) are never merged before approval.
+5. **Merging:** Gian approves; merge with `gh pr merge --rebase --delete-branch`. Security decisions (ADRs, advisories) are never merged before approval. ADRs are written as **Proposed**; approving the PR marks them **Accepted** automatically (`.github/workflows/adr-accept.yml`, #84), so nobody edits the status by hand.
 6. **Verify locally before spending CI minutes.** Rust: `cargo fmt/clippy/test`, `cargo deny`. Containers: Podman. Chart: `helm lint` + kubeconform. Kind can't run locally (rootless Podman would need `Delegate=yes`, which requires sudo).
 7. **Test discipline:** reproduce a bug in a test before fixing it, and stress race tests (release and debug, many runs).
 8. **Work comes from issues.**
