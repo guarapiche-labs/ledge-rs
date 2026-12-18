@@ -28,6 +28,7 @@ Read [CLEAN_ROOM.md](CLEAN_ROOM.md) before doing anything else. In short:
   cargo deny check
   python3 -m unittest discover -s tools/clean-room && python3 tools/clean-room/wall.py scan
   ```
+- **CI minutes cost money while the repository is private (#114).** Every push to a PR re-runs CI, so run the checks above locally first and push a finished branch once, not a series of fix-ups.
 - Core and CLI crates use `#![forbid(unsafe_code)]`. Only `ledge-rs-py` may contain (PyO3-generated) unsafe code.
 
 ## Map
