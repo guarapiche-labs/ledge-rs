@@ -68,6 +68,13 @@ spec:
             - name: LEDGE_BOOTSTRAP_ADMIN_SECRET
               valueFrom: {secretKeyRef: {name: {{ . }}, key: {{ $.Values.auth.bootstrapAdmin.secretKey }}}}
             {{- end }}
+            {{- with .Values.integrity.existingSecret }}
+            - name: LEDGE_INTEGRITY_KEY
+              valueFrom: {secretKeyRef: {name: {{ . }}, key: integrity-key}}
+            - name: LEDGE_INTEGRITY_KEY_PREVIOUS
+              valueFrom: {secretKeyRef: {name: {{ . }}, key: integrity-key-previous, optional: true}}
+            - {name: LEDGE_INTEGRITY_ADOPT_UNSEALED, value: {{ $.Values.integrity.adoptUnsealed | quote }}}
+            {{- end }}
             {{- include "ledge.s3Env" . | nindent 12 }}
             {{- with .Values.extraEnv }}{{ toYaml . | nindent 12 }}{{ end }}
           livenessProbe:

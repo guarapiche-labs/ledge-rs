@@ -132,6 +132,19 @@ With `fsck.enabled`, a CronJob runs it nightly through the server, which exports
 
 The gauges live in the replica that served the check. Aggregate them with `max by (repo)`, as above. After a restart they reappear with the next run.
 
+### Record integrity (principals and role bindings)
+Service principals and role bindings are stored in the bucket. Without protection, anyone who can write the bucket can plant an admin principal or grant themselves a role. With `LEDGE_INTEGRITY_KEY` (chart: `integrity.existingSecret`), every such record carries a MAC keyed by that secret, which never goes into storage. **Records without a valid MAC are ignored.** A planted principal can't log in. A tampered role-binding document counts as empty (fail closed) until an admin grants again through ledge. A warning is logged each time, and `ledge_integrity_rejected_total{kind}` counts it: alert on any increase.
+
+```sh
+kubectl create secret generic ledge-integrity --from-literal=integrity-key="$(head -c 48 /dev/urandom | base64)"
+helm upgrade ledge … --set integrity.existingSecret=ledge-integrity --set integrity.adoptUnsealed=true   # first time only
+helm upgrade ledge … --set integrity.existingSecret=ledge-integrity                                     # from then on
+```
+
+- **First time on an existing deployment:** existing records have no MAC yet. With `adoptUnsealed=true`, the server seals them at startup, so only do this while you trust the bucket's contents. Without it, they are ignored. The bootstrap admin always works, because it comes from configuration and re-creates its own record.
+- **Rotation:** put the old secret in `integrity-key-previous` and the new one in `integrity-key`. At startup, records with the old MAC are accepted and resealed with the new one. Then remove the old secret.
+- Key-index objects (`_ledge-server/keys/…`) need no MAC: a key only authenticates if the principal's MAC'd record lists it.
+
 ## Securing the storage
 ledge's access control only covers requests that go through ledge. **Lock the bucket down so that only ledge's identity can use it**: [securing-storage.md](securing-storage.md) has the bucket policy, KMS, SCP, versioning and replication setup.
 

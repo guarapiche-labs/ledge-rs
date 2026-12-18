@@ -108,7 +108,7 @@ Run it as a Kubernetes CronJob with a metric and alert (`ledge_fsck_problems`). 
 
 Because storage only ever sees ledge's identity, **who did what** lives only in ledge's records. To make that trustworthy against someone who can write the bucket:
 - **Signed commits:** ledge-server signs each commit id with a key kept *outside* the storage (KMS asymmetric key or a Kubernetes Secret). The signature goes in the commit, so it is part of the id. `fsck` and clients verify. A forged commit is valid content but has no valid signature.
-- **Principal integrity:** service-principal records get a MAC keyed by a server secret that is not in the bucket. A principal written straight into storage is then ignored. This closes item 3 in the Problem section.
+- **Principal integrity:** service-principal records get a MAC keyed by a server secret that is not in the bucket. A principal written straight into storage is then ignored. This closes item 3 in the Problem section. **Implemented** for principals and the role-binding document. The MAC is BLAKE3, keyed by a key derived from `LEDGE_INTEGRITY_KEY`, over the storage key and the record's canonical JSON, so a valid record copied elsewhere is rejected too. Records with no valid MAC are ignored, failing closed. A startup pass reseals records MAC'd with `LEDGE_INTEGRITY_KEY_PREVIOUS` and, only with `LEDGE_INTEGRITY_ADOPT_UNSEALED`, seals records that have no MAC yet. See [deploying.md](../deploying.md#record-integrity-principals-and-role-bindings).
 - **Audit log:** an append-only stream of operations (who, what, ref before/after, request id) written to locked objects (or shipped to the cluster's log pipeline). It complements the cloud audit logs, which only show ledge's role.
 
 ### Layer 5: recovery

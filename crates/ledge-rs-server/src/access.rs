@@ -8,7 +8,6 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use bytes::Bytes;
 use ledge_rs_core::{Error, Store};
 use serde::{Deserialize, Serialize};
 
@@ -122,10 +121,19 @@ pub struct Binding {
     pub created_ms: i64,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Document {
     #[serde(default)]
     bindings: Vec<Binding>,
+    /// Integrity MAC (see [`crate::integrity`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mac: Option<String>,
+}
+
+impl crate::integrity::Sealed for Document {
+    fn mac_mut(&mut self) -> &mut Option<String> {
+        &mut self.mac
+    }
 }
 
 /// `*` and `?` glob over repository names.
@@ -180,6 +188,7 @@ fn new_id() -> String {
 pub struct Access {
     store: Store,
     default_role: Option<Role>,
+    integrity: Option<std::sync::Arc<crate::integrity::Integrity>>,
     cache: Mutex<Option<(Instant, Vec<Binding>)>>,
 }
 
@@ -190,8 +199,54 @@ impl Access {
         Self {
             store,
             default_role: None,
+            integrity: None,
             cache: Mutex::new(None),
         }
+    }
+
+    /// MAC the bindings document, and ignore it unless its MAC is valid.
+    #[must_use]
+    pub fn with_integrity(
+        mut self,
+        integrity: Option<std::sync::Arc<crate::integrity::Integrity>>,
+    ) -> Self {
+        self.integrity = integrity;
+        self
+    }
+
+    /// Startup pass (integrity on): reseal a document MAC'd with the
+    /// previous key, and adopt an unsealed one if `adopt_unsealed`.
+    /// Returns what happened, for the log.
+    pub async fn reseal(&self, adopt_unsealed: bool) -> Result<Option<&'static str>, Error> {
+        let Some(i) = self.integrity.as_deref() else {
+            return Ok(None);
+        };
+        let Some((b, v)) = self.store.get(KEY).await? else {
+            return Ok(None);
+        };
+        let doc: Document = serde_json::from_slice(&b).map_err(|e| Error::Corrupt {
+            key: KEY.into(),
+            reason: e.to_string(),
+        })?;
+        let seal = i.check(
+            KEY,
+            &crate::integrity::Sealed::body(&doc),
+            doc.mac.as_deref(),
+        );
+        let action = match seal {
+            crate::integrity::Seal::Current => return Ok(None),
+            crate::integrity::Seal::Previous => "resealed (previous key)",
+            crate::integrity::Seal::Unsealed if adopt_unsealed => "adopted (was unsealed)",
+            crate::integrity::Seal::Unsealed | crate::integrity::Seal::Invalid => {
+                crate::integrity::rejected("bindings", KEY, seal);
+                return Ok(Some("ignored (no valid MAC)"));
+            }
+        };
+        let bytes = crate::integrity::encode(Some(i), KEY, &doc);
+        if self.store.put_if_match(KEY, bytes, &v).await?.is_none() {
+            return Err(Error::ConcurrentUpdate("role bindings".into()));
+        }
+        Ok(Some(action))
     }
 
     /// Grant `role` at global scope to every authenticated principal (`LEDGE_DEFAULT_ROLE`).
@@ -223,15 +278,24 @@ impl Access {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((Instant::now(), b));
     }
 
+    /// The bindings document. Without a valid MAC (integrity on) it counts
+    /// as empty: fail closed. Its version is still returned, so the next
+    /// grant replaces it with a sealed document.
     async fn read(&self) -> Result<(Document, Option<ledge_rs_core::store::Version>), Error> {
         match self.store.get(KEY).await? {
-            Some((b, v)) => Ok((
-                serde_json::from_slice(&b).map_err(|e| Error::Corrupt {
+            Some((b, v)) => {
+                let doc: Document = serde_json::from_slice(&b).map_err(|e| Error::Corrupt {
                     key: KEY.into(),
                     reason: e.to_string(),
-                })?,
-                Some(v),
-            )),
+                })?;
+                match crate::integrity::check(self.integrity.as_deref(), KEY, &doc) {
+                    Some(seal) if !seal.trusted() => {
+                        crate::integrity::rejected("bindings", KEY, seal);
+                        Ok((Document::default(), Some(v)))
+                    }
+                    _ => Ok((doc, Some(v))),
+                }
+            }
             None => Ok((Document::default(), None)),
         }
     }
@@ -253,7 +317,7 @@ impl Access {
         for _ in 0..MAX_ATTEMPTS {
             let (mut doc, version) = self.read().await?;
             f(&mut doc.bindings)?;
-            let bytes = Bytes::from(serde_json::to_vec(&doc).expect("serializable"));
+            let bytes = crate::integrity::encode(self.integrity.as_deref(), KEY, &doc);
             let done = match &version {
                 Some(v) => self.store.put_if_match(KEY, bytes, v).await?.is_some(),
                 None => self.store.put_if_absent(KEY, bytes).await?,

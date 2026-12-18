@@ -9,6 +9,7 @@ use axum::Router;
 use axum::routing::get;
 use clap::{Parser, ValueEnum};
 use ledge_rs_server::identity::{AuthMode, Authenticator};
+use ledge_rs_server::integrity::Integrity;
 use ledge_rs_server::oidc::{Oidc, OidcConfig};
 use ledge_rs_server::principals::PrincipalStore;
 use ledge_rs_server::{AppState, Catalog, observability, router, ui};
@@ -73,6 +74,19 @@ struct Args {
     /// Mark UI session cookies `Secure` (HTTPS only). Turn off only for plain-HTTP development.
     #[arg(long, env = "LEDGE_UI_SECURE_COOKIES", default_value_t = true, action = clap::ArgAction::Set)]
     ui_secure_cookies: bool,
+    /// Secret (32+ characters) that MACs service-principal and role-binding
+    /// records, so records written straight into storage are ignored
+    /// (design 0004, layer 4). Keep it outside the bucket.
+    #[arg(long, env = "LEDGE_INTEGRITY_KEY", hide_env_values = true)]
+    integrity_key: Option<String>,
+    /// The previous integrity secret, during a rotation: records MAC'd with
+    /// it are accepted and resealed at startup.
+    #[arg(long, env = "LEDGE_INTEGRITY_KEY_PREVIOUS", hide_env_values = true)]
+    integrity_key_previous: Option<String>,
+    /// Seal records that have no MAC yet at startup (once, when turning
+    /// integrity on for an existing deployment whose records you trust).
+    #[arg(long, env = "LEDGE_INTEGRITY_ADOPT_UNSEALED", default_value_t = false, action = clap::ArgAction::Set)]
+    integrity_adopt_unsealed: bool,
     /// Log format.
     #[arg(long, env = "LEDGE_LOG_FORMAT", default_value = "text", value_parser = ["text", "json"])]
     log_format: String,
@@ -91,7 +105,22 @@ async fn auth_on(
     store: Arc<dyn object_store::ObjectStore>,
     prefix: &str,
 ) -> Result<AuthMode, Box<dyn std::error::Error>> {
-    let principals = PrincipalStore::new(store, prefix);
+    let integrity = if let Some(k) = &args.integrity_key {
+        let i = Integrity::new(k, args.integrity_key_previous.as_deref())?;
+        tracing::info!("record integrity on: principals and role bindings carry MACs");
+        Some(Arc::new(i))
+    } else {
+        if args.integrity_adopt_unsealed {
+            return Err("LEDGE_INTEGRITY_ADOPT_UNSEALED needs LEDGE_INTEGRITY_KEY".into());
+        }
+        None
+    };
+    let principals = PrincipalStore::new(store, prefix).with_integrity(integrity.clone());
+    if integrity.is_some() {
+        for (name, what) in principals.reseal(args.integrity_adopt_unsealed).await? {
+            tracing::warn!(principal = name, "integrity: {what}");
+        }
+    }
     match (&args.bootstrap_admin_key_id, &args.bootstrap_admin_secret) {
         (Some(id), Some(secret)) => {
             principals
@@ -131,6 +160,9 @@ async fn auth_on(
     }
     tracing::info!(oidc_issuers = ?args.oidc_issuers, admins = ?args.admins, "authentication enabled");
     let mut auth = Authenticator::new(principals, oidc, args.admins.iter().cloned().collect());
+    if let Some(what) = auth.access.reseal(args.integrity_adopt_unsealed).await? {
+        tracing::warn!("integrity: role bindings {what}");
+    }
     auth.access.set_default_role(args.default_role);
     if let Some(r) = args.default_role {
         tracing::warn!(

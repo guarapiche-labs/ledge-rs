@@ -8,6 +8,9 @@
 //! ```
 //!
 //! Secrets are shown once at creation and stored only as Argon2id PHC hashes.
+//! With an integrity key, principal records carry a MAC and records without
+//! a valid one are ignored ([`crate::integrity`]). The key index needs none:
+//! a key only authenticates if the (MAC'd) principal record lists it.
 
 use std::sync::Arc;
 
@@ -32,6 +35,15 @@ pub struct ServicePrincipal {
     /// Access keys.
     #[serde(default)]
     pub keys: Vec<AccessKey>,
+    /// Integrity MAC (see [`crate::integrity`]); not part of the API.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac: Option<String>,
+}
+
+impl crate::integrity::Sealed for ServicePrincipal {
+    fn mac_mut(&mut self) -> &mut Option<String> {
+        &mut self.mac
+    }
 }
 
 /// One access key of a principal (the secret is only kept hashed).
@@ -148,6 +160,7 @@ fn corrupt(key: &str, e: impl std::fmt::Display) -> Error {
 #[derive(Clone, Debug)]
 pub struct PrincipalStore {
     store: Store,
+    integrity: Option<Arc<crate::integrity::Integrity>>,
 }
 
 impl PrincipalStore {
@@ -162,7 +175,72 @@ impl PrincipalStore {
         };
         Self {
             store: Store::new(store, ns),
+            integrity: None,
         }
+    }
+
+    /// MAC principal records, and ignore those without a valid MAC.
+    #[must_use]
+    pub fn with_integrity(mut self, integrity: Option<Arc<crate::integrity::Integrity>>) -> Self {
+        self.integrity = integrity;
+        self
+    }
+
+    /// The integrity keys, if on (shared with role bindings).
+    #[must_use]
+    pub fn integrity(&self) -> Option<Arc<crate::integrity::Integrity>> {
+        self.integrity.clone()
+    }
+
+    fn encode(&self, p: &ServicePrincipal) -> Bytes {
+        crate::integrity::encode(self.integrity.as_deref(), &Self::principal_key(&p.name), p)
+    }
+
+    /// Startup pass (integrity on): reseal records MAC'd with the previous
+    /// key, and adopt unsealed ones if `adopt_unsealed`. Returns
+    /// `(name, what happened)` for the log.
+    pub async fn reseal(&self, adopt_unsealed: bool) -> Result<Vec<(String, &'static str)>, Error> {
+        let Some(i) = self.integrity.as_deref() else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for key in self.store.list("principals").await? {
+            let Some(name) = key
+                .strip_prefix("principals/")
+                .and_then(|k| k.strip_suffix(".json"))
+            else {
+                continue;
+            };
+            let Some((b, v)) = self.store.get(&key).await? else {
+                continue;
+            };
+            let Ok(p) = serde_json::from_slice::<ServicePrincipal>(&b) else {
+                out.push((name.to_owned(), "ignored (does not decode)"));
+                continue;
+            };
+            let seal = i.check(&key, &crate::integrity::Sealed::body(&p), p.mac.as_deref());
+            let action = match seal {
+                crate::integrity::Seal::Current => continue,
+                crate::integrity::Seal::Previous => "resealed (previous key)",
+                crate::integrity::Seal::Unsealed if adopt_unsealed && p.name == name => {
+                    "adopted (was unsealed)"
+                }
+                _ => {
+                    crate::integrity::rejected("principal", &key, seal);
+                    out.push((name.to_owned(), "ignored (no valid MAC)"));
+                    continue;
+                }
+            };
+            if self
+                .store
+                .put_if_match(&key, self.encode(&p), &v)
+                .await?
+                .is_some()
+            {
+                out.push((name.to_owned(), action));
+            }
+        }
+        Ok(out)
     }
 
     /// The `_ledge-server` namespace (shared with role bindings).
@@ -185,10 +263,19 @@ impl PrincipalStore {
     ) -> Result<Option<(ServicePrincipal, ledge_rs_core::store::Version)>, Error> {
         let key = Self::principal_key(name);
         match self.store.get(&key).await? {
-            Some((b, v)) => Ok(Some((
-                serde_json::from_slice(&b).map_err(|e| corrupt(&key, e))?,
-                v,
-            ))),
+            Some((b, v)) => {
+                let p: ServicePrincipal =
+                    serde_json::from_slice(&b).map_err(|e| corrupt(&key, e))?;
+                match crate::integrity::check(self.integrity.as_deref(), &key, &p) {
+                    Some(seal) if !seal.trusted() => {
+                        crate::integrity::rejected("principal", &key, seal);
+                        Ok(None)
+                    }
+                    // The name inside must match the file (unsealed, integrity off).
+                    _ if p.name != name => Ok(None),
+                    _ => Ok(Some((p, v))),
+                }
+            }
             None => Ok(None),
         }
     }
@@ -226,10 +313,11 @@ impl PrincipalStore {
             admin,
             created_ms: now_ms(),
             keys: vec![],
+            mac: None,
         };
         if self
             .store
-            .put_if_absent(&Self::principal_key(name), to_json(&p))
+            .put_if_absent(&Self::principal_key(name), self.encode(&p))
             .await?
         {
             Ok(p)
@@ -238,10 +326,20 @@ impl PrincipalStore {
         }
     }
 
-    /// Delete a principal and all its keys.
+    /// Delete a principal and all its keys. A record that is ignored for
+    /// lack of a valid MAC can be deleted too (its keys can't be trusted,
+    /// so their index entries are left; they authenticate nothing).
     pub async fn delete(&self, name: &str) -> Result<Vec<String>, Error> {
-        let p = self.get(name).await?;
-        self.store.delete(&Self::principal_key(name)).await?;
+        validate_principal_name(name)?;
+        let key = Self::principal_key(name);
+        let Some(p) = self.read(name).await?.map(|(p, _)| p) else {
+            if self.store.get(&key).await?.is_some() {
+                self.store.delete(&key).await?;
+                return Ok(Vec::new());
+            }
+            return Err(Error::NotFound(format!("principal {name}")));
+        };
+        self.store.delete(&key).await?;
         let ids: Vec<String> = p.keys.into_iter().map(|k| k.id).collect();
         for id in &ids {
             self.store.delete(&Self::key_index(id)).await?;
@@ -262,7 +360,7 @@ impl PrincipalStore {
             f(&mut p)?;
             if self
                 .store
-                .put_if_match(&Self::principal_key(name), to_json(&p), &v)
+                .put_if_match(&Self::principal_key(name), self.encode(&p), &v)
                 .await?
                 .is_some()
             {
@@ -374,9 +472,31 @@ impl PrincipalStore {
                 value: "<redacted>".into(),
             });
         }
-        match self.create(name, true).await {
-            Ok(_) | Err(Error::AlreadyExists(_)) => {}
+        let untrusted = match self.create(name, true).await {
+            Ok(_) => false,
+            Err(Error::AlreadyExists(_)) => self.read(name).await?.is_none(),
             Err(e) => return Err(e),
+        };
+        if untrusted {
+            // A record exists but is ignored (no valid MAC). The bootstrap
+            // admin comes from configuration, so it may replace it; the old
+            // record's keys are not carried over.
+            tracing::warn!(
+                principal = name,
+                "replacing an untrusted record for the bootstrap admin"
+            );
+            let fresh = ServicePrincipal {
+                name: name.to_owned(),
+                admin: true,
+                created_ms: now_ms(),
+                keys: vec![],
+                mac: None,
+            };
+            self.store
+                .put(&Self::principal_key(name), self.encode(&fresh))
+                .await?;
+            // Our key's index entry may predate the replacement; re-added below.
+            self.store.delete(&Self::key_index(id)).await?;
         }
         self.update(name, |p| {
             p.admin = true;
@@ -414,7 +534,12 @@ impl PrincipalStore {
                             "access key {id} belongs to another principal"
                         )));
                     }
-                    // A peer is between writing the index and the principal: wait.
+                    // A peer is between writing the index and the principal:
+                    // wait. If that takes too long, the entry is stale (a peer
+                    // replaced the record after adding it): drop it, re-add.
+                    if attempt > 10 {
+                        self.store.delete(&Self::key_index(id)).await?;
+                    }
                 }
                 None => match self.add_key(name, id, secret).await {
                     Ok(()) | Err(Error::AlreadyExists(_)) => {} // a peer won; verify next round

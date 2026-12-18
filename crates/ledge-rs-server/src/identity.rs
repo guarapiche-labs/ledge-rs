@@ -74,7 +74,7 @@ impl Authenticator {
     #[must_use]
     pub fn new(principals: PrincipalStore, oidc: Option<Oidc>, admins: HashSet<String>) -> Self {
         Self {
-            access: Access::new(principals.namespace()),
+            access: Access::new(principals.namespace()).with_integrity(principals.integrity()),
             principals,
             oidc,
             admins,

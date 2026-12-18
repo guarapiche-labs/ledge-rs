@@ -54,6 +54,17 @@ auth:
     secretKey: secret
     name: admin
 
+# Record integrity (design 0004, layer 4): service principals and role
+# bindings carry a MAC keyed by this secret, and records written straight
+# into storage are ignored. Keep the Secret outside the bucket's account.
+#   kubectl create secret generic ledge-integrity \
+#     --from-literal=integrity-key="$(head -c 48 /dev/urandom | base64)"
+integrity:
+  existingSecret: ""     # Secret with key `integrity-key` (and, while rotating, `integrity-key-previous`)
+  # Seal records that have no MAC yet, once, when turning integrity on for an
+  # existing deployment whose records you trust. Turn it off again afterwards.
+  adoptUnsealed: false
+
 logFormat: json
 extraEnv: []
 

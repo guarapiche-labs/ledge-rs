@@ -12,7 +12,7 @@ This guide closes that gap. The reasoning is in [design 0004](design/0004-storag
 | 1. Isolation | other identities reading or writing the bucket | **do it now** (this page) |
 | 2. Immutability | admins and a compromised ledge destroying history | planned: #36 (validate before relying on it) |
 | 3. Detection (`ledge fsck`) | silent tampering or loss | **available**: `ledge fsck` and the chart's `fsck` CronJob ([deploying.md](deploying.md#integrity-checks-ledge-fsck), [design 0007](design/0007-fsck.md)) |
-| 4. Tamper-evident attribution | forged commits, planted principals | planned: #31 |
+| 4. Tamper-evident attribution | forged commits, planted principals | **principal and role-binding MACs available** ([deploying.md](deploying.md#record-integrity-principals-and-role-bindings)); signed commits and the audit log: #31 |
 | 5. Recovery | loss of the primary account | **do it now** (this page) |
 
 Supported storage: **S3 and S3-compatible stores** (AWS, RustFS) and **Azure Blob Storage / ADLS Gen2** (`az://container/prefix`; deployment on AKS with workload identity in [deploying.md](deploying.md#azure-aks-with-workload-identity)).

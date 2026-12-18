@@ -9,6 +9,7 @@ pub mod access;
 pub mod api;
 pub mod error;
 pub mod identity;
+pub mod integrity;
 pub mod observability;
 pub mod oidc;
 pub mod openapi;
