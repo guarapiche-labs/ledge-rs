@@ -11,7 +11,7 @@ use clap::{Parser, ValueEnum};
 use ledge_rs_server::identity::{AuthMode, Authenticator};
 use ledge_rs_server::oidc::{Oidc, OidcConfig};
 use ledge_rs_server::principals::PrincipalStore;
-use ledge_rs_server::{AppState, Catalog, observability, router};
+use ledge_rs_server::{AppState, Catalog, observability, router, ui};
 
 /// Git-style version control for data lakes: the HTTP service.
 #[derive(Debug, Parser)]
@@ -55,6 +55,16 @@ struct Args {
     /// Secret of the bootstrap admin key (from a Kubernetes Secret).
     #[arg(long, env = "LEDGE_BOOTSTRAP_ADMIN_SECRET", hide_env_values = true)]
     bootstrap_admin_secret: Option<String>,
+    /// Serve the web UI at `/ui`.
+    #[arg(long, env = "LEDGE_UI", default_value_t = true, action = clap::ArgAction::Set)]
+    ui: bool,
+    /// Secret that signs UI session cookies; set the same value on every
+    /// replica. Unset: a random key (sessions end on restart).
+    #[arg(long, env = "LEDGE_SESSION_KEY", hide_env_values = true)]
+    session_key: Option<String>,
+    /// Mark UI session cookies `Secure` (HTTPS only). Turn off only for plain-HTTP development.
+    #[arg(long, env = "LEDGE_UI_SECURE_COOKIES", default_value_t = true, action = clap::ArgAction::Set)]
+    ui_secure_cookies: bool,
     /// Log format.
     #[arg(long, env = "LEDGE_LOG_FORMAT", default_value = "text", value_parser = ["text", "json"])]
     log_format: String,
@@ -177,7 +187,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let listener = tokio::net::TcpListener::bind(args.listen).await?;
     tracing::info!(listen = %args.listen, metrics = %args.metrics_listen, storage = %args.storage, "ledge-server {} started", ledge_rs_core::VERSION);
-    axum::serve(listener, router(state))
+    let mut app = router(state.clone());
+    if args.ui {
+        if args.session_key.is_none() && matches!(state.auth, AuthMode::Enforced(_)) {
+            tracing::warn!(
+                "LEDGE_SESSION_KEY is not set: UI sessions use a random key, so they end on restart and do not work across replicas"
+            );
+        }
+        app = ui::mount(
+            app,
+            state,
+            ui::UiConfig::new(args.session_key.as_deref(), args.ui_secure_cookies),
+        );
+    }
+    axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await?;
     Ok(())

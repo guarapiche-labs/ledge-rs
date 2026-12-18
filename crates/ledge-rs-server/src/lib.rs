@@ -11,6 +11,7 @@ pub mod identity;
 pub mod observability;
 pub mod oidc;
 pub mod principals;
+pub mod ui;
 
 pub use api::{AppState, router};
 pub use ledge_rs_core::Catalog;

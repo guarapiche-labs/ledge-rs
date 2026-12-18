@@ -20,5 +20,9 @@ The lake is written to `./demo-lake` (override with `LEDGE_DEMO_DIR`). It uses t
 same layout as `ledge-server`, so you can serve it afterwards:
 
 ```sh
-ledge-server --storage ./demo-lake --auth none
+ledge --repo ./demo-lake ui              # web UI at http://127.0.0.1:8080/ui
+ledge-server --storage ./demo-lake --auth none   # or the full service (API + UI)
 ```
+
+In the UI, open **silver → Compare** to see the same row-level diff, or **SQL** to
+query `customers` and `regions` at any branch or commit.

@@ -252,8 +252,8 @@ def _(history, lake, mo, read_csv, silver):
             mo.ui.table(read_csv(silver.get("main", "customers.csv")), selection=None, label="customers.csv on main"),
             mo.md(
                 f"""
-                Browse the lake: `ledge-server --storage {lake} --auth none`, then open
-                <http://localhost:8080/ui>. Time travel: `silver.get("main~1", "customers.csv")`.
+                Browse the lake: `ledge --repo {lake} ui`, then open
+                <http://127.0.0.1:8080/ui>. Time travel: `silver.get("main~1", "customers.csv")`.
                 """
             ),
         ]

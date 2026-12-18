@@ -46,6 +46,17 @@ curl -u "$LEDGE_ACCESS_KEY_ID:$LEDGE_SECRET_ACCESS_KEY" -XPOST localhost:8080/ap
 LEDGE_REPO=http://localhost:8080/sales ledge init
 ```
 
+### Web UI
+The UI is served at `/ui` (design note [0003](design/0003-web-ui.md)). It is read-only: browse, diff, and SQL over tabular files. Sign in with an access key or an OIDC token.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `LEDGE_UI` | `true` | Serve the UI |
+| `LEDGE_SESSION_KEY` | random | Signs session cookies. **Set the same value on every replica** (from a Secret), or sessions end on restart and fail across pods. |
+| `LEDGE_UI_SECURE_COOKIES` | `true` | `Secure` cookies (HTTPS only). Set `false` only for plain-HTTP port-forwards from hosts other than localhost. |
+
+Locally, without a server: `ledge --repo ./lake ui` (one repository or a catalog directory).
+
 ## How this is tested
 Every push to `main`, and every PR that changes packaging, runs `deploy/e2e/run.sh` on a kind cluster (`.github/workflows/k8s.yml`):
 1. **Storage:** RustFS runs as the S3 store, and the chart installs with 2 replicas and auth on.

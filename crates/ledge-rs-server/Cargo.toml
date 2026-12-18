@@ -16,7 +16,8 @@ path = "src/main.rs"
 
 [dependencies]
 argon2 = "0.6"
-axum = "0.8"
+async-trait = "0.1"
+axum = { version = "0.8", features = ["form"] }
 base64 = "0.23"
 blake3 = "1"
 bytes = "1"
@@ -25,6 +26,8 @@ futures = "0.3"
 getrandom = "0.3"
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
 ledge-rs-core = { workspace = true, features = ["s3"] }
+ledge-rs-ui.workspace = true
+maud = "0.27"
 metrics = "0.25"
 metrics-exporter-prometheus = { version = "0.19", default-features = false }
 object_store = "0.14"
