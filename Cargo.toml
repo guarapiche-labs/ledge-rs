@@ -38,6 +38,13 @@ debug = false
 lto = "thin"
 codegen-units = 1
 
+# CI images (pull-request e2e, `main`): no LTO and parallel codegen, much faster
+# to build. Tagged releases use `release` (#83).
+[profile.ci]
+inherits = "release"
+lto = false
+codegen-units = 16
+
 # RSA key generation in auth tests is very slow without optimisation.
 [profile.dev.package.num-bigint-dig]
 opt-level = 3

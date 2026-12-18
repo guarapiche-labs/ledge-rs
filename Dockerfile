@@ -3,7 +3,9 @@
 # Multi-arch by cross-compiling on the build platform (no emulation):
 #   docker buildx build --platform linux/amd64,linux/arm64 -t ghcr.io/gfvioli/ledge-rs .
 
-FROM --platform=$BUILDPLATFORM docker.io/library/rust:1-bookworm AS build
+# Dependencies are compiled in their own layer (cargo-chef), which the CI layer
+# cache keeps until Cargo.lock changes; only ledge's crates rebuild per run (#83).
+FROM --platform=$BUILDPLATFORM docker.io/library/rust:1-bookworm AS chef
 ARG TARGETARCH
 RUN set -eux; \
     case "$TARGETARCH" in \
@@ -13,19 +15,29 @@ RUN set -eux; \
              rm -rf /var/lib/apt/lists/* ;; \
       *) echo "unsupported arch $TARGETARCH" >&2; exit 1 ;; \
     esac; \
-    echo "$target" > /target
+    echo "$target" > /target; \
+    rustup target add "$target"; \
+    cargo install cargo-chef --locked --version 0.1.78
 ENV CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
     CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
 WORKDIR /src
+
+FROM chef AS planner
 COPY . .
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/target,sharing=locked \
-    set -eux; \
+RUN cargo chef prepare --recipe-path recipe.json
+
+FROM chef AS build
+# `release` for published releases; `ci` (no LTO) for test and `main` images.
+ARG CARGO_PROFILE=release
+COPY --from=planner /src/recipe.json recipe.json
+RUN cargo chef cook --profile "$CARGO_PROFILE" --locked --target "$(cat /target)" --recipe-path recipe.json \
+      -p ledge-rs-server -p ledge-rs-cli
+COPY . .
+RUN set -eux; \
     target="$(cat /target)"; \
-    rustup target add "$target"; \
-    cargo build --release --locked --target "$target" -p ledge-rs-server -p ledge-rs-cli; \
+    cargo build --profile "$CARGO_PROFILE" --locked --target "$target" -p ledge-rs-server -p ledge-rs-cli; \
     mkdir /out; \
-    cp "target/$target/release/ledge-server" "target/$target/release/ledge" /out/
+    cp "target/$target/$CARGO_PROFILE/ledge-server" "target/$target/$CARGO_PROFILE/ledge" /out/
 
 FROM gcr.io/distroless/cc-debian12:nonroot
 LABEL org.opencontainers.image.source="https://github.com/gfvioli/ledge-rs" \
