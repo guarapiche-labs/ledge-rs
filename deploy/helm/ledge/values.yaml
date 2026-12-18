@@ -9,7 +9,8 @@ imagePullSecrets: []
 
 replicaCount: 2
 
-# Required. Where repositories live: s3://bucket/prefix (or a path for single-node tests).
+# Required. Where repositories live: s3://bucket/prefix, az://container/prefix
+# (Azure Blob Storage / ADLS Gen2), or a path for single-node tests.
 storage: ""
 
 # S3 settings (standard AWS SDK environment variables). On EKS/GKE prefer
@@ -19,6 +20,16 @@ s3:
   region: us-east-1
   allowHttp: false
   # Secret with keys AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY (optional).
+  existingSecret: ""
+
+# Azure settings (standard AZURE_* environment variables), for az:// storage.
+# On AKS use workload identity: annotate the ServiceAccount with
+# azure.workload.identity/client-id and set the pod label
+# azure.workload.identity/use: "true" (see docs/deploying.md).
+azure:
+  account: ""           # AZURE_STORAGE_ACCOUNT_NAME
+  # Secret with key AZURE_STORAGE_ACCOUNT_KEY (optional; prefer workload
+  # identity and keep shared-key access disabled on the account).
   existingSecret: ""
 
 auth:
@@ -66,7 +77,7 @@ ingress:
 serviceAccount:
   create: true
   name: ""
-  annotations: {}       # e.g. eks.amazonaws.com/role-arn for IRSA
+  annotations: {}       # e.g. eks.amazonaws.com/role-arn (IRSA) or azure.workload.identity/client-id
 
 podAnnotations: {}
 podLabels: {}

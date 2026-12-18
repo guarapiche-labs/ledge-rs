@@ -25,7 +25,7 @@ clap.workspace = true
 futures = "0.3"
 getrandom = "0.3"
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
-ledge-rs-core = { workspace = true, features = ["s3"] }
+ledge-rs-core = { workspace = true, features = ["s3", "azure"] }
 ledge-rs-ui.workspace = true
 maud = "0.27"
 metrics = "0.25"

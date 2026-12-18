@@ -65,7 +65,7 @@ repo.get("main", "out/part-0.parquet")
 ```
 
 ```sh
-export LEDGE_REPO=./lake                     # or s3://bucket/prefix, or https://ledge.example.com/<repo>
+export LEDGE_REPO=./lake                     # or s3://bucket/prefix, az://container/prefix, or https://ledge.example.com/<repo>
 ledge init
 ledge branch run-42
 ledge put run-42 part-0.parquet out/part-0.parquet
@@ -78,7 +78,7 @@ Run the service (design in [docs/design/0002](docs/design/0002-service.md)):
 
 ```sh
 # Development: no authentication (loud warning). Production: --auth on (below).
-ledge-server --storage ./lake --auth none          # or s3://bucket/prefix; metrics on :9090
+ledge-server --storage ./lake --auth none          # or s3://… / az://…; metrics on :9090
 curl -XPOST localhost:8080/api/v1/repos -H 'content-type: application/json' -d '{"name":"sales"}'
 curl -XPOST localhost:8080/api/v1/repos/sales/branches -H 'content-type: application/json' -d '{"name":"run-1"}'
 curl -XPUT  localhost:8080/api/v1/repos/sales/branches/run-1/objects/out/a.csv --data-binary @a.csv

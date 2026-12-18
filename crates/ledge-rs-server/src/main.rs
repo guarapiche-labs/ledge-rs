@@ -17,8 +17,8 @@ use ledge_rs_server::{AppState, Catalog, observability, router, ui};
 #[derive(Debug, Parser)]
 #[command(name = "ledge-server", version = ledge_rs_core::VERSION, about)]
 struct Args {
-    /// Where repositories live: a directory, `file:///path`, or `s3://bucket/prefix`
-    /// (S3 configured with the standard `AWS_*` variables).
+    /// Where repositories live: a directory, `file:///path`, `s3://bucket/prefix` or `az://container/prefix`
+    /// (configured with the standard `AWS_*` or `AZURE_*` variables).
     #[arg(long, env = "LEDGE_STORAGE")]
     storage: String,
     /// API and probe listener.

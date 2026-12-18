@@ -67,10 +67,17 @@ jobs:
         run: pipx run --spec openapi-spec-validator openapi-spec-validator docs/api/openapi.json
 
   s3:
-    name: S3 integration (RustFS)
+    # One job for both object stores, so the Python wheel is built once.
+    name: Object stores (RustFS, Azurite)
     runs-on: ubuntu-latest
     env:
       RUSTFS_VERSION: "1.0.7"
+      AZURITE_VERSION: "3.38.0"
+      AZURE_STORAGE_USE_EMULATOR: "true"
+      AZURE_TEST_LOCATION: az://ledge-test
+      AZURE_TEST_CONTAINER: ledge-test
+      LEDGE_REQUIRE_S3: "1"
+      LEDGE_REQUIRE_AZURE: "1"
       S3_ENDPOINT: http://127.0.0.1:9000
       S3_BUCKET: ledge-test
       AWS_ACCESS_KEY_ID: ledgeci
@@ -92,20 +99,28 @@ jobs:
             nohup /tmp/rustfs/rustfs --address 127.0.0.1:9000 /tmp/rustfs-data > /tmp/rustfs.log 2>&1 &
           for i in $(seq 1 30); do curl -s -o /dev/null http://127.0.0.1:9000/ && break; sleep 1; done
           uv run --with boto3 python -c "import boto3; boto3.client('s3', endpoint_url='$S3_ENDPOINT').create_bucket(Bucket='$S3_BUCKET')"
+      - name: Start Azurite (Azure Blob Storage emulator, npm)
+        run: |
+          mkdir -p /tmp/azurite
+          nohup npx -y "azurite@$AZURITE_VERSION" azurite-blob --silent --skipApiVersionCheck \
+            --blobHost 127.0.0.1 --blobPort 10000 --location /tmp/azurite > /tmp/azurite.log 2>&1 &
+          for i in $(seq 1 60); do curl -s -o /dev/null http://127.0.0.1:10000/ && break; sleep 1; done
       - name: Verify conditional writes (ADR 0004)
-        run: uv run --with boto3 scripts/verify-conditional-writes.py
+        run: |
+          uv run --with boto3 scripts/verify-conditional-writes.py
+          uv run --with azure-storage-blob scripts/verify-conditional-writes-azure.py
+          AZURE_CONTAINER="$AZURE_TEST_CONTAINER" uv run --with azure-storage-blob \
+            scripts/verify-conditional-writes-azure.py --create-only
       - name: Integration tests
-        run: cargo test -p ledge-rs-core --features s3 --test s3 --locked
+        run: cargo test -p ledge-rs-core --features s3,azure --test s3 --test azure --locked
       - name: Rust <-> Python round trip
         working-directory: crates/ledge-rs-py
-        env:
-          LEDGE_REQUIRE_S3: "1"
         run: |
           uv sync --locked --python 3.12
           uv run --no-sync pytest -q -rs tests
-      - name: RustFS log on failure
+      - name: Object store logs on failure
         if: failure()
-        run: tail -100 /tmp/rustfs.log
+        run: tail -100 /tmp/rustfs.log /tmp/azurite.log
 
   deny:
     name: Dependency licenses and advisories

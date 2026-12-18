@@ -87,6 +87,18 @@ class Repository:
         default_branch: str = "main",
         committer: str = "ledgers",
     ) -> Repository: ...
+    @staticmethod
+    def azure(
+        container: str,
+        prefix: str,
+        *,
+        create: bool = False,
+        account: str | None = None,
+        access_key: str | None = None,
+        use_emulator: bool = False,
+        default_branch: str = "main",
+        committer: str = "ledgers",
+    ) -> Repository: ...
     @property
     def default_branch(self) -> str: ...
     def branches(self) -> list[str]: ...
@@ -151,6 +163,16 @@ class Catalog:
         access_key_id: str | None = None,
         secret_access_key: str | None = None,
         allow_http: bool = False,
+        committer: str = "ledgers",
+    ) -> Catalog: ...
+    @staticmethod
+    def azure(
+        container: str,
+        prefix: str = "",
+        *,
+        account: str | None = None,
+        access_key: str | None = None,
+        use_emulator: bool = False,
         committer: str = "ledgers",
     ) -> Catalog: ...
     @staticmethod

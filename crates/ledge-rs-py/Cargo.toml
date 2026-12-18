@@ -18,8 +18,8 @@ crate-type = ["cdylib"]
 [dependencies]
 bytes = "1"
 ledge-rs-client.workspace = true
-ledge-rs-core = { workspace = true, features = ["s3"] }
-object_store = { version = "0.14", features = ["aws"] }
+ledge-rs-core = { workspace = true, features = ["s3", "azure"] }
+object_store = { version = "0.14", features = ["aws", "azure"] }
 pyo3.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread"] }
 

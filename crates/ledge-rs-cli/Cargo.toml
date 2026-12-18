@@ -20,7 +20,7 @@ axum = "0.8"
 bytes = "1"
 clap.workspace = true
 ledge-rs-client.workspace = true
-ledge-rs-core = { workspace = true, features = ["s3"] }
+ledge-rs-core = { workspace = true, features = ["s3", "azure"] }
 ledge-rs-ui.workspace = true
 object_store = { version = "0.14", features = ["aws"] }
 serde_json = "1"

@@ -1,10 +1,10 @@
 # Deploying ledge on Kubernetes
 
-ledge-server is stateless: all state lives in an S3 bucket, so it runs as a plain Deployment. It needs no database and no StatefulSet. Design: [design note 0002](design/0002-service.md).
+ledge-server is stateless: all state lives in object storage (an S3 bucket or an Azure Blob Storage container), so it runs as a plain Deployment. It needs no database and no StatefulSet. Design: [design note 0002](design/0002-service.md).
 
 ## 1. Prerequisites
-- An S3 bucket (AWS S3, or an S3-compatible store with conditional writes such as RustFS; see [ADR 0004](adr/0004-metadata-in-object-storage.md)).
-- Credentials for that bucket. Prefer workload identity (IRSA, EKS Pod Identity, GKE Workload Identity) via `serviceAccount.annotations`. Otherwise use a Secret with `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`.
+- An S3 bucket (AWS S3, or an S3-compatible store with conditional writes such as RustFS; see [ADR 0004](adr/0004-metadata-in-object-storage.md)), **or** an Azure Blob Storage / ADLS Gen2 container (see [Azure (AKS)](#azure-aks-with-workload-identity) below).
+- Credentials for that storage. Prefer workload identity (IRSA, EKS Pod Identity, GKE Workload Identity, Azure workload identity) via `serviceAccount.annotations`. Otherwise use a Secret with `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (S3) or `AZURE_STORAGE_ACCOUNT_KEY` (Azure).
 - The bootstrap admin's access key, in a Secret you create yourself:
   ```sh
   kubectl create secret generic ledge-admin \
@@ -25,14 +25,45 @@ Until the first release, install from a checkout: `helm install ledge deploy/hel
 
 | Value | Default | |
 | --- | --- | --- |
-| `storage` | (required) | `s3://bucket/prefix` |
+| `storage` | (required) | `s3://bucket/prefix` or `az://container/prefix` |
 | `s3.endpoint`, `s3.allowHttp`, `s3.existingSecret` | AWS | For S3-compatible stores and static keys |
+| `azure.account`, `azure.existingSecret` | none | Azure storage account name; optional account-key Secret |
 | `auth.mode` | `on` | `none` is for local development only |
 | `auth.oidc.issuers`, `auth.oidc.audience`, `auth.admins` | none | OIDC login; `admins` lists OIDC names with admin rights |
 | `auth.bootstrapAdmin.existingSecret` | none | First admin; also the identity the GC CronJob uses |
 | `replicaCount`, `autoscaling.*`, `podDisruptionBudget.*` | 2, off, minAvailable 1 | |
 | `ingress.*` | off | Expose `/api/v1` |
 | `gc.enabled`, `gc.repositories`, `gc.schedule`, `gc.grace` | off | Nightly garbage collection per repository |
+
+### Azure (AKS) with workload identity
+ledge reads and writes Azure Blob Storage through the Blob API, so it works with plain storage accounts and with ADLS Gen2 (hierarchical namespace) accounts. Locations: `az://<container>/<prefix>`, or `abfss://<container>@<account>.dfs.core.windows.net/<prefix>`. Other `AZURE_*` variables (client secret, SAS, managed identity) work too, via `extraEnv`.
+
+1. Enable the OIDC issuer and workload identity on the cluster:
+   ```sh
+   az aks update -g RG -n CLUSTER --enable-oidc-issuer --enable-workload-identity
+   ISSUER=$(az aks show -g RG -n CLUSTER --query oidcIssuerProfile.issuerUrl -o tsv)
+   ```
+2. Create a user-assigned managed identity for ledge, and give it *Storage Blob Data Contributor* **on the container only** (see [Securing the storage](securing-storage.md#azure-blob--adls-gen2)):
+   ```sh
+   az identity create -g RG -n ledge
+   CLIENT_ID=$(az identity show -g RG -n ledge --query clientId -o tsv)
+   az role assignment create --assignee "$CLIENT_ID" --role "Storage Blob Data Contributor" \
+     --scope "$(az storage account show -g RG -n ACCOUNT --query id -o tsv)/blobServices/default/containers/ledge"
+   ```
+3. Federate the identity to ledge's ServiceAccount (namespace `ledge`, ServiceAccount `ledge` here). Only that ServiceAccount can then use the identity:
+   ```sh
+   az identity federated-credential create -g RG --identity-name ledge --name ledge-k8s \
+     --issuer "$ISSUER" --subject system:serviceaccount:ledge:ledge --audiences api://AzureADTokenExchange
+   ```
+4. Install. The workload identity webhook injects the token file and `AZURE_CLIENT_ID` / `AZURE_TENANT_ID` / `AZURE_FEDERATED_TOKEN_FILE`, which ledge reads:
+   ```sh
+   helm install ledge oci://ghcr.io/gfvioli/charts/ledge --version <x.y.z> -n ledge \
+     --set storage=az://ledge/repos \
+     --set azure.account=ACCOUNT \
+     --set auth.bootstrapAdmin.existingSecret=ledge-admin \
+     --set serviceAccount.annotations."azure\.workload\.identity/client-id"="$CLIENT_ID" \
+     --set-string podLabels."azure\.workload\.identity/use"=true
+   ```
 
 **Security defaults:** non-root, read-only root filesystem, all capabilities dropped, `RuntimeDefault` seccomp, no service-account token mounted. Metrics are served on their own port (9090) and Service port; probes are `/healthz` and `/readyz`.
 

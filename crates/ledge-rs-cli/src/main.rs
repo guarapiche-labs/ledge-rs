@@ -4,6 +4,8 @@
 //! - a local directory: `./data/lake`, `file:///srv/lake`
 //! - S3: `s3://bucket/prefix`, configured with the standard `AWS_*`
 //!   variables (`AWS_ENDPOINT_URL`, `AWS_REGION`, credentials, `AWS_ALLOW_HTTP`).
+//! - Azure Blob Storage / ADLS Gen2: `az://container/prefix` (or `abfss://…`),
+//!   configured with the standard `AZURE_*` variables.
 
 #![forbid(unsafe_code)]
 
@@ -27,7 +29,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 #[derive(Debug, Parser)]
 #[command(name = "ledge", version = ledge_rs_core::VERSION, about, propagate_version = true)]
 struct Cli {
-    /// Repository location: a directory, `file:///path`, or `s3://bucket/prefix`.
+    /// Repository location: a directory, `file:///path`, `s3://bucket/prefix` or `az://container/prefix`.
     #[arg(long, env = "LEDGE_REPO", global = true, default_value = ".")]
     repo: String,
     /// Machine-readable JSON output.

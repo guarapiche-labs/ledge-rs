@@ -15,7 +15,7 @@ This guide closes that gap. The reasoning is in [design 0004](design/0004-storag
 | 4. Tamper-evident attribution | forged commits, planted principals | planned: #31 |
 | 5. Recovery | loss of the primary account | **do it now** (this page) |
 
-Supported storage today: **S3 and S3-compatible stores** (AWS, RustFS). Azure Blob / ADLS Gen2 is not supported yet ([#81](https://github.com/gfvioli/ledge-rs/issues/81)); the Azure notes below are for when it is.
+Supported storage: **S3 and S3-compatible stores** (AWS, RustFS) and **Azure Blob Storage / ADLS Gen2** (`az://container/prefix`; deployment on AKS with workload identity in [deploying.md](deploying.md#azure-aks-with-workload-identity)).
 
 ## Choose an isolation level
 
@@ -31,7 +31,7 @@ How the clouds line up: an Azure **storage account** is the management boundary 
 
 Level B is common in enterprises where a platform team owns the storage account or AWS account and its administrator identity can't be removed. That is acceptable if those administrators are few, use just-in-time access, and are audited. Layer 2 (immutability, #36) then protects history even from them.
 
-ledge works the same at every level: it takes a location (`s3://bucket/prefix`, and later `az://container/prefix`, #81) and never needs bucket- or account-level permissions.
+ledge works the same at every level: it takes a location (`s3://bucket/prefix` or `az://container/prefix`) and never needs bucket- or account-level permissions.
 
 ## Checklist (AWS)
 
@@ -253,7 +253,7 @@ ledge writes most objects once (data, commits, trees, tags), which suits Object 
 
 Until then, enable Object Lock **on the bucket** (it must be on for retention to be used later), but don't set a default retention.
 
-## Azure Blob / ADLS Gen2 (when supported, #81)
+## Azure Blob / ADLS Gen2
 
 The same layers, with Azure's tools. At **level A**, the storage account (and ideally its subscription) is ledge's. At **level B**, ledge gets **one container** in a shared storage account:
 - **Data role at container scope:** assign *Storage Blob Data Contributor* to ledge's managed identity on the **container** (`…/storageAccounts/<account>/blobServices/default/containers/<container>`), not on the account. Federate the identity to ledge's Kubernetes ServiceAccount (workload identity).

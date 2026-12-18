@@ -55,4 +55,12 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 - name: AWS_SECRET_ACCESS_KEY
   valueFrom: {secretKeyRef: {name: {{ . }}, key: AWS_SECRET_ACCESS_KEY}}
 {{- end }}
+{{- with .Values.azure.account }}
+- name: AZURE_STORAGE_ACCOUNT_NAME
+  value: {{ . | quote }}
+{{- end }}
+{{- with .Values.azure.existingSecret }}
+- name: AZURE_STORAGE_ACCOUNT_KEY
+  valueFrom: {secretKeyRef: {name: {{ . }}, key: AZURE_STORAGE_ACCOUNT_KEY}}
+{{- end }}
 {{- end -}}

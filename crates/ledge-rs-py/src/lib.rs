@@ -6,7 +6,7 @@
 //! released.
 //!
 //! `Repository` wraps `Arc<dyn Repo>`: the same methods work on an embedded
-//! repository (`in_memory`, `local`, `s3`) and on one served by
+//! repository (`in_memory`, `local`, `s3`, `azure`) and on one served by
 //! `ledge-server` (`connect`).
 
 use std::collections::BTreeMap;
@@ -19,6 +19,7 @@ use ledge_rs_core as core;
 use ledge_rs_core::Repo;
 use object_store::ObjectStore;
 use object_store::aws::AmazonS3Builder;
+use object_store::azure::MicrosoftAzureBuilder;
 use object_store::memory::InMemory;
 use pyo3::create_exception;
 use pyo3::exceptions::PyException;
@@ -204,9 +205,33 @@ fn s3_store(
     ))
 }
 
+/// An Azure Blob Storage / ADLS Gen2 container; unset arguments fall back to
+/// the standard `AZURE_*` environment variables (workload identity, managed
+/// identity, client secret, SAS, key).
+fn azure_store(
+    container: &str,
+    account: Option<&str>,
+    access_key: Option<&str>,
+    use_emulator: bool,
+) -> PyResult<Arc<dyn ObjectStore>> {
+    let mut b = MicrosoftAzureBuilder::from_env().with_container_name(container);
+    if use_emulator {
+        b = b.with_use_emulator(true);
+    }
+    if let Some(v) = account {
+        b = b.with_account(v);
+    }
+    if let Some(v) = access_key {
+        b = b.with_access_key(v);
+    }
+    Ok(Arc::new(
+        b.build().map_err(|e| LedgeError::new_err(e.to_string()))?,
+    ))
+}
+
 /// A ledge repository: Git-style branches, commits and merges over object storage.
 ///
-/// Embedded (`in_memory`, `local`, `s3`) or served by ledge-server (`connect`);
+/// Embedded (`in_memory`, `local`, `s3`, `azure`) or served by ledge-server (`connect`);
 /// the methods are the same.
 #[pyclass(frozen, module = "ledgers")]
 struct Repository {
@@ -326,6 +351,44 @@ impl Repository {
             allow_http,
         )?;
         let location = format!("s3://{bucket}/{prefix}");
+        Self::embedded(
+            py,
+            store,
+            prefix,
+            create,
+            default_branch,
+            committer,
+            location,
+        )
+    }
+
+    /// Open (or, with `create=True`, create) a repository in an Azure Blob
+    /// Storage / ADLS Gen2 container under `prefix`.
+    ///
+    /// Unset arguments fall back to the standard `AZURE_*` environment
+    /// variables: `AZURE_STORAGE_ACCOUNT_NAME`, and workload identity
+    /// (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_FEDERATED_TOKEN_FILE`),
+    /// a client secret, a SAS, a key, or managed identity.
+    /// `use_emulator=True` targets Azurite.
+    #[staticmethod]
+    #[pyo3(signature = (
+        container, prefix, *, create = false, account = None, access_key = None,
+        use_emulator = false, default_branch = "main", committer = "ledgers"
+    ))]
+    #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
+    fn azure(
+        py: Python<'_>,
+        container: &str,
+        prefix: &str,
+        create: bool,
+        account: Option<&str>,
+        access_key: Option<&str>,
+        use_emulator: bool,
+        default_branch: &str,
+        committer: &str,
+    ) -> PyResult<Self> {
+        let store = azure_store(container, account, access_key, use_emulator)?;
+        let location = format!("az://{container}/{prefix}");
         Self::embedded(
             py,
             store,
@@ -790,6 +853,32 @@ impl Catalog {
             prefix,
             committer,
             format!("s3://{bucket}/{prefix}"),
+        ))
+    }
+
+    /// A catalog in an Azure Blob Storage / ADLS Gen2 container under `prefix`.
+    ///
+    /// Unset arguments fall back to the standard `AZURE_*` environment
+    /// variables (see `Repository.azure`).
+    #[staticmethod]
+    #[pyo3(signature = (
+        container, prefix = "", *, account = None, access_key = None,
+        use_emulator = false, committer = "ledgers"
+    ))]
+    fn azure(
+        container: &str,
+        prefix: &str,
+        account: Option<&str>,
+        access_key: Option<&str>,
+        use_emulator: bool,
+        committer: &str,
+    ) -> PyResult<Self> {
+        let store = azure_store(container, account, access_key, use_emulator)?;
+        Ok(Self::embedded(
+            store,
+            prefix,
+            committer,
+            format!("az://{container}/{prefix}"),
         ))
     }
 

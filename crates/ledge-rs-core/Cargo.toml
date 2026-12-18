@@ -14,6 +14,8 @@ categories.workspace = true
 default = []
 ## S3 support (AWS S3 and S3-compatible stores such as RustFS).
 s3 = ["object_store/aws"]
+## Azure Blob Storage / ADLS Gen2 support (and the Azurite emulator).
+azure = ["object_store/azure"]
 
 [dependencies]
 async-trait = "0.1"
@@ -34,6 +36,14 @@ required-features = ["s3"]
 [[example]]
 name = "roundtrip"
 required-features = ["s3"]
+
+[[test]]
+name = "s3"
+required-features = ["s3"]
+
+[[test]]
+name = "azure"
+required-features = ["azure"]
 
 [dev-dependencies]
 rand = "0.9"
