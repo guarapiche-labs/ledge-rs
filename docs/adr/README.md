@@ -1,5 +1,7 @@
 # Architecture decision records
 
+**ADRs vs design notes.** An ADR records **one decision as it was made**: the context at the time, the choice, the alternatives and the consequences. It is immutable once accepted; a later change of mind is a new ADR that supersedes it. A [design note](../design/README.md) describes **how a topic works now** and is kept up to date as the project changes. Write an ADR when a choice needs to be pinned down and explained (licenses, security trade-offs, roles); keep the evolving detail in the design note.
+
 One file per decision: `NNNN-short-title.md`, numbered in order and never renumbered. Status is one of **Proposed**, **Accepted**, **Superseded by NNNN** or **Rejected**. To change an accepted decision, write a new ADR that supersedes it.
 
 Write new ADRs as `- **Status:** Proposed`, with a matching `Proposed` row below. **Don't mark them accepted by hand:** when an approver (repository variable `ADR_APPROVERS`, default `gfvioli`) approves the pull request, the [ADR status workflow](../../.github/workflows/adr-accept.yml) changes the status to `Accepted (date, approver; #PR)`, updates this table and pushes the commit to the PR. If the PR is merged first, the same commit lands on `main`.
