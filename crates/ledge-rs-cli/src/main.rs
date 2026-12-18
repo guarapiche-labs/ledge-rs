@@ -144,6 +144,10 @@ enum Cmd {
         /// One line per commit.
         #[arg(long)]
         oneline: bool,
+        /// Only commits that changed this path (after `--`): a file, and the
+        /// directory `<path>/`; with a trailing `/`, only the directory.
+        #[arg(last = true, value_name = "PATH")]
+        path: Option<String>,
     },
     /// Show one commit.
     Show { reference: String },
@@ -806,8 +810,12 @@ async fn run(cli: Cli) -> Result<(), Failure> {
             reference,
             max_count,
             oneline,
+            path,
         } => {
-            let log = r.log(&reference, max_count).await?;
+            let log = match &path {
+                Some(path) => r.history(&reference, path, max_count).await?,
+                None => r.log(&reference, max_count).await?,
+            };
             if json_out {
                 let v: Vec<_> = log
                     .iter()

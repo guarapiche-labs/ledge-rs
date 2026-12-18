@@ -13,3 +13,4 @@ The **Sources** section is required. It is how ledge-rs shows that its behavior 
 | [0005](0005-rbac.md) | Authorization (RBAC): roles, scopes, enforcement | Draft: plan |
 | [0006](0006-filesystem-operations.md) | Filesystem operations: metadata-only copy, move, recursive delete, directory listing | Implemented |
 | [0007](0007-fsck.md) | `ledge fsck`: integrity checking of refs, commits, trees, staging and data | Implemented |
+| [0008](0008-path-history.md) | Path history: which commits changed a file or directory (`log -- path`) | Implemented |

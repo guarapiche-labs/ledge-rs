@@ -32,8 +32,9 @@ pub use id::{CommitId, TreeId};
 pub use local::LocalStore;
 pub use model::{BranchState, Commit, RepoConfig};
 pub use repo::{
-    CopyOptions, DataCheck, FsckOptions, FsckProblem, FsckReport, GcOptions, GcReport, Listing,
-    MergeOptions, MergeStrategy, ObjectOptions, ProblemKind, RepoOptions, Repository, ResetScope,
+    CopyOptions, DataCheck, FsckOptions, FsckProblem, FsckReport, GcOptions, GcReport, HistoryPage,
+    Listing, MergeOptions, MergeStrategy, ObjectOptions, ProblemKind, RepoOptions, Repository,
+    ResetScope,
 };
 pub use store::{Stats, Store};
 pub use tree::{Change, Child, TreeConfig, Trees};

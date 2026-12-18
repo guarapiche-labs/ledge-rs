@@ -179,6 +179,24 @@ async fn run_branch_workflow_over_http() {
         .await;
     assert_eq!(log2["commits"][0]["message"], "Repository created");
     assert_eq!(log2["next"], Value::Null);
+    // path filter: only the commits that changed the path, same cursor
+    let (_, h) = s
+        .get("/api/v1/repos/sales/refs/main/log?path=out/2026/a.csv&limit=1")
+        .await;
+    assert_eq!(h["commits"].as_array().unwrap().len(), 1);
+    assert_eq!(h["commits"][0]["id"], m["id"], "the merge brought it in");
+    let (_, h2) = s
+        .get(&format!(
+            "/api/v1/repos/sales/refs/main/log?path=out/2026/a.csv&limit=1&after={}",
+            h["next"].as_str().unwrap()
+        ))
+        .await;
+    assert_eq!(h2["commits"], json!([]), "created before the file existed");
+    assert_eq!(h2["next"], Value::Null);
+    let (_, none) = s.get("/api/v1/repos/sales/refs/main/log?path=nope").await;
+    assert_eq!(none["commits"], json!([]));
+    let (st, _) = s.get("/api/v1/repos/sales/refs/main/log?path=%2Fabs").await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "invalid path");
     let (_, rp) = s.get("/api/v1/repos/sales/refs/main%5E2").await;
     assert_eq!(rp["commit"], c["id"], "main^2 is the run commit");
     let (_, shown) = s

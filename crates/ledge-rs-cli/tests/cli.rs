@@ -77,6 +77,37 @@ fn run_branch_workflow() {
     assert_eq!(json[0]["commit"]["metadata"]["run"], "1");
 }
 
+/// Path history (design 0008): `ledge log <ref> -- <path>`.
+#[test]
+fn log_of_a_path() {
+    let r = Repo::new();
+    r.put("main", "a.csv", "1");
+    r.ok(&["commit", "main", "-m", "add a"]);
+    r.put("main", "b.csv", "1");
+    r.ok(&["commit", "main", "-m", "add b"]);
+    r.put("main", "a.csv", "2");
+    r.ok(&["commit", "main", "-m", "change a"]);
+    let messages = |args: &[&str]| -> Vec<String> {
+        r.ok(args)
+            .lines()
+            .map(|l| l.split_once(' ').unwrap().1.to_owned())
+            .collect()
+    };
+    assert_eq!(
+        messages(&["log", "--oneline", "main", "--", "a.csv"]),
+        ["change a", "add a"]
+    );
+    assert_eq!(messages(&["log", "--oneline", "--", "b.csv"]), ["add b"]);
+    assert_eq!(
+        messages(&["log", "--oneline", "-n", "1", "main", "--", "a.csv"]),
+        ["change a"]
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(&r.ok(&["--json", "log", "main", "--", "b.csv"])).unwrap();
+    assert_eq!(json.as_array().unwrap().len(), 1);
+    assert_eq!(json[0]["commit"]["message"], "add b");
+}
+
 /// Filesystem operations (design 0006): cp, mv, rm -r, one-level ls.
 #[test]
 fn copy_move_and_recursive_delete() {

@@ -44,6 +44,14 @@ pub trait Repo: Send + Sync + std::fmt::Debug {
     async fn commit_info(&self, id: CommitId) -> Result<Commit>;
     /// First-parent history, newest first.
     async fn log(&self, reference: &str, limit: usize) -> Result<Vec<(CommitId, Commit)>>;
+    /// First-parent commits that changed `path` (a file, and the directory
+    /// `path/`; with a trailing `/` only the directory), newest first.
+    async fn history(
+        &self,
+        reference: &str,
+        path: &str,
+        limit: usize,
+    ) -> Result<Vec<(CommitId, Commit)>>;
 
     /// Write an object on a branch (uncommitted).
     async fn put(
@@ -171,6 +179,14 @@ impl Repo for Repository {
     }
     async fn log(&self, reference: &str, limit: usize) -> Result<Vec<(CommitId, Commit)>> {
         Repository::log(self, reference, limit).await
+    }
+    async fn history(
+        &self,
+        reference: &str,
+        path: &str,
+        limit: usize,
+    ) -> Result<Vec<(CommitId, Commit)>> {
+        Repository::history(self, reference, path, limit).await
     }
     async fn put(
         &self,

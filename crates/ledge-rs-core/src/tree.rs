@@ -700,6 +700,56 @@ impl Trees {
         }
         Ok(out)
     }
+
+    /// `true` if any entry under `prefix` differs between the two trees
+    /// (by [`Entry::same_as`], so re-uploading identical bytes is no change).
+    ///
+    /// Compares the ids of the leaves that cover the prefix's key range, so
+    /// an unchanged directory costs no leaf reads; only when those leaves
+    /// differ (a change inside the range, or next to it in a shared leaf) are
+    /// they loaded and their entries in the range compared.
+    pub async fn prefix_changed(&self, left: TreeId, right: TreeId, prefix: &str) -> Result<bool> {
+        if left == right {
+            return Ok(false);
+        }
+        let (lr, rr) = futures::try_join!(self.leaf_refs(left), self.leaf_refs(right))?;
+        let covering = |refs: &[ChildRef]| -> Vec<TreeId> {
+            let start = refs.partition_point(|c| c.last_key.as_str() < prefix);
+            refs[start..]
+                .iter()
+                .take_while({
+                    // every leaf up to (and including) the first one that ends past the range
+                    let mut done = false;
+                    move |c| {
+                        let take = !done;
+                        done = !c.last_key.starts_with(prefix) && c.last_key.as_str() > prefix;
+                        take
+                    }
+                })
+                .map(|c| c.id)
+                .collect()
+        };
+        let (lc, rc) = (covering(&lr), covering(&rr));
+        if lc == rc {
+            return Ok(false);
+        }
+        let (ln, rn) = futures::try_join!(self.load_many(lc), self.load_many(rc))?;
+        let in_range = |nodes: &[Arc<Node>]| -> Vec<(String, Entry)> {
+            nodes
+                .iter()
+                .flat_map(|n| match &**n {
+                    Node::Leaf(e) => e.clone(),
+                    Node::Inner { .. } => Vec::new(),
+                })
+                .filter(|(k, _)| k.starts_with(prefix))
+                .collect()
+        };
+        let (a, b) = (in_range(&ln), in_range(&rn));
+        Ok(a.len() != b.len()
+            || a.iter()
+                .zip(&b)
+                .any(|((ka, ea), (kb, eb))| ka != kb || !ea.same_as(eb)))
+    }
 }
 
 /// Merge sorted `changes` into sorted `entries`, appending the result to `out`.

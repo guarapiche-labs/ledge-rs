@@ -509,6 +509,25 @@ impl Repo for RemoteRepository {
         .collect()
     }
 
+    async fn history(
+        &self,
+        reference: &str,
+        path: &str,
+        limit: usize,
+    ) -> Result<Vec<(CommitId, Commit)>> {
+        let page = limit.clamp(1, 1000).to_string();
+        self.pages(
+            &["refs", reference, "log"],
+            "commits",
+            &[("limit", page), ("path", path.to_owned())],
+            limit,
+        )
+        .await?
+        .iter()
+        .map(commit_from)
+        .collect()
+    }
+
     async fn put(
         &self,
         branch: &str,

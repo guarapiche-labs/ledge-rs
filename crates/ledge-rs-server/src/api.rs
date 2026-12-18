@@ -1122,14 +1122,6 @@ pub(crate) async fn upload(
 
 // ---- history and inspection ---------------------------------------------------------
 
-/// Pagination.
-#[derive(Deserialize, IntoParams)]
-#[into_params(parameter_in = Query)]
-pub(crate) struct Page {
-    limit: Option<usize>,
-    after: Option<String>,
-}
-
 #[utoipa::path(
     get,
     path = "/api/v1/repos/{repo}/refs/{reference}",
@@ -1169,45 +1161,67 @@ pub(crate) async fn show_commit(
     Ok(Json(commit_json(id, &r.commit_info(id).await?)))
 }
 
+/// Log query: pagination, and an optional path filter.
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct LogQuery {
+    /// Page size (default 50, at most 1000).
+    limit: Option<usize>,
+    /// Cursor: the `next` value of the previous page.
+    after: Option<String>,
+    /// Only commits that changed this path: a file, and the directory
+    /// `path/` (like a git pathspec); with a trailing `/`, only the directory.
+    path: Option<String>,
+}
+
+/// Commits a filtered log page examines at most. A page may hold fewer than
+/// `limit` commits (even none) and still have a `next` cursor.
+const HISTORY_SCAN: usize = 10_000;
+
 #[utoipa::path(
     get,
     path = "/api/v1/repos/{repo}/refs/{reference}/log",
     tag = "history",
     operation_id = "log",
-    summary = "First-parent history, newest first, paginated (`reader`)",
-    params(("repo" = String, Path, description = "Repository name"), ("reference" = String, Path, description = "Ref expression: branch, tag, commit id or unique prefix, `main~2`, `main^2`"), Page),
+    summary = "First-parent history, newest first, paginated; optionally only the commits that changed a path (`reader`)",
+    params(("repo" = String, Path, description = "Repository name"), ("reference" = String, Path, description = "Ref expression: branch, tag, commit id or unique prefix, `main~2`, `main^2`"), LogQuery),
     responses((status = 200, description = "A page of commits", body = crate::openapi::LogPage))
 )]
 pub(crate) async fn log(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path((repo, reference)): Path<(String, String)>,
-    Query(q): Query<Page>,
+    Query(q): Query<LogQuery>,
 ) -> ApiResult<Json<Value>> {
     need(&s, &p, &repo, Role::Reader).await?;
     let r = s.catalog.get(&repo).await?;
     let limit = q.limit.unwrap_or(50).clamp(1, 1000);
-    // Cursor: continue from the first parent of the last commit returned.
+    // Cursor: continue from the first parent of the last commit examined.
     let start = match &q.after {
         Some(after) => format!("{after}~1"),
         None => reference.clone(),
     };
-    let commits = match r.log(&start, limit + 1).await {
-        Ok(c) => c,
-        Err(Error::NotFound(_)) if q.after.is_some() => Vec::new(), // past the root
-        Err(e) => return Err(e.into()),
-    };
-    let more = commits.len() > limit;
-    let page: Vec<Value> = commits
-        .iter()
-        .take(limit)
-        .map(|(id, c)| commit_json(*id, c))
-        .collect();
-    let next = if more {
-        commits.get(limit - 1).map(|(id, _)| id.to_string())
+    let past_root = |e: &Error| q.after.is_some() && matches!(e, Error::NotFound(_));
+    let (commits, next) = if let Some(path) = &q.path {
+        match r.history_page(&start, path, limit, HISTORY_SCAN).await {
+            Ok(page) => (page.commits, page.next.map(|id| id.to_string())),
+            Err(e) if past_root(&e) => (Vec::new(), None),
+            Err(e) => return Err(e.into()),
+        }
     } else {
-        None
+        let commits = match r.log(&start, limit + 1).await {
+            Ok(c) => c,
+            Err(e) if past_root(&e) => Vec::new(),
+            Err(e) => return Err(e.into()),
+        };
+        let next = if commits.len() > limit {
+            commits.get(limit - 1).map(|(id, _)| id.to_string())
+        } else {
+            None
+        };
+        (commits.into_iter().take(limit).collect(), next)
     };
+    let page: Vec<Value> = commits.iter().map(|(id, c)| commit_json(*id, c)).collect();
     Ok(Json(json!({"commits": page, "next": next})))
 }
 

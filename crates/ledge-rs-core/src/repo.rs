@@ -34,9 +34,11 @@ use crate::tree::{Change, TreeConfig, Trees};
 mod fs;
 mod fsck;
 mod gc;
+mod history;
 pub use fs::{CopyOptions, Listing};
 pub use fsck::{DataCheck, FsckOptions, FsckProblem, FsckReport, ProblemKind};
 pub use gc::{GcOptions, GcReport};
+pub use history::HistoryPage;
 
 const FORMAT: u32 = 1;
 const REPO_KEY: &str = "_ledge/repo.json";

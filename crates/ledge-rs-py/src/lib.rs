@@ -773,14 +773,20 @@ impl Repository {
     }
 
     /// First-parent history: list of dicts with `id`, `message`, `parents`, `committer`, `author`, `time_ms`, `metadata`.
-    #[pyo3(signature = (reference, limit = 100))]
+    /// With `path`, only the commits that changed it (a file, and the directory
+    /// `path/`; with a trailing `/`, only the directory).
+    #[pyo3(signature = (reference, limit = 100, *, path = None))]
     fn log<'py>(
         &self,
         py: Python<'py>,
         reference: &str,
         limit: usize,
+        path: Option<&str>,
     ) -> PyResult<Vec<Bound<'py, PyDict>>> {
-        let commits = block(py, self.inner.log(reference, limit))?;
+        let commits = match path {
+            Some(path) => block(py, self.inner.history(reference, path, limit))?,
+            None => block(py, self.inner.log(reference, limit))?,
+        };
         commits
             .into_iter()
             .map(|(id, c)| {

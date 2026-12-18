@@ -74,6 +74,20 @@ def test_put_get_commit_and_isolation(repo: ledgers.Repository) -> None:
     assert repo.get("main", "missing") is None
 
 
+def test_log_of_a_path(repo: ledgers.Repository) -> None:
+    """Path history (design 0008): only the commits that changed the path."""
+    repo.put("main", "data/a.csv", b"1")
+    repo.commit("main", "add a")
+    repo.put("main", "b.txt", b"1")
+    repo.commit("main", "add b")
+    repo.put("main", "data/a.csv", b"2")
+    repo.commit("main", "change a")
+    assert [c["message"] for c in repo.log("main", path="data/a.csv")] == ["change a", "add a"]
+    assert [c["message"] for c in repo.log("main", path="data/")] == ["change a", "add a"]
+    assert [c["message"] for c in repo.log("main", 1, path="data")] == ["change a"]
+    assert repo.log("main", path="nope") == []
+
+
 def test_run_branch_pattern(repo: ledgers.Repository) -> None:
     """Milestone 1: a run writes to its own branch; only a successful run is merged, as one commit."""
     before = len(repo.log("main"))

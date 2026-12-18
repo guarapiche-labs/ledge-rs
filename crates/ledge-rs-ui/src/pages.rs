@@ -736,40 +736,29 @@ pub(crate) async fn log(
     )
 }
 
-/// Versions of one file: every commit (in the last 200) that changed it.
+/// Versions of one file: the commits that changed it (core `history`).
 pub(crate) async fn history(
     State(ui): St,
     who: Who,
     Path(name): Path<String>,
     Query(q): Query<RefPath>,
 ) -> UiResult<Markup> {
-    const DEPTH: usize = 200;
+    const VERSIONS: usize = 100;
     let r = src(&ui, &who).repo(&name).await?;
     let reference = q.reference.unwrap_or_else(|| r.default_branch().to_owned());
-    let commits = r.log(&reference, DEPTH).await?;
-    // (commit, entry at that commit), newest first, keeping only commits where it changed.
+    // (commit, entry at that commit; None if the commit deleted it), newest first.
     let mut versions: Vec<(CommitId, Commit, Option<Entry>)> = Vec::new();
-    let mut states = Vec::with_capacity(commits.len());
-    for (id, c) in commits {
+    for (id, c) in r.history(&reference, &q.path, VERSIONS).await? {
         let e = r.stat(&id.to_string(), &q.path).await?;
-        states.push((id, c, e));
-    }
-    for i in 0..states.len() {
-        let older = states.get(i + 1).map(|s| &s.2);
-        let here = &states[i].2;
-        let changed = match (here, older) {
-            (Some(a), Some(Some(b))) => !a.same_as(b),
-            (None, Some(None) | None) => false,
-            _ => true,
-        };
-        if changed {
-            versions.push(states[i].clone());
-        }
+        versions.push((id, c, e));
     }
     let tabular = sql::format_of(&q.path).is_some();
     let body = html! {
         h1.mono { (q.path) }
-        p.sub { "versions on " b.mono { (reference) } " · " b { (versions.len()) } " changes in the last " (states.len()) " commits" }
+        p.sub {
+            "versions on " b.mono { (reference) } " · " b { (versions.len()) } " changes"
+            @if versions.len() == VERSIONS { " (the newest " (VERSIONS) ")" }
+        }
         div.panel {
             @if versions.is_empty() { div.empty { "No committed versions in this range." } } @else {
                 table.grid {
@@ -777,7 +766,9 @@ pub(crate) async fn history(
                     tbody {
                         @for (i, (id, c, e)) in versions.iter().enumerate() {
                             @let id = id.to_string();
-                            @let prev = versions.get(i + 1).map(|v| v.0.to_string());
+                            // the previous version, or (oldest shown) the commit before this one
+                            @let prev = versions.get(i + 1).map(|v| v.0.to_string())
+                                .or_else(|| c.parents.first().map(ToString::to_string));
                             tr {
                                 td { a.sha href=(ui.commit_url(&name, &id)) { (short(&id)) } }
                                 td { (c.message) }

@@ -128,6 +128,12 @@ async fn suite(r: Arc<dyn Repo>) {
     assert_eq!(log.len(), 2);
     assert_eq!(log[0].0, m);
     assert_eq!(log[0].1.parents.len(), 2);
+    // path history: first-parent, so the merge is what changed main's data/
+    let path_log = r.history("main", "data/b.csv", 10).await.unwrap();
+    assert_eq!(path_log.iter().map(|x| x.0).collect::<Vec<_>>(), vec![m]);
+    let path_log = r.history("main^2", "data", 10).await.unwrap();
+    assert_eq!(path_log[0].0, c1);
+    assert_eq!(r.history("main", "nope/", 10).await.unwrap(), vec![]);
     assert!(matches!(
         r.merge("run", "main", &MergeOptions::default(), None)
             .await

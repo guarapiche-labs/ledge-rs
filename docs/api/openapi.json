@@ -1969,7 +1969,7 @@
         "tags": [
           "history"
         ],
-        "summary": "First-parent history, newest first, paginated (`reader`)",
+        "summary": "First-parent history, newest first, paginated; optionally only the commits that changed a path (`reader`)",
         "operationId": "log",
         "parameters": [
           {
@@ -1993,6 +1993,7 @@
           {
             "name": "limit",
             "in": "query",
+            "description": "Page size (default 50, at most 1000).",
             "required": false,
             "schema": {
               "type": "integer",
@@ -2002,6 +2003,16 @@
           {
             "name": "after",
             "in": "query",
+            "description": "Cursor: the `next` value of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "description": "Only commits that changed this path: a file, and the directory\n`path/` (like a git pathspec); with a trailing `/`, only the directory.",
             "required": false,
             "schema": {
               "type": "string"
