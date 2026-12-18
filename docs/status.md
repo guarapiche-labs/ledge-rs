@@ -60,17 +60,85 @@ ledge-rs is a clean-room, permissively licensed (MIT OR Apache-2.0) reimplementa
 
 ## Session 2 (2026-12-18)
 
-Gian reprioritised: UI and Python demo first, then storage protection and RBAC. Items (a)–(c) below moved back a session.
+Gian reprioritised at the start: **web UI and a Python demo first**, then **storage protection** and an **RBAC plan**. Items (a)–(c) in section 4 moved back.
+
+### PRs
 
 | PR | What | State |
 | --- | --- | --- |
-| #15 | `Catalog` in core; `ledgers.Catalog` (bronze/silver/gold); marimo demo `examples/python/demo.py` | open |
-| #16 (stacked on #15) | Web UI `ledge-rs-ui` ([design 0003](design/0003-web-ui.md)): browse, git-style + row diffs, file history, SQL (DataFusion); `/ui` on the server, `ledge ui` locally | open |
-| this PR | [0004 storage protection](design/0004-storage-protection.md) and [0005 RBAC plan](design/0005-rbac.md) (drafts) | open |
+| #15 | Multi-repository catalogs and the Python demo | open |
+| #16 (stacked on #15) | Web UI, plus a build fix | open |
+| #17 (this PR) | Design drafts 0004 (storage protection) and 0005 (RBAC), and this status update | open |
 
-Decisions: marimo for the demo (Jupyter later); "approve" is a demo button until real pull requests exist; UI is server-rendered Rust without JavaScript and read-only; DataFusion for SQL (see the discussion in the PR).
+### What was built
 
-**Local builds:** with DataFusion in the workspace, `cargo test --workspace` with all 8 jobs ran out of memory on a 14 GB machine. Use `CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo test -j 3 --workspace`.
+**Catalog and Python (#15)**
+- `Catalog` moved from `ledge-rs-server` to `ledge-rs-core`, with `with_committer`. One storage root holds many repositories at `<root>/repos/<name>/`; listing that prefix is the catalog.
+- **Answer to "several repos in one instance?"** The server already had this. Python now has it too.
+- Python `ledgers.Catalog`:
+  - opened with `in_memory` / `local` / `s3` / `connect`;
+  - methods `repos()`, `create_repo()`, `repo()`, `delete_repo()` and `in`;
+  - the same API embedded and over HTTP;
+  - a directory created here is exactly what `ledge-server --storage <dir>` and `ledge ui` serve.
+- `examples/python/demo.py`, a marimo notebook:
+  1. bronze/silver/gold repos;
+  2. an initial load through a branch, because `main` is protected;
+  3. a branch with a new file plus added and deleted rows;
+  4. file- and row-level diffs (Polars);
+  5. an **Approve & merge** button.
+
+  It also runs as a script. CI runs it (`tests/test_demo.py`) and runs `marimo check` on it.
+
+**Web UI (#16, [design 0003](design/0003-web-ui.md))**
+- New crate `ledge-rs-ui`: server-rendered Rust (`maud`), no JavaScript, look inspired by rivers (our own CSS).
+- Pages: repositories, branches, files, file view, download, commits, commit, compare, **file history**, SQL.
+- **Diffs:**
+  - unified text diffs;
+  - **multiset row diffs** for CSV/TSV/Parquet/JSON lines (duplicates numbered before `EXCEPT`, because DataFusion's `EXCEPT ALL` dropped duplicates);
+  - a size summary for binaries.
+- **SQL:** Apache DataFusion, behind the default `sql` feature.
+  - Clicking a tabular file runs `SELECT * FROM <table> LIMIT 20`.
+  - The ref accepts any expression (`main~3`, a commit id).
+  - Read-only: one `SELECT`/`WITH`/`EXPLAIN`; DDL, DML, `COPY` and `SET` are rejected (tested).
+  - Capped at 512 MiB memory, 256 MiB input and 1,000 rows.
+- **Pipeline runs:** the file view and SQL tables show **when a file was last committed** and by which commit. The history page lists each version, with "Query" at that version and "Diff vs previous".
+- **Server (`/ui`):**
+  - sign-in with an access key or OIDC token;
+  - a signed `HttpOnly` / `SameSite=Strict` / `Secure` session cookie (`LEDGE_SESSION_KEY`, 8 h);
+  - the redirect after sign-in stays inside `/ui`;
+  - the cookie is not an API credential.
+- **CLI:** `ledge --repo <dir|s3://…> ui` serves one repository or a catalog locally.
+- **Build fix:** dependencies are built without debug info (`[profile.dev.package."*"] debug = false`). With full debug info, DataFusion filled the CI runner disk ("No space left on device") and needed more than 14 GB of RAM to link locally (that crashed the session). `target/` went from ~56 GB to ~5 GB, and a full test run now peaks at about 2 GB.
+
+**Security design (#17, drafts for review)**
+- [0004 storage protection](design/0004-storage-protection.md): five layers.
+  - **Principle:** storage only sees ledge's own identity, so author and committer are ledge-internal and must be tamper-evident.
+  - **Layer 1, isolation:** a deny-all-but-ledge bucket policy, KMS, an SCP; on Azure, shared keys off, deny assignments and PIM.
+  - **Layer 2, immutability:** Object Lock / immutable blobs on the write-once prefixes; refs rely on versioning.
+  - **Layer 3, detection:** `ledge fsck`.
+  - **Layer 4, attribution:** signed commits, principal/policy MACs, an audit log.
+  - **Layer 5, recovery:** cross-account replication.
+  - **lakeFS** (from its public install docs) leaves this to cloud IAM.
+- [0005 RBAC plan](design/0005-rbac.md):
+  - roles reader/writer/maintainer/admin, granted to users, OIDC groups and service principals, globally or per repository (globs);
+  - a single `authorize()` with a route-coverage test;
+  - merging into protected branches requires maintainer (the hook for pull requests);
+  - six steps and four open questions.
+
+### Decisions
+
+- **Demo:** marimo (Jupyter version in the backlog). "Approve" is a notebook button until real pull requests exist.
+- **UI:**
+  - server-rendered Rust, no JavaScript; Leptos/WASM (as in rivers) only if interactivity needs it;
+  - **read-only** until RBAC and CSRF tokens exist;
+  - the server serves it by default (`LEDGE_UI=true`).
+- **SQL engine:** DataFusion. It is heavy to build but light to run, and it is the route to Delta (delta-rs is built on it) and Iceberg (iceberg-rust integrates with it). It stays behind the `sql` feature. See the comparison in the session discussion and the #16 description.
+- **Storage access:** only ledge's identity talks to storage. Attribution is ledge's job, which makes **RBAC and storage protection P1**.
+
+### Open questions for Gian
+
+- The four RBAC questions at the end of [0005](design/0005-rbac.md).
+- Backlog tracking: keep it in this file, or move actionable items to GitHub Issues + a Project?
 
 ## 4. Planned items (from session 1, now after RBAC/storage work)
 
