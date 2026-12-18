@@ -1,0 +1,192 @@
+{
+  "version": "1",
+  "metadata": {
+    "marimo_version": "0.26.1",
+    "script_metadata_hash": "348281b162d35e8e513abafef7410b41"
+  },
+  "cells": [
+    {
+      "id": "Hbol",
+      "code_hash": "6014bece8300036def1aa2aae9c0db67",
+      "outputs": [
+        {
+          "type": "data",
+          "data": {
+            "text/markdown": "<span class=\"markdown prose dark:prose-invert contents\"><h1 id=\"ledgers-git-for-your-data-lake\">ledgers: Git for your data lake</h1>\n<span class=\"paragraph\">This notebook walks through the everyday loop:</span>\n<ol>\n<li>create repositories, one per layer (<strong>bronze</strong>, <strong>silver</strong>, <strong>gold</strong>);</li>\n<li>load data into <code>main</code>;</li>\n<li>branch, then make two changes: <strong>a new file</strong>, and <strong>rows added and deleted</strong> in an existing file;</li>\n<li>review the diff, file by file and row by row;</li>\n<li><strong>approve</strong> and merge into <code>main</code>.</li>\n</ol>\n<span class=\"paragraph\">Everything runs in-process against a local directory. The same code works\nagainst S3 (<code>Catalog.s3</code>) or a ledge-server (<code>Catalog.connect</code>).</span></span>"
+          }
+        }
+      ],
+      "console": []
+    },
+    {
+      "id": "MJUe",
+      "code_hash": "6365d423da684ee1fec6d06f2fbf2516",
+      "outputs": [
+        {
+          "type": "data",
+          "data": {
+            "text/plain": ""
+          }
+        }
+      ],
+      "console": []
+    },
+    {
+      "id": "vblA",
+      "code_hash": "d1d3cbbdb81808de108f12f1b4b4b6d8",
+      "outputs": [
+        {
+          "type": "data",
+          "data": {
+            "text/plain": ""
+          }
+        }
+      ],
+      "console": []
+    },
+    {
+      "id": "bkHC",
+      "code_hash": "cdf8aa2431d3f2e34bad14cc0e399fe2",
+      "outputs": [
+        {
+          "type": "data",
+          "data": {
+            "text/markdown": "<span class=\"markdown prose dark:prose-invert contents\"><h2 id=\"1-one-catalog-many-repositories\">1. One catalog, many repositories</h2>\n<span class=\"paragraph\">The catalog in <code>/home/gfvioli/ledge-rs/demo-lake</code> holds <strong>bronze, gold, silver</strong>. Each one has its own\nbranches and history. Below, we work in <strong>silver</strong>.</span></span>"
+          }
+        }
+      ],
+      "console": []
+    },
+    {
+      "id": "lEQa",
+      "code_hash": "c2a05235937fa7f5a393962a9b6167b8",
+      "outputs": [
+        {
+          "type": "data",
+          "data": {
+            "text/plain": ""
+          }
+        }
+      ],
+      "console": []
+    },
+    {
+      "id": "PKri",
+      "code_hash": "9d70df1216ce03f9b2ce50b0c2d2465b",
+      "outputs": [
+        {
+          "type": "data",
+          "data": {
+            "text/plain": ""
+          }
+        }
+      ],
+      "console": []
+    },
+    {
+      "id": "Xref",
+      "code_hash": "832b03cf9dcdecfc22072c330883ac93",
+      "outputs": [
+        {
+          "type": "data",
+          "data": {
+            "text/html": "<div style='display: flex;flex: 1;flex-direction: column;justify-content: flex-start;align-items: normal;flex-wrap: nowrap;gap: 0.5rem'><span class=\"markdown prose dark:prose-invert contents\"><h2 id=\"2-data-in-main\">2. Data in <code>main</code></h2>\n<span class=\"paragraph\">Commit <code>83f345b92c84</code>: <em>Initial load</em></span></span><marimo-ui-element object-id='Xref-0' random-id='db4d164f-fff6-75cb-83eb-7c3f2e81b5d3'><marimo-table data-initial-value='&#91;&#93;' data-label='null' data-data='&quot;&#91;{&#92;&quot;id&#92;&quot;:1,&#92;&quot;name&#92;&quot;:&#92;&quot;Ada&#92;&quot;,&#92;&quot;country&#92;&quot;:&#92;&quot;UK&#92;&quot;},{&#92;&quot;id&#92;&quot;:2,&#92;&quot;name&#92;&quot;:&#92;&quot;Grace&#92;&quot;,&#92;&quot;country&#92;&quot;:&#92;&quot;US&#92;&quot;},{&#92;&quot;id&#92;&quot;:3,&#92;&quot;name&#92;&quot;:&#92;&quot;Linus&#92;&quot;,&#92;&quot;country&#92;&quot;:&#92;&quot;FI&#92;&quot;},{&#92;&quot;id&#92;&quot;:4,&#92;&quot;name&#92;&quot;:&#92;&quot;Margaret&#92;&quot;,&#92;&quot;country&#92;&quot;:&#92;&quot;US&#92;&quot;},{&#92;&quot;id&#92;&quot;:5,&#92;&quot;name&#92;&quot;:&#92;&quot;Ken&#92;&quot;,&#92;&quot;country&#92;&quot;:&#92;&quot;US&#92;&quot;}&#93;&quot;' data-total-rows='5' data-total-columns='3' data-max-columns='50' data-banner-text='&quot;&quot;' data-pagination='false' data-page-size='10' data-field-types='&#91;&#91;&quot;id&quot;,&#91;&quot;integer&quot;,&quot;i64&quot;&#93;&#93;,&#91;&quot;name&quot;,&#91;&quot;string&quot;,&quot;str&quot;&#93;&#93;,&#91;&quot;country&quot;,&#91;&quot;string&quot;,&quot;str&quot;&#93;&#93;&#93;' data-show-filters='true' data-show-download='true' data-show-search='true' data-show-column-summaries='false' data-show-data-types='true' data-show-page-size-selector='false' data-show-column-explorer='true' data-show-chart-builder='true' data-row-headers='&#91;&#93;' data-hidden-columns='&#91;&#93;' data-has-stable-row-id='false' data-lazy='false' data-preload='false'></marimo-table></marimo-ui-element></div>"
+          }
+        }
+      ],
+      "console": []
+    },
+    {
+      "id": "SFPL",
+      "code_hash": "4b4fcb190a9b2528156c88c99ea4e403",
+      "outputs": [
+        {
+          "type": "data",
+          "data": {
+            "text/plain": ""
+          }
+        }
+      ],
+      "console": []
+    },
+    {
+      "id": "BYtC",
+      "code_hash": "9660d0ccff357cd5d9bf9e93c8958408",
+      "outputs": [
+        {
+          "type": "data",
+          "data": {
+            "text/markdown": "<span class=\"markdown prose dark:prose-invert contents\"><h2 id=\"3-changes-on-enrich-customers\">3. Changes on <code>enrich-customers</code></h2>\n<span class=\"paragraph\">Staged before the commit: <code>customers.csv</code> (changed), <code>regions.csv</code> (added).\nCommitted as <code>2a0dc9378582</code>. <code>main</code> has not changed.</span></span>"
+          }
+        }
+      ],
+      "console": []
+    },
+    {
+      "id": "RGSE",
+      "code_hash": "a18c5efe46d2284b983de14766f42210",
+      "outputs": [
+        {
+          "type": "data",
+          "data": {
+            "text/plain": ""
+          }
+        }
+      ],
+      "console": []
+    },
+    {
+      "id": "Kclp",
+      "code_hash": "1be6be8e16c101ce0ddc19f97161a5ed",
+      "outputs": [
+        {
+          "type": "data",
+          "data": {
+            "text/html": "<div style='display: flex;flex: 1;flex-direction: column;justify-content: flex-start;align-items: normal;flex-wrap: nowrap;gap: 0.5rem'><span class=\"markdown prose dark:prose-invert contents\"><h2 id=\"4-review-mainenrich-customers\">4. Review <code>main...enrich-customers</code></h2></span><marimo-ui-element object-id='Kclp-0' random-id='0afce582-6bd1-8e78-21ce-dc46ebb7a0c7'><marimo-table data-initial-value='&#91;&#93;' data-label='&quot;&#92;u003cspan class=&#92;&quot;markdown prose dark:prose-invert contents&#92;&quot;&#92;u003e&#92;u003cspan class=&#92;&quot;paragraph&#92;&quot;&#92;u003eFiles&#92;u003c/span&#92;u003e&#92;u003c/span&#92;u003e&quot;' data-data='&quot;&#91;{&#92;&quot;path&#92;&quot;:&#92;&quot;customers.csv&#92;&quot;,&#92;&quot;change&#92;&quot;:&#92;&quot;changed&#92;&quot;,&#92;&quot;rows&#92;&quot;:5},{&#92;&quot;path&#92;&quot;:&#92;&quot;regions.csv&#92;&quot;,&#92;&quot;change&#92;&quot;:&#92;&quot;added&#92;&quot;,&#92;&quot;rows&#92;&quot;:4}&#93;&quot;' data-total-rows='2' data-total-columns='3' data-max-columns='50' data-banner-text='&quot;&quot;' data-pagination='false' data-page-size='10' data-show-filters='false' data-show-download='true' data-show-search='true' data-show-column-summaries='false' data-show-data-types='true' data-show-page-size-selector='false' data-show-column-explorer='true' data-show-chart-builder='true' data-row-headers='&#91;&#93;' data-hidden-columns='&#91;&#93;' data-has-stable-row-id='false' data-lazy='false' data-preload='false'></marimo-table></marimo-ui-element><marimo-ui-element object-id='Kclp-3' random-id='224ec7c6-e7ef-8d86-414a-8b96ff7bebfa'><marimo-tabs data-initial-value='&quot;&quot;' data-label='null' data-tabs='&#91;&quot;&#92;u003cspan class=&#92;&quot;markdown prose dark:prose-invert contents&#92;&quot;&#92;u003e&#92;u003cspan class=&#92;&quot;paragraph&#92;&quot;&#92;u003ecustomers.csv&#92;u003c/span&#92;u003e&#92;u003c/span&#92;u003e&quot;,&quot;&#92;u003cspan class=&#92;&quot;markdown prose dark:prose-invert contents&#92;&quot;&#92;u003e&#92;u003cspan class=&#92;&quot;paragraph&#92;&quot;&#92;u003eregions.csv&#92;u003c/span&#92;u003e&#92;u003c/span&#92;u003e&quot;&#93;' data-orientation='&quot;horizontal&quot;'><div data-kind='tab'><marimo-ui-element object-id='Kclp-1' random-id='af270164-7529-28ef-6bab-564eb126102a'><marimo-table data-initial-value='&#91;&#93;' data-label='null' data-data='&quot;&#91;{&#92;&quot;&#92;&#92;u00b1&#92;&quot;:&#92;&quot;-&#92;&quot;,&#92;&quot;id&#92;&quot;:2,&#92;&quot;name&#92;&quot;:&#92;&quot;Grace&#92;&quot;,&#92;&quot;country&#92;&quot;:&#92;&quot;US&#92;&quot;},{&#92;&quot;&#92;&#92;u00b1&#92;&quot;:&#92;&quot;-&#92;&quot;,&#92;&quot;id&#92;&quot;:5,&#92;&quot;name&#92;&quot;:&#92;&quot;Ken&#92;&quot;,&#92;&quot;country&#92;&quot;:&#92;&quot;US&#92;&quot;},{&#92;&quot;&#92;&#92;u00b1&#92;&quot;:&#92;&quot;+&#92;&quot;,&#92;&quot;id&#92;&quot;:6,&#92;&quot;name&#92;&quot;:&#92;&quot;Barbara&#92;&quot;,&#92;&quot;country&#92;&quot;:&#92;&quot;US&#92;&quot;},{&#92;&quot;&#92;&#92;u00b1&#92;&quot;:&#92;&quot;+&#92;&quot;,&#92;&quot;id&#92;&quot;:7,&#92;&quot;name&#92;&quot;:&#92;&quot;Frances&#92;&quot;,&#92;&quot;country&#92;&quot;:&#92;&quot;US&#92;&quot;},{&#92;&quot;&#92;&#92;u00b1&#92;&quot;:&#92;&quot;+&#92;&quot;,&#92;&quot;id&#92;&quot;:8,&#92;&quot;name&#92;&quot;:&#92;&quot;Edsger&#92;&quot;,&#92;&quot;country&#92;&quot;:&#92;&quot;DE&#92;&quot;}&#93;&quot;' data-total-rows='5' data-total-columns='4' data-max-columns='50' data-banner-text='&quot;&quot;' data-pagination='false' data-page-size='10' data-field-types='&#91;&#91;&quot;\u00b1&quot;,&#91;&quot;string&quot;,&quot;str&quot;&#93;&#93;,&#91;&quot;id&quot;,&#91;&quot;integer&quot;,&quot;i64&quot;&#93;&#93;,&#91;&quot;name&quot;,&#91;&quot;string&quot;,&quot;str&quot;&#93;&#93;,&#91;&quot;country&quot;,&#91;&quot;string&quot;,&quot;str&quot;&#93;&#93;&#93;' data-show-filters='true' data-show-download='true' data-show-search='true' data-show-column-summaries='false' data-show-data-types='true' data-show-page-size-selector='false' data-show-column-explorer='true' data-show-chart-builder='true' data-row-headers='&#91;&#93;' data-hidden-columns='&#91;&#93;' data-has-stable-row-id='false' data-lazy='false' data-preload='false'></marimo-table></marimo-ui-element></div><div data-kind='tab'><marimo-ui-element object-id='Kclp-2' random-id='1babcb15-0e38-d98a-d3f2-da08a859eb8c'><marimo-table data-initial-value='&#91;&#93;' data-label='null' data-data='&quot;&#91;{&#92;&quot;country&#92;&quot;:&#92;&quot;UK&#92;&quot;,&#92;&quot;region&#92;&quot;:&#92;&quot;EMEA&#92;&quot;,&#92;&quot;&#92;&#92;u00b1&#92;&quot;:&#92;&quot;+&#92;&quot;},{&#92;&quot;country&#92;&quot;:&#92;&quot;US&#92;&quot;,&#92;&quot;region&#92;&quot;:&#92;&quot;AMER&#92;&quot;,&#92;&quot;&#92;&#92;u00b1&#92;&quot;:&#92;&quot;+&#92;&quot;},{&#92;&quot;country&#92;&quot;:&#92;&quot;FI&#92;&quot;,&#92;&quot;region&#92;&quot;:&#92;&quot;EMEA&#92;&quot;,&#92;&quot;&#92;&#92;u00b1&#92;&quot;:&#92;&quot;+&#92;&quot;},{&#92;&quot;country&#92;&quot;:&#92;&quot;DE&#92;&quot;,&#92;&quot;region&#92;&quot;:&#92;&quot;EMEA&#92;&quot;,&#92;&quot;&#92;&#92;u00b1&#92;&quot;:&#92;&quot;+&#92;&quot;}&#93;&quot;' data-total-rows='4' data-total-columns='3' data-max-columns='50' data-banner-text='&quot;&quot;' data-pagination='false' data-page-size='10' data-field-types='&#91;&#91;&quot;country&quot;,&#91;&quot;string&quot;,&quot;str&quot;&#93;&#93;,&#91;&quot;region&quot;,&#91;&quot;string&quot;,&quot;str&quot;&#93;&#93;,&#91;&quot;\u00b1&quot;,&#91;&quot;string&quot;,&quot;str&quot;&#93;&#93;&#93;' data-show-filters='true' data-show-download='true' data-show-search='true' data-show-column-summaries='false' data-show-data-types='true' data-show-page-size-selector='false' data-show-column-explorer='true' data-show-chart-builder='true' data-row-headers='&#91;&#93;' data-hidden-columns='&#91;&#93;' data-has-stable-row-id='false' data-lazy='false' data-preload='false'></marimo-table></marimo-ui-element></div></marimo-tabs></marimo-ui-element></div>"
+          }
+        }
+      ],
+      "console": []
+    },
+    {
+      "id": "emfo",
+      "code_hash": "050b66e4cfce09416b8a42be268ea188",
+      "outputs": [
+        {
+          "type": "data",
+          "data": {
+            "text/html": "<marimo-ui-element object-id='emfo-0' random-id='5d6c3c81-597a-acf2-5cb6-2e9aafe84c4b'><marimo-button data-initial-value='0' data-label='&quot;&#92;u003cspan class=&#92;&quot;markdown prose dark:prose-invert contents&#92;&quot;&#92;u003e&#92;u003cspan class=&#92;&quot;paragraph&#92;&quot;&#92;u003eApprove &amp;amp; merge into main&#92;u003c/span&#92;u003e&#92;u003c/span&#92;u003e&quot;' data-kind='&quot;success&quot;' data-disabled='false' data-full-width='false'></marimo-button></marimo-ui-element>"
+          }
+        }
+      ],
+      "console": []
+    },
+    {
+      "id": "Hstk",
+      "code_hash": "1561eb296b26c00e8fec0e05adac538d",
+      "outputs": [
+        {
+          "type": "data",
+          "data": {
+            "text/markdown": "<span class=\"markdown prose dark:prose-invert contents\"><span class=\"paragraph\"><em>Review the diff, then approve to merge.</em></span></span>"
+          }
+        }
+      ],
+      "console": []
+    },
+    {
+      "id": "nWHF",
+      "code_hash": "e096d43bd2087be573b2db2f4f30fb7c",
+      "outputs": [
+        {
+          "type": "error",
+          "ename": "ancestor-stopped",
+          "evalue": "This cell wasn't run because an ancestor was stopped with `mo.stop`: ",
+          "traceback": [],
+          "code": "mo.vstack(\n    [\n        mo.md(\"## 5. Merged: `main` history\"),\n        mo.ui.table(\n            [\n                {\n                    \"commit\": c[\"id\"][:12],\n                    \"message\": c[\"message\"],\n                    \"author\": c[\"author\"] or c[\"committer\"],\n                    \"committer\": c[\"committer\"],\n                }\n                for c in history\n            ],\n            selection=None,\n        ),\n        mo.ui.table(read_csv(silver.get(\"main\", \"customers.csv\")), selection=None, label=\"customers.csv on main\"),\n        mo.md(\n            f\"\"\"\n            Browse the lake: `ledge --repo {lake} ui`, then open\n            <http://127.0.0.1:8080/ui>. Time travel: `silver.get(\"main~1\", \"customers.csv\")`.\n            \"\"\"\n        ),\n    ]\n)"
+        }
+      ],
+      "console": []
+    }
+  ]
+}

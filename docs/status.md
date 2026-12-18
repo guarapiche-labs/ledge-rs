@@ -1,7 +1,7 @@
 # Project status and plan
 
 **Read this first** when starting a new session, then [AGENTS.md](../AGENTS.md) and [CLEAN_ROOM.md](../CLEAN_ROOM.md).
-Last updated: 2026-12-18 (end of session 2; RBAC, storage guide, CI fixes, OpenAPI).
+Last updated: 2026-12-18 (session 2, before a context restart). **After a restart, go straight to "Next: autonomous work queue".**
 
 **The backlog lives in [GitHub Issues](https://github.com/gfvioli/ledge-rs/issues)** (labels for priority, size and area; milestones for the roadmap). This file holds the narrative: state, decisions, working rules and session logs. See section 4.
 
@@ -88,6 +88,11 @@ Gian reprioritised at the start: **web UI and a Python demo first**, then **stor
 | #86 | CI: ADRs marked Accepted automatically on approval (#84) | open |
 | #87 | **OpenAPI 3.1** document (#19) | open |
 | (this PR) | Status for the end of session 2 | open |
+| #90 | Quickstart (`docs/quickstart.md`) and Python dependency management (`demo` extra, `dev` group, `uv.lock`) (#89, #93) | merged |
+| #92 | Storage isolation levels A/B/C (dedicated account, container/bucket, prefix) (#91) | merged |
+| #94 | ADRs vs design notes, written down | merged |
+| #96 | e2e flake: `curl \| grep -q` under pipefail (#95) | open |
+| (this PR) | Work queue for after the context restart; `scripts/board.py`; issues #97–#102 filed | open |
 
 **Backlog migration:** 17 labels (`P1`–`P3`, `size: S/M/L`, `area: …`, `decision`, `epic`), 4 milestones (v0.1–v0.4+), 53 issues (#19–#71) and 3 epics (#72–#74), later turned into GitHub **sub-issues**. New issues filed during the session: #80 (client error prefix), #81 (Azure storage), #83 (CI build time), #84 (ADR automation).
 
@@ -183,6 +188,58 @@ Gian reprioritised at the start: **web UI and a Python demo first**, then **stor
 - ~~Backlog tracking~~: decided. GitHub Issues, milestones and the planning board; `status.md` keeps the narrative.
 - Still open: org and going public (#24), publishing and first version (#25), presigned URLs (#26), legal review (#69). Is v0.1 too full for 2027-01-31? (26+ issues, including Azure #81.)
 
+## Next: autonomous work queue (session 2, after the context restart)
+
+**Read this section first after a context restart.** Gian is away for hours and asked the agent to work through this queue on its own. Each item is one issue → one PR, opened by the bot, **not merged** (Gian approves and merges). Work top to bottom; skip an item if it's blocked, and note why in the issue.
+
+### How to work (summary of the rules that matter here)
+1. **Start:** `git checkout main && git pull`, then a new branch per item. **No stacked PRs:** branch every PR from `main`. If two items touch the same files, finish and PR the first, then do unrelated items until it's merged, or put both in one PR if they're one change.
+2. **Claim the issue:** assign it to `gfvioli` (bot), comment that the agent took it, and `scripts/board.py status N "In progress"`.
+3. **Design first** for non-trivial behavior (`docs/design/`, with Sources). ADRs only for decisions that need pinning; write them as *Proposed* (approval accepts them automatically, #86).
+4. **Checks before every PR** (memory-safe on this 14 GB machine: always `-j 4`):
+   ```sh
+   cargo fmt --all && cargo clippy -j 4 --workspace --all-targets --all-features --locked -- -D warnings
+   cargo test -j 4 --workspace --all-features --locked
+   cargo deny check
+   python3 -m unittest discover -s tools/clean-room && python3 -m unittest discover -s tools/adr && python3 tools/clean-room/wall.py scan
+   uv sync --project crates/ledge-rs-py --extra demo && uv run --project crates/ledge-rs-py --no-sync pytest -q crates/ledge-rs-py/tests
+   ```
+   API changes: regenerate the OpenAPI snapshot (`LEDGE_UPDATE_OPENAPI=1 cargo test -p ledge-rs-server --test openapi`) and add rows to `crates/ledge-rs-server/tests/access.rs` (the route-coverage tests fail otherwise).
+5. **PR:** `GH_TOKEN=$(gh-app-token) gh pr create …` with a third-person body, absolute permalinks, "Decisions made during this PR", the clean-room attestation, and `Closes #n`. **Use quoted heredocs (`<<'EOF'`) for commit messages and PR bodies:** unquoted ones run backticks as commands (that has bitten twice).
+6. **New ideas and follow-ups** become issues (labels, milestone, `scripts/board.py add N P S [date]`), not edits here.
+7. **Don't merge, don't change `tools/clean-room/`, don't spend money, don't publish packages.** If something needs a decision, put the question in the issue and move on.
+
+### The queue
+**Watch first:** PR #96 (e2e metrics flake). Once merged, check that the `main` Kubernetes run **publishes an image** and that #77's license-label check passes. If not, fix it first (CI history: #83, #85, #95).
+
+| # | Issue | What | Notes |
+| --- | --- | --- | --- |
+| 1 | **#81** Azure storage | `az://` / `abfss://` locations via `object_store` azure; workload identity; verify conditional writes (ADR 0004) on Azurite in CI; Python `Catalog.azure`; chart values (with #34) | Biggest enterprise gap. Check the azure feature's licenses with `cargo deny`. The guide's Azure section (`securing-storage.md`, levels A/B) becomes real. |
+| 2 | **#98** Filesystem operations | metadata-only copy/move, recursive delete, delimiter listing, in core, API, CLI, Python | Touches `api.rs`: do it after #81's PR is open but before other API work. |
+| 3 | **#29** RBAC groups | read a configurable OIDC groups claim into `Principal.groups`; repository globs are already done | Small. Fake issuer in `tests/auth.rs`. Also keep groups in UI sessions. |
+| 4 | **#35** `ledge fsck` | verify commit and node ids, data presence (optionally re-hash), report; CronJob template | Design note first (part of 0004 layer 3). |
+| 5 | **#31** Signed commits, principal/policy MACs, audit log | design note first: key source (Kubernetes Secret now, KMS later), signature format inside the commit, verification in fsck and clients | Security: write an ADR (*Proposed*) for the signature scheme. Bigger item; split into PRs if needed. |
+| 6 | **#97** UI layout | propose the layout first (design 0003 update with sketches), implement after Gian's feedback | Gian is unhappy mainly with the layout. Don't build the full rework before he has seen the proposal; a design PR is the deliverable here. |
+| 7 | **#102** Path history in API/CLI/Python | core `history(ref, path)`; UI reuses it | Small. |
+| 8 | **#101** Row diffs in CLI and Python | move the row diff out of `ledge-rs-ui`; `ledge diff --rows`; `repo.diff_rows`; demo uses it | Watch build size: keep it behind the `sql` feature. |
+| 9 | **#34** Chart: workload identity values | IRSA / EKS Pod Identity / Azure WI annotations and labels | Pairs with #81. |
+| 10 | **#99** fsspec filesystem | `ledge://repo/ref/path` for pandas/Polars/PyArrow/DuckDB | After #98. |
+| 11 | **#80**, **#62**, **#61** | client error prefix; Renovate/Dependabot config (no paid apps); chart polish | Small fillers. Leave #23, #58, #61, #70, #20 for Mack if he's active (check assignees). |
+| 12 | **#100** Zero-copy import | design note first (external addresses, GC must never delete them, checksums) | Design PR only unless time is plenty. |
+
+**Not for this run (needs Gian):** #24 / #25 / #26 / #69 (decisions), #21 (release, needs #25), #36 Object Lock (validate after #81; costs nothing but touches retention semantics), #68 (Mack's access). And a **v0.1 scope review**: 25+ open issues for 2027-01-31; candidates to move to v0.2 are #36, #64, #58, #65. Ask, don't move.
+
+### Ideas beyond the queue (for Gian to prioritise; file as issues when agreed)
+- **Python data helpers:** `repo.read_table(ref, path)` / `write_table(branch, path, df)` returning Arrow/Polars/pandas, so notebooks don't handle bytes.
+- **Branch-per-run helper** for pipelines: `with catalog.run("silver", name=...) as branch:` creates a branch, commits on success and merges (or leaves it for review) on exit; the core of the Dagster/rivers IO managers (#59).
+- **Pull requests** (#43) right after RBAC 4 (#30): stored review state, approvals by `maintainer`, merge from the UI.
+- **Pre-merge checks** (#46): data-quality hooks (row counts, schema compatibility, Great Expectations / Pandera) that block a merge; pairs with pull requests.
+- **Schema diff and schema-change guard** for Parquet/CSV/Delta on merge (part of #48 and #56).
+- **Delta Lake time travel in the UI and SQL** (#56): register a `_delta_log` folder as a Delta table via delta-rs (DataFusion-native), query `VERSION AS OF` on any branch.
+- **Retention + node GC** (#37, #38) with a cost report ("this branch keeps N GB alive").
+- **Observability pack** (#60) and a **load test** (#63) with published numbers before going public.
+- **Docs site** (#71) from `docs/` with the quickstart as the landing page.
+
 ## 4. Backlog and roadmap: GitHub
 
 Everything planned is an issue. Useful views:
@@ -204,7 +261,7 @@ The session-1 plan items are now issues: (a) OpenAPI #19, (b) OIDC in Kubernetes
 
 **Decided 2026-12-18:** RBAC and storage protection are part of **v0.1**: the first public release ships with access control and a storage-protection story. Branch- and path-level scopes (#32) stay in v0.4+.
 
-**Next session (suggested):** merge #85–#87 (check that `main` publishes an image and #77's label check passes); decision issues #24 / #25; then RBAC 3 (#29, OIDC groups), Azure storage (#81), `ledge fsck` (#35), signed commits (#31). Mack can take the good first issues and #20.
+**Next:** see "Next: autonomous work queue" above.
 
 **Project board:** [ledge-rs planning](https://github.com/users/gfvioli/projects/1) (private; views Backlog, Board, Current iteration, Roadmap, My items). Conventions:
 - **Labels are the source of truth.** The board's *Priority* (P1/P2/P3) and *Size* (S/M/L) fields mirror the `P*` and `size: *` labels. *Target date* mirrors the milestone due date (v0.1: **2027-01-31**).
