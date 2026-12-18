@@ -25,9 +25,9 @@ use serde_json::{Value, json};
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
 use tower_http::trace::TraceLayer;
 
-use crate::catalog::Catalog;
 use crate::error::{ApiError, ApiResult};
 use crate::identity::{AuthMode, Principal, authenticate, require_admin};
+use ledge_rs_core::Catalog;
 
 /// Shared state of all handlers.
 #[derive(Debug)]

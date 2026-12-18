@@ -150,6 +150,60 @@ fn change_kind(c: &core::Change) -> &'static str {
     }
 }
 
+/// An HTTP client for `url` with explicit or environment credentials.
+fn client(
+    url: &str,
+    token: Option<String>,
+    token_file: Option<std::path::PathBuf>,
+    access_key_id: Option<String>,
+    secret: Option<String>,
+) -> PyResult<Client> {
+    let creds = match (token, token_file, access_key_id, secret) {
+        (Some(t), None, None, None) => Credentials::Bearer(t),
+        (None, Some(f), None, None) => Credentials::BearerFile(f),
+        (None, None, Some(id), Some(s)) => Credentials::AccessKey {
+            access_key_id: id,
+            secret: s,
+        },
+        (None, None, None, None) => Credentials::from_env(),
+        _ => {
+            return Err(InvalidArgumentError::new_err(
+                "pass one of: token, token_file, or access_key_id + secret",
+            ));
+        }
+    };
+    Client::new(url, creds).map_err(to_py)
+}
+
+/// An S3 object store; unset arguments fall back to the `AWS_*` environment variables.
+fn s3_store(
+    bucket: &str,
+    endpoint: Option<&str>,
+    region: Option<&str>,
+    access_key_id: Option<&str>,
+    secret_access_key: Option<&str>,
+    allow_http: bool,
+) -> PyResult<Arc<dyn ObjectStore>> {
+    let mut b = AmazonS3Builder::from_env()
+        .with_bucket_name(bucket)
+        .with_allow_http(allow_http);
+    if let Some(v) = endpoint {
+        b = b.with_endpoint(v);
+    }
+    if let Some(v) = region {
+        b = b.with_region(v);
+    }
+    if let Some(v) = access_key_id {
+        b = b.with_access_key_id(v);
+    }
+    if let Some(v) = secret_access_key {
+        b = b.with_secret_access_key(v);
+    }
+    Ok(Arc::new(
+        b.build().map_err(|e| LedgeError::new_err(e.to_string()))?,
+    ))
+}
+
 /// A ledge repository: Git-style branches, commits and merges over object storage.
 ///
 /// Embedded (`in_memory`, `local`, `s3`) or served by ledge-server (`connect`);
@@ -263,26 +317,18 @@ impl Repository {
         default_branch: &str,
         committer: &str,
     ) -> PyResult<Self> {
-        let mut b = AmazonS3Builder::from_env()
-            .with_bucket_name(bucket)
-            .with_allow_http(allow_http);
-        if let Some(v) = endpoint {
-            b = b.with_endpoint(v);
-        }
-        if let Some(v) = region {
-            b = b.with_region(v);
-        }
-        if let Some(v) = access_key_id {
-            b = b.with_access_key_id(v);
-        }
-        if let Some(v) = secret_access_key {
-            b = b.with_secret_access_key(v);
-        }
-        let store = b.build().map_err(|e| LedgeError::new_err(e.to_string()))?;
+        let store = s3_store(
+            bucket,
+            endpoint,
+            region,
+            access_key_id,
+            secret_access_key,
+            allow_http,
+        )?;
         let location = format!("s3://{bucket}/{prefix}");
         Self::embedded(
             py,
-            Arc::new(store),
+            store,
             prefix,
             create,
             default_branch,
@@ -316,21 +362,7 @@ impl Repository {
         create: bool,
         default_branch: &str,
     ) -> PyResult<Self> {
-        let creds = match (token, token_file, access_key_id, secret) {
-            (Some(t), None, None, None) => Credentials::Bearer(t),
-            (None, Some(f), None, None) => Credentials::BearerFile(f),
-            (None, None, Some(id), Some(s)) => Credentials::AccessKey {
-                access_key_id: id,
-                secret: s,
-            },
-            (None, None, None, None) => Credentials::from_env(),
-            _ => {
-                return Err(InvalidArgumentError::new_err(
-                    "pass one of: token, token_file, or access_key_id + secret",
-                ));
-            }
-        };
-        let client = Client::new(url, creds).map_err(to_py)?;
+        let client = client(url, token, token_file, access_key_id, secret)?;
         let remote = if create {
             block(py, client.create_repo(repo, default_branch))?
         } else {
@@ -669,6 +701,173 @@ impl Repository {
     }
 }
 
+enum CatalogInner {
+    Embedded(Arc<core::Catalog>),
+    Remote(Client),
+}
+
+/// Many repositories under one storage root (`<root>/repos/<name>/`), or on
+/// one ledge-server. Use one repository per layer or domain, e.g. `bronze`,
+/// `silver` and `gold`.
+///
+/// The embedded layout is the one ledge-server uses, so
+/// `ledge-server --storage <dir>` can serve a catalog created here.
+#[pyclass(frozen, module = "ledgers")]
+struct Catalog {
+    inner: CatalogInner,
+    location: String,
+}
+
+impl Catalog {
+    fn embedded(
+        store: Arc<dyn ObjectStore>,
+        root: &str,
+        committer: &str,
+        location: String,
+    ) -> Self {
+        Self {
+            inner: CatalogInner::Embedded(Arc::new(
+                core::Catalog::new(store, root).with_committer(committer),
+            )),
+            location,
+        }
+    }
+}
+
+#[pymethods]
+impl Catalog {
+    /// A new, empty catalog held in memory (for tests and experiments).
+    #[staticmethod]
+    #[pyo3(signature = (*, committer = "ledgers"))]
+    fn in_memory(committer: &str) -> Self {
+        Self::embedded(Arc::new(InMemory::new()), "", committer, "memory".into())
+    }
+
+    /// A catalog in a local directory (created if missing).
+    #[staticmethod]
+    #[pyo3(signature = (path, *, committer = "ledgers"))]
+    #[allow(clippy::needless_pass_by_value)] // PyO3 extracts an owned PathBuf
+    fn local(path: std::path::PathBuf, committer: &str) -> PyResult<Self> {
+        let store = core::LocalStore::arc(&path).map_err(|e| LedgeError::new_err(e.to_string()))?;
+        Ok(Self::embedded(
+            store,
+            "",
+            committer,
+            format!("file://{}", path.display()),
+        ))
+    }
+
+    /// A catalog in an S3 bucket under `prefix`.
+    ///
+    /// Unset arguments fall back to the standard `AWS_*` environment variables.
+    #[staticmethod]
+    #[pyo3(signature = (
+        bucket, prefix = "", *, endpoint = None, region = None,
+        access_key_id = None, secret_access_key = None, allow_http = false,
+        committer = "ledgers"
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn s3(
+        bucket: &str,
+        prefix: &str,
+        endpoint: Option<&str>,
+        region: Option<&str>,
+        access_key_id: Option<&str>,
+        secret_access_key: Option<&str>,
+        allow_http: bool,
+        committer: &str,
+    ) -> PyResult<Self> {
+        let store = s3_store(
+            bucket,
+            endpoint,
+            region,
+            access_key_id,
+            secret_access_key,
+            allow_http,
+        )?;
+        Ok(Self::embedded(
+            store,
+            prefix,
+            committer,
+            format!("s3://{bucket}/{prefix}"),
+        ))
+    }
+
+    /// The repositories on the ledge-server at `url` (credentials as in
+    /// `Repository.connect`).
+    #[staticmethod]
+    #[pyo3(signature = (url, *, token = None, token_file = None, access_key_id = None, secret = None))]
+    fn connect(
+        url: &str,
+        token: Option<String>,
+        token_file: Option<std::path::PathBuf>,
+        access_key_id: Option<String>,
+        secret: Option<String>,
+    ) -> PyResult<Self> {
+        Ok(Self {
+            inner: CatalogInner::Remote(client(url, token, token_file, access_key_id, secret)?),
+            location: url.to_owned(),
+        })
+    }
+
+    /// Repository names, sorted.
+    fn repos(&self, py: Python<'_>) -> PyResult<Vec<String>> {
+        match &self.inner {
+            CatalogInner::Embedded(c) => block(py, c.list()),
+            CatalogInner::Remote(c) => block(py, c.list_repos()),
+        }
+    }
+
+    /// Create repository `name` ([a-z0-9-], 3-63 chars).
+    #[pyo3(signature = (name, *, default_branch = "main"))]
+    fn create_repo(
+        &self,
+        py: Python<'_>,
+        name: &str,
+        default_branch: &str,
+    ) -> PyResult<Repository> {
+        let inner: Arc<dyn Repo> = match &self.inner {
+            CatalogInner::Embedded(c) => Arc::new(block(py, c.create(name, default_branch))?),
+            CatalogInner::Remote(c) => Arc::new(block(py, c.create_repo(name, default_branch))?),
+        };
+        Ok(self.wrap(inner, name))
+    }
+
+    /// Open repository `name`.
+    fn repo(&self, py: Python<'_>, name: &str) -> PyResult<Repository> {
+        let inner: Arc<dyn Repo> = match &self.inner {
+            CatalogInner::Embedded(c) => Arc::new(block(py, c.get(name))?),
+            CatalogInner::Remote(c) => Arc::new(block(py, c.repo(name))?),
+        };
+        Ok(self.wrap(inner, name))
+    }
+
+    /// Delete repository `name` and all its data. Irreversible.
+    fn delete_repo(&self, py: Python<'_>, name: &str) -> PyResult<()> {
+        match &self.inner {
+            CatalogInner::Embedded(c) => block(py, c.delete(name)).map(|_| ()),
+            CatalogInner::Remote(c) => block(py, c.delete_repo(name)),
+        }
+    }
+
+    fn __contains__(&self, py: Python<'_>, name: &str) -> PyResult<bool> {
+        Ok(self.repos(py)?.iter().any(|r| r == name))
+    }
+
+    fn __repr__(&self) -> String {
+        format!("<ledgers.Catalog {}>", self.location)
+    }
+}
+
+impl Catalog {
+    fn wrap(&self, inner: Arc<dyn Repo>, name: &str) -> Repository {
+        Repository {
+            inner,
+            location: format!("{}/{name}", self.location.trim_end_matches('/')),
+        }
+    }
+}
+
 /// Native extension module.
 #[pymodule]
 #[pyo3(name = "_ledgers")]
@@ -676,6 +875,7 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     m.add("__version__", core::VERSION)?;
     m.add_class::<Repository>()?;
+    m.add_class::<Catalog>()?;
     for (name, ty) in [
         ("LedgeError", py.get_type::<LedgeError>()),
         ("NotFoundError", py.get_type::<NotFoundError>()),

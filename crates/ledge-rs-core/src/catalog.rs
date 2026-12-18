@@ -1,12 +1,14 @@
 //! Repositories under one storage root: `<root>/repos/<name>/`.
 //!
 //! The layout *is* the catalog: listing repositories lists that prefix, so
-//! there is no index to keep consistent across replicas.
+//! there is no index to keep consistent across replicas or processes.
+//! `ledge-server` serves a catalog; embedded users (Python `ledgers.Catalog`,
+//! `ledge ui`) can open the same directory or bucket directly.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ledge_rs_core::{Error, RepoOptions, Repository, Store, TreeConfig};
+use crate::{Error, RepoOptions, Repository, Store, TreeConfig};
 use object_store::ObjectStore;
 use tokio::sync::RwLock;
 
@@ -34,6 +36,7 @@ pub fn validate_repo_name(name: &str) -> Result<(), Error> {
 pub struct Catalog {
     store: Arc<dyn ObjectStore>,
     root: String,
+    committer: String,
     cache: RwLock<HashMap<String, Repository>>,
 }
 
@@ -44,8 +47,17 @@ impl Catalog {
         Self {
             store,
             root: root.into().trim_matches('/').to_owned(),
+            committer: "ledge".into(),
             cache: RwLock::default(),
         }
+    }
+
+    /// Default committer of the repository handles (callers usually override
+    /// it per request with [`Repository::with_identity`]).
+    #[must_use]
+    pub fn with_committer(mut self, committer: impl Into<String>) -> Self {
+        self.committer = committer.into();
+        self
     }
 
     fn repo_root(&self, name: &str) -> String {
@@ -56,9 +68,9 @@ impl Catalog {
         }
     }
 
-    fn opts() -> RepoOptions {
+    fn opts(&self) -> RepoOptions {
         RepoOptions {
-            committer: "ledge-server".into(),
+            committer: self.committer.clone(),
             ..RepoOptions::default()
         }
     }
@@ -79,7 +91,7 @@ impl Catalog {
             &self.repo_root(name),
             default_branch,
             TreeConfig::default(),
-            Self::opts(),
+            self.opts(),
         )
         .await?;
         self.cache.write().await.insert(name.to_owned(), r.clone());
@@ -99,8 +111,7 @@ impl Catalog {
                 Err(e) => return Err(e),
             }
         }
-        let r = match Repository::open(self.store.clone(), &self.repo_root(name), Self::opts())
-            .await
+        let r = match Repository::open(self.store.clone(), &self.repo_root(name), self.opts()).await
         {
             Err(Error::NotFound(_)) => return Err(Error::NotFound(format!("repository {name}"))),
             other => other?,

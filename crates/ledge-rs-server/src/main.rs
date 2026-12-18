@@ -155,7 +155,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         AuthArg::On => auth_on(&args, store.clone(), &prefix).await?,
     };
     let state = Arc::new(AppState {
-        catalog: Catalog::new(store, prefix),
+        catalog: Catalog::new(store, prefix).with_committer("ledge-server"),
         auth,
     });
     state

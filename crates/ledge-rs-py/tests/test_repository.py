@@ -188,3 +188,43 @@ def test_connect_errors(server_url: str) -> None:
         ledgers.Repository.connect(server_url, "does-not-exist")
     with pytest.raises(ledgers.InvalidArgumentError):
         ledgers.Repository.connect(server_url, "x", token="t", access_key_id="a", secret="s")
+
+
+@pytest.fixture(params=["embedded", "server"])
+def catalog(request: pytest.FixtureRequest, tmp_path: Path) -> ledgers.Catalog:
+    if request.param == "embedded":
+        return ledgers.Catalog.local(tmp_path)
+    return ledgers.Catalog.connect(request.getfixturevalue("server_url"))
+
+
+def test_catalog_holds_many_repositories(catalog: ledgers.Catalog) -> None:
+    names = [f"{layer}-{uuid.uuid4().hex[:8]}" for layer in ("bronze", "silver", "gold")]
+    for n in names:
+        catalog.create_repo(n)
+    assert set(names) <= set(catalog.repos())
+    assert names[0] in catalog
+
+    bronze = catalog.repo(names[0])
+    bronze.set_protected_branches([])
+    bronze.commit_files("main", {"raw.csv": b"a\n1\n"}, "load")
+    assert catalog.repo(names[0]).get("main", "raw.csv") == b"a\n1\n"
+    assert catalog.repo(names[1]).list("main") == []  # repositories are isolated
+
+    with pytest.raises(ledgers.AlreadyExistsError):
+        catalog.create_repo(names[0])
+    with pytest.raises(ledgers.InvalidArgumentError):
+        catalog.create_repo("Bad_Name")
+    catalog.delete_repo(names[2])
+    assert names[2] not in catalog
+    with pytest.raises(ledgers.NotFoundError):
+        catalog.repo(names[2])
+
+
+def test_embedded_catalog_layout_is_served_by_ledge_server(tmp_path: Path) -> None:
+    """A directory written through Catalog.local is what ledge-server serves."""
+    cat = ledgers.Catalog.local(tmp_path)
+    bronze = cat.create_repo("bronze")
+    bronze.set_protected_branches([])
+    bronze.commit_files("main", {"x": b"1"}, "init")
+    assert (tmp_path / "repos" / "bronze").is_dir()
+    assert ledgers.Catalog.local(tmp_path).repo("bronze").get("main", "x") == b"1"

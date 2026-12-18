@@ -123,6 +123,7 @@ jobs:
         working-directory: crates/ledge-rs-py
         run: |
           uv venv --python 3.12
-          uv pip install maturin pytest
+          uv pip install maturin pytest marimo polars
           .venv/bin/maturin develop --locked
           .venv/bin/pytest -q tests
+          .venv/bin/marimo check ../../examples/python/demo.py
