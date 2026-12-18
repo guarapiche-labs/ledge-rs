@@ -10,7 +10,7 @@ You will:
 ## 0. Prerequisites
 
 - **Rust** (stable): <https://rustup.rs>
-- **Python 3.10+** and **uv** (<https://docs.astral.sh/uv/>), or plain `pip` in a virtualenv
+- **uv** (<https://docs.astral.sh/uv/>). It fetches a suitable Python if needed (the demo needs Python 3.11+; `ledgers` itself supports 3.10+)
 - About 4 GB of free RAM for the first build
 
 ```sh
@@ -24,18 +24,20 @@ git clone https://github.com/gfvioli/ledge-rs && cd ledge-rs
 cargo build --release -p ledge-rs-cli -p ledge-rs-server
 export PATH="$PWD/target/release:$PATH"
 
-# The Python package (`import ledgers`), plus marimo and Polars for the demo.
-uv venv .venv
-uv pip install -p .venv maturin marimo polars
-(cd crates/ledge-rs-py && VIRTUAL_ENV=../../.venv ../../.venv/bin/maturin develop --release)
+# The Python package (`import ledgers`) with its `demo` extra (marimo, Polars), from the
+# lockfile, into crates/ledge-rs-py/.venv. It compiles the extension (~2 min); after a
+# change to the Rust code, run it again to rebuild.
+uv sync --project crates/ledge-rs-py --extra demo
 ```
 
-Check: `ledge --version` and `.venv/bin/python -c "import ledgers; print(ledgers.__version__)"`.
+Check: `ledge --version` and `uv run --project crates/ledge-rs-py python -c "import ledgers; print(ledgers.__version__)"`.
+
+Dependencies are declared in [`crates/ledge-rs-py/pyproject.toml`](../crates/ledge-rs-py/pyproject.toml): the `demo` extra for the notebook and the `dev` group (maturin, pytest), locked in `uv.lock`.
 
 ## 2. The demo notebook
 
 ```sh
-.venv/bin/marimo edit examples/python/demo.py
+uv run --project crates/ledge-rs-py marimo edit examples/python/demo.py
 ```
 
 marimo opens in your browser. Run the cells top to bottom (or **Run all**). The notebook:
@@ -47,7 +49,7 @@ marimo opens in your browser. Run the cells top to bottom (or **Run all**). The 
 
 Good to know:
 - The lake goes to `./demo-lake`, relative to where you started marimo. Each run starts fresh; set `LEDGE_DEMO_DIR=/some/path` to put it elsewhere.
-- Without a browser: `.venv/bin/python examples/python/demo.py` runs the whole flow and approves the merge itself.
+- Without a browser: `uv run --project crates/ledge-rs-py python examples/python/demo.py` runs the whole flow and approves the merge itself.
 
 ## 3. The web UI on the demo lake
 
@@ -108,7 +110,8 @@ The Helm chart serves the same UI at `/ui`. See [deploying.md](deploying.md): in
 
 | Symptom | Fix |
 | --- | --- |
-| `import ledgers` fails | Run `maturin develop` with `VIRTUAL_ENV` pointing at `.venv` (step 1) |
+| `import ledgers` fails | Run `uv sync --project crates/ledge-rs-py --extra demo` (step 1), and use `uv run --project crates/ledge-rs-py …` |
+| marimo is missing | The demo extra needs Python 3.11+: `uv sync --project crates/ledge-rs-py --extra demo --python 3.12` |
 | The UI sign-in loops back to the login page | Plain HTTP on a non-localhost address: start the server with `--ui-secure-cookies false` |
 | `ledge ui` shows no repositories | Point `--repo` at the directory that contains `repos/` (the demo's `./demo-lake`), or at a single repository |
 | `bootstrap secret (at least 16 characters)` | Use a longer `--bootstrap-admin-secret` |

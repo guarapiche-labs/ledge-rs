@@ -101,10 +101,8 @@ jobs:
         env:
           LEDGE_REQUIRE_S3: "1"
         run: |
-          uv venv --python 3.12
-          uv pip install maturin pytest
-          .venv/bin/maturin develop --locked
-          .venv/bin/pytest -q -rs tests
+          uv sync --locked --python 3.12
+          uv run --no-sync pytest -q -rs tests
       - name: RustFS log on failure
         if: failure()
         run: tail -100 /tmp/rustfs.log
@@ -127,8 +125,6 @@ jobs:
       - name: Build and test wheel
         working-directory: crates/ledge-rs-py
         run: |
-          uv venv --python 3.12
-          uv pip install maturin pytest marimo polars
-          .venv/bin/maturin develop --locked
-          .venv/bin/pytest -q tests
-          .venv/bin/marimo check ../../examples/python/demo.py
+          uv sync --locked --python 3.12 --extra demo
+          uv run --no-sync pytest -q tests
+          uv run --no-sync marimo check ../../examples/python/demo.py

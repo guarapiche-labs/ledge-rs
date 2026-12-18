@@ -114,8 +114,8 @@ cargo run --release -p ledge-rs-core --example exp_staging_race
 cargo run --release -p ledge-rs-core --features s3 --example exp_s3   # needs an S3 endpoint, e.g. RustFS
 
 cd crates/ledge-rs-py                # Python bindings
-uv venv && uv pip install maturin pytest
-.venv/bin/maturin develop && .venv/bin/pytest tests
+uv sync                   # ledgers (compiled from the Rust crates) + the dev group (maturin, pytest), locked
+uv run pytest tests       # uv sync again after changing Rust code: it rebuilds the extension
 ```
 
 ## Roadmap

@@ -23,3 +23,25 @@ Repository = "https://github.com/gfvioli/ledge-rs"
 python-source = "python"
 module-name = "ledgers._ledgers"
 features = ["pyo3/extension-module"]
+
+[project.optional-dependencies]
+# `pip install "ledge-rs[demo]"`: what examples/python/demo.py needs.
+# The notebook needs Python 3.11+ (marimo); ledgers itself supports 3.10+.
+demo = ["marimo>=0.26; python_version >= '3.11'", "polars>=1"]
+
+[dependency-groups]
+# Development tools; `uv sync` installs this group by default.
+dev = ["maturin>=1.16,<2", "pytest>=8"]
+
+[tool.uv]
+# Rebuild the extension when the Rust code changes (uv otherwise caches the build).
+cache-keys = [
+  { file = "pyproject.toml" },
+  { file = "Cargo.toml" },
+  { file = "src/**/*.rs" },
+  { file = "../ledge-rs-core/Cargo.toml" },
+  { file = "../ledge-rs-core/src/**/*.rs" },
+  { file = "../ledge-rs-client/Cargo.toml" },
+  { file = "../ledge-rs-client/src/**/*.rs" },
+  { file = "../../Cargo.lock" },
+]
