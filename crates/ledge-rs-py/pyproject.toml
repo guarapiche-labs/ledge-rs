@@ -17,7 +17,7 @@ classifiers = [
 ]
 
 [project.urls]
-Repository = "https://github.com/gfvioli/ledge-rs"
+Repository = "https://github.com/guarapiche-labs/ledge-rs"
 
 [tool.maturin]
 python-source = "python"

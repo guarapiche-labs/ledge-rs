@@ -14,7 +14,7 @@ You will:
 - About 4 GB of free RAM for the first build
 
 ```sh
-git clone https://github.com/gfvioli/ledge-rs && cd ledge-rs
+git clone https://github.com/guarapiche-labs/ledge-rs && cd ledge-rs
 ```
 
 ## 1. Build

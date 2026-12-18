@@ -14,7 +14,7 @@ ledge-server is stateless: all state lives in object storage (an S3 bucket or an
 
 ## 2. Install
 ```sh
-helm install ledge oci://ghcr.io/gfvioli/charts/ledge --version <x.y.z> \
+helm install ledge oci://ghcr.io/guarapiche-labs/charts/ledge --version <x.y.z> \
   --set storage=s3://my-bucket/ledge \
   --set auth.bootstrapAdmin.existingSecret=ledge-admin \
   --set serviceAccount.annotations."eks\.amazonaws\.com/role-arn"=arn:aws:iam::123456789012:role/ledge
@@ -58,7 +58,7 @@ ledge reads and writes Azure Blob Storage through the Blob API, so it works with
    ```
 4. Install. The workload identity webhook injects the token file and `AZURE_CLIENT_ID` / `AZURE_TENANT_ID` / `AZURE_FEDERATED_TOKEN_FILE`, which ledge reads:
    ```sh
-   helm install ledge oci://ghcr.io/gfvioli/charts/ledge --version <x.y.z> -n ledge \
+   helm install ledge oci://ghcr.io/guarapiche-labs/charts/ledge --version <x.y.z> -n ledge \
      --set storage=az://ledge/repos \
      --set azure.account=ACCOUNT \
      --set auth.bootstrapAdmin.existingSecret=ledge-admin \

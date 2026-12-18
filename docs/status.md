@@ -3,7 +3,7 @@
 **Read this first** when starting a new session, then [AGENTS.md](../AGENTS.md) and [CLEAN_ROOM.md](../CLEAN_ROOM.md).
 Last updated: 2026-12-18 (session 2, before a context restart). **After a restart, go straight to "Next: autonomous work queue".**
 
-**The backlog lives in [GitHub Issues](https://github.com/gfvioli/ledge-rs/issues)** (labels for priority, size and area; milestones for the roadmap). This file holds the narrative: state, decisions, working rules and session logs. See section 4.
+**The backlog lives in [GitHub Issues](https://github.com/guarapiche-labs/ledge-rs/issues)** (labels for priority, size and area; milestones for the roadmap). This file holds the narrative: state, decisions, working rules and session logs. See section 4.
 
 ## 1. Where we are
 
@@ -19,7 +19,7 @@ ledge-rs is a clean-room, permissively licensed (MIT OR Apache-2.0) reimplementa
 | Public APIs | `Repo` trait, with an embedded and an HTTP backend; Rust `ledge-rs-client`; Python `ledgers` (`Repository` and `Catalog`: `in_memory`/`local`/`s3`/`connect`) | conformance suite: `crates/ledge-rs-client/tests/conformance.rs`; demo `examples/python/demo.py` |
 | Web UI | read-only: browse, git-style and row-level diffs, file history, SQL (DataFusion); `/ui` on the server, `ledge ui` locally | [design 0003](design/0003-web-ui.md), `crates/ledge-rs-ui` |
 | Security | RBAC implemented (ADR 0008); storage-protection guide for AWS ([securing-storage](securing-storage.md)); still to do: fsck #35, Object Lock #36, signed commits #31, OIDC groups #29, UI writes #30 | [0004](design/0004-storage-protection.md), [0005](design/0005-rbac.md) |
-| Packaging | distroless image `ghcr.io/gfvioli/ledge-rs` (amd64+arm64, SBOM, provenance), Helm chart `deploy/helm/ledge`, kind e2e in CI | [deploying](deploying.md), `.github/workflows/k8s.yml` |
+| Packaging | distroless image `ghcr.io/guarapiche-labs/ledge-rs` (amd64+arm64, SBOM, provenance), Helm chart `deploy/helm/ledge`, kind e2e in CI | [deploying](deploying.md), `.github/workflows/k8s.yml` |
 | Clean-room wall | enforced for pi, Claude Code, Antigravity, git hooks and CI | [CLEAN_ROOM.md](../CLEAN_ROOM.md) |
 
 **Milestone 1** (core + Rust/Python APIs): done, except that the demo moved to the integration repos.
@@ -244,18 +244,18 @@ Gian reprioritised at the start: **web UI and a Python demo first**, then **stor
 
 Everything planned is an issue. Useful views:
 
-- **Next up:** [P1 issues](https://github.com/gfvioli/ledge-rs/issues?q=is%3Aopen+label%3AP1), and [open decisions](https://github.com/gfvioli/ledge-rs/issues?q=is%3Aopen+label%3Adecision) for Gian.
-- **Free to pick up:** [unassigned](https://github.com/gfvioli/ledge-rs/issues?q=is%3Aopen+no%3Aassignee+-label%3Adecision+-label%3Aepic), [good first issues](https://github.com/gfvioli/ledge-rs/issues?q=is%3Aopen+label%3A%22good+first+issue%22).
-- **Epics:** [#72 RBAC](https://github.com/gfvioli/ledge-rs/issues/72), [#73 storage protection](https://github.com/gfvioli/ledge-rs/issues/73), [#74 web UI follow-ups](https://github.com/gfvioli/ledge-rs/issues/74).
+- **Next up:** [P1 issues](https://github.com/guarapiche-labs/ledge-rs/issues?q=is%3Aopen+label%3AP1), and [open decisions](https://github.com/guarapiche-labs/ledge-rs/issues?q=is%3Aopen+label%3Adecision) for Gian.
+- **Free to pick up:** [unassigned](https://github.com/guarapiche-labs/ledge-rs/issues?q=is%3Aopen+no%3Aassignee+-label%3Adecision+-label%3Aepic), [good first issues](https://github.com/guarapiche-labs/ledge-rs/issues?q=is%3Aopen+label%3A%22good+first+issue%22).
+- **Epics:** [#72 RBAC](https://github.com/guarapiche-labs/ledge-rs/issues/72), [#73 storage protection](https://github.com/guarapiche-labs/ledge-rs/issues/73), [#74 web UI follow-ups](https://github.com/guarapiche-labs/ledge-rs/issues/74).
 
-**Roadmap = milestones** ([all](https://github.com/gfvioli/ledge-rs/milestones)):
+**Roadmap = milestones** ([all](https://github.com/guarapiche-labs/ledge-rs/milestones)):
 
 | Milestone | Theme | Highlights |
 | --- | --- | --- |
-| [v0.1 public](https://github.com/gfvioli/ledge-rs/milestone/1) (due **2027-01-31**) | Ship it, securely | **RBAC #72** (done: #27, #28; next: #29–#31) and **storage protection #73** (done: #33; next: #34–#36, #64, signing #31), **Azure #81**, OpenAPI #19 (in review), CI #83/#84 (in review), OIDC in k8s #20, release process #21, org/public #24, publishing #25, legal review #69, onboard Mack #68 |
-| [v0.2 real-world data](https://github.com/gfvioli/ledge-rs/milestone/2) | Scale | presigned reads #42, compaction #39, retention and node GC #37 #38, pull requests #43, `ledge login` #44, observability #60, UI follow-ups #74 |
-| [v0.3 ecosystem](https://github.com/gfvioli/ledge-rs/milestone/3) | Plug into tools | S3 gateway #53, `object_store` adapter #55, async Python #57, load test #63 |
-| [v0.4+ compatibility and UX](https://github.com/gfvioli/ledge-rs/milestone/4) | Compatibility | lakeFS REST subset #54, hooks #46, Delta/Iceberg #56, finer RBAC scopes #32 |
+| [v0.1 public](https://github.com/guarapiche-labs/ledge-rs/milestone/1) (due **2027-01-31**) | Ship it, securely | **RBAC #72** (done: #27, #28; next: #29–#31) and **storage protection #73** (done: #33; next: #34–#36, #64, signing #31), **Azure #81**, OpenAPI #19 (in review), CI #83/#84 (in review), OIDC in k8s #20, release process #21, org/public #24, publishing #25, legal review #69, onboard Mack #68 |
+| [v0.2 real-world data](https://github.com/guarapiche-labs/ledge-rs/milestone/2) | Scale | presigned reads #42, compaction #39, retention and node GC #37 #38, pull requests #43, `ledge login` #44, observability #60, UI follow-ups #74 |
+| [v0.3 ecosystem](https://github.com/guarapiche-labs/ledge-rs/milestone/3) | Plug into tools | S3 gateway #53, `object_store` adapter #55, async Python #57, load test #63 |
+| [v0.4+ compatibility and UX](https://github.com/guarapiche-labs/ledge-rs/milestone/4) | Compatibility | lakeFS REST subset #54, hooks #46, Delta/Iceberg #56, finer RBAC scopes #32 |
 
 The session-1 plan items are now issues: (a) OpenAPI #19, (b) OIDC in Kubernetes #20, (c) release process #21. The session-1 open questions are decision issues: org and going public #24; publishing, first version and names #25; presigned URLs #26. The fifth question ("S3 gateway or RBAC first?") was answered in session 2: RBAC first (P1).
 

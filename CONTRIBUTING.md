@@ -31,7 +31,7 @@ ledge-rs will never be relicensed under a source-available or non-open-source li
 
 ## Workflow
 
-0. Work is tracked in [GitHub Issues](https://github.com/gfvioli/ledge-rs/issues) (labels `P1`–`P3`, `size: …`, `area: …`; milestones for the roadmap). **Assign yourself to an issue before you start**, so nobody duplicates work. Unassigned issues are free to take; issues labelled `decision` need a maintainer's answer first. New ideas go in a new issue. Reference the issue in your PR (`Closes #n`).
+0. Work is tracked in [GitHub Issues](https://github.com/guarapiche-labs/ledge-rs/issues) (labels `P1`–`P3`, `size: …`, `area: …`; milestones for the roadmap). **Assign yourself to an issue before you start**, so nobody duplicates work. Unassigned issues are free to take; issues labelled `decision` need a maintainer's answer first. New ideas go in a new issue. Reference the issue in your PR (`Closes #n`).
 1. For non-trivial behavior, write or update a design note in `docs/design/` first, citing public sources.
 2. Run `./scripts/install-hooks.sh` once.
 3. Before opening a pull request, run the checks listed in [AGENTS.md](AGENTS.md#working-agreements). CI runs the same checks.

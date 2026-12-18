@@ -5,7 +5,7 @@
 # into it, and a `ledge` CLI at $LEDGE (copied out of that same image).
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-IMAGE="${IMAGE:?set IMAGE, e.g. ghcr.io/gfvioli/ledge-rs:e2e}"
+IMAGE="${IMAGE:?set IMAGE, e.g. ghcr.io/guarapiche-labs/ledge-rs:e2e}"
 LEDGE="${LEDGE:?path to the ledge CLI}"
 ADMIN_ID=LKE2EADMIN0000000001
 ADMIN_SECRET="$(head -c 24 /dev/urandom | base64 | tr -d '/+=')"

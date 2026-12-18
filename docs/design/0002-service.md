@@ -204,8 +204,8 @@ A ledge feature, separate from GitHub's own branch protection on this repository
 
 ## Packaging and deployment (GitHub ecosystem, cost-free)
 
-- **Image:** `ghcr.io/gfvioli/ledge-rs`, multi-arch (amd64, arm64), built in GitHub Actions with Docker Buildx. The base is `gcr.io/distroless/cc-debian12:nonroot`, holding both `ledge-server` and `ledge` (so the GC CronJob uses the same image). Tags are `sha-<short>` on `main` and `vX.Y.Z` on release, with SBOM and provenance attestations (free on GitHub).
-- **Helm chart:** `deploy/helm/ledge`, published as an OCI artifact to `ghcr.io/gfvioli/charts/ledge`. It contains:
+- **Image:** `ghcr.io/guarapiche-labs/ledge-rs`, multi-arch (amd64, arm64), built in GitHub Actions with Docker Buildx. The base is `gcr.io/distroless/cc-debian12:nonroot`, holding both `ledge-server` and `ledge` (so the GC CronJob uses the same image). Tags are `sha-<short>` on `main` and `vX.Y.Z` on release, with SBOM and provenance attestations (free on GitHub).
+- **Helm chart:** `deploy/helm/ledge`, published as an OCI artifact to `ghcr.io/guarapiche-labs/charts/ledge`. It contains:
   - Deployment (2 replicas, non-root, read-only rootfs, probes);
   - Service, optional Ingress, PodDisruptionBudget, optional HPA;
   - ServiceAccount (annotations for cloud IAM);

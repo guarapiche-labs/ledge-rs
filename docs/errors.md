@@ -3,7 +3,7 @@
 Errors from `ledge-server` are [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) `application/problem+json` documents:
 
 ```json
-{ "type": "https://github.com/gfvioli/ledge-rs/blob/main/docs/errors.md#merge-conflict",
+{ "type": "https://github.com/guarapiche-labs/ledge-rs/blob/main/docs/errors.md#merge-conflict",
   "title": "merge-conflict", "status": 409, "detail": "merge conflict on 1 path(s): f", "paths": ["f"] }
 ```
 

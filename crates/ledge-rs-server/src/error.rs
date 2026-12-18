@@ -82,7 +82,7 @@ impl IntoResponse for ApiError {
             tracing::warn!(status = %self.status, kind = self.kind, detail = %self.detail, "request failed");
         }
         let mut body = json!({
-            "type": format!("https://github.com/gfvioli/ledge-rs/blob/main/docs/errors.md#{}", self.kind),
+            "type": format!("https://github.com/guarapiche-labs/ledge-rs/blob/main/docs/errors.md#{}", self.kind),
             "title": self.kind,
             "status": self.status.as_u16(),
             "detail": self.detail,

@@ -51,7 +51,7 @@
         {
           "type": "data",
           "data": {
-            "text/markdown": "<span class=\"markdown prose dark:prose-invert contents\"><h2 id=\"1-one-catalog-many-repositories\">1. One catalog, many repositories</h2>\n<span class=\"paragraph\">The catalog in <code>/home/gfvioli/ledge-rs/demo-lake</code> holds <strong>bronze, gold, silver</strong>. Each one has its own\nbranches and history. Below, we work in <strong>silver</strong>.</span></span>"
+            "text/markdown": "<span class=\"markdown prose dark:prose-invert contents\"><h2 id=\"1-one-catalog-many-repositories\">1. One catalog, many repositories</h2>\n<span class=\"paragraph\">The catalog in <code>/home/guarapiche-labs/ledge-rs/demo-lake</code> holds <strong>bronze, gold, silver</strong>. Each one has its own\nbranches and history. Below, we work in <strong>silver</strong>.</span></span>"
           }
         }
       ],

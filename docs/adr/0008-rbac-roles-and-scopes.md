@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-12-18, Gian; #78). Implemented in #28.
 - **Date:** 2026-12-18
-- **Issue:** [#27](https://github.com/gfvioli/ledge-rs/issues/27) (epic [#72](https://github.com/gfvioli/ledge-rs/issues/72)); plan: [design 0005](../design/0005-rbac.md)
+- **Issue:** [#27](https://github.com/guarapiche-labs/ledge-rs/issues/27) (epic [#72](https://github.com/guarapiche-labs/ledge-rs/issues/72)); plan: [design 0005](../design/0005-rbac.md)
 
 ## Context
 
@@ -11,7 +11,7 @@ Every authenticated principal can do everything except a few admin-only operatio
 Gian's answers to the open questions in design 0005 (2026-12-18):
 
 1. **Fixed roles** first; custom roles later if needed.
-2. **No path-level read restrictions** in v0.1: separate sensitive data into its own repository. Branch and path scopes are [#32](https://github.com/gfvioli/ledge-rs/issues/32) (v0.4+).
+2. **No path-level read restrictions** in v0.1: separate sensitive data into its own repository. Branch and path scopes are [#32](https://github.com/guarapiche-labs/ledge-rs/issues/32) (v0.4+).
 3. **No anonymous access:** every request is authenticated (the existing `--auth none` development mode is unchanged).
 4. **Pull requests come after RBAC:** approving will require `maintainer` on the destination.
 
@@ -34,7 +34,7 @@ Branch protection stays a repository rule enforced by the core (protected branch
 
 A binding grants a role to a **subject** at a **scope**:
 
-- **Subjects:** a user (OIDC principal name), a group (OIDC groups claim; step [#29](https://github.com/gfvioli/ledge-rs/issues/29)), or a service principal.
+- **Subjects:** a user (OIDC principal name), a group (OIDC groups claim; step [#29](https://github.com/guarapiche-labs/ledge-rs/issues/29)), or a service principal.
 - **Scopes:** `*` (global) or a repository name pattern with `*` and `?` globs (`sales`, `bronze-*`).
 - **Effective role** for a repository: the highest role among the bindings whose subject matches the caller and whose scope matches the repository. **No deny rules.**
 - **Creating a repository** requires `admin` at a scope that matches the new name, so `admin` on `team-a-*` lets a team create its own repositories.
@@ -54,7 +54,7 @@ A binding grants a role to a **subject** at a **scope**:
 ### Storage and enforcement
 
 - Bindings are a JSON document under `_ledge-server/` (next to the principals), updated with compare-and-swap. Each pod caches it for about 10 s. The pod that serves a change applies it immediately; other pods follow within the cache period.
-- Integrity against direct bucket writes (a MAC keyed outside the bucket) comes with [#31](https://github.com/gfvioli/ledge-rs/issues/31). Until then, design 0004 layer 1 (only ledge's identity can write the bucket) is the protection.
+- Integrity against direct bucket writes (a MAC keyed outside the bucket) comes with [#31](https://github.com/guarapiche-labs/ledge-rs/issues/31). Until then, design 0004 layer 1 (only ledge's identity can write the bucket) is the protection.
 - One check, `authorize(principal, repository, action)`. Every route declares its action, and a test fails if a route has none, so a new route can't ship unprotected.
 - **Denials** return 403 (`forbidden`) for repositories the caller can read, and 404 otherwise.
 - **Audit:** every grant and revoke is logged (who, subject, role, scope), and denials are counted in a metric.

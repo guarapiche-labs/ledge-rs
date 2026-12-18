@@ -3499,7 +3499,7 @@
           },
           "type": {
             "type": "string",
-            "description": "`https://github.com/gfvioli/ledge-rs/blob/main/docs/errors.md#<title>`."
+            "description": "`https://github.com/guarapiche-labs/ledge-rs/blob/main/docs/errors.md#<title>`."
           }
         },
         "additionalProperties": false

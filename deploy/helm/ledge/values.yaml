@@ -1,7 +1,7 @@
 # ledge-server Helm values. All state lives in object storage; pods are stateless.
 
 image:
-  repository: ghcr.io/gfvioli/ledge-rs
+  repository: ghcr.io/guarapiche-labs/ledge-rs
   # Defaults to the chart's appVersion.
   tag: ""
   pullPolicy: IfNotPresent

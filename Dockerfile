@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # ledge-server and the ledge CLI on distroless (non-root).
 # Multi-arch by cross-compiling on the build platform (no emulation):
-#   docker buildx build --platform linux/amd64,linux/arm64 -t ghcr.io/gfvioli/ledge-rs .
+#   docker buildx build --platform linux/amd64,linux/arm64 -t ghcr.io/guarapiche-labs/ledge-rs .
 
 # Dependencies are compiled in their own layer (cargo-chef), which the CI layer
 # cache keeps until Cargo.lock changes; only ledge's crates rebuild per run (#83).
@@ -40,7 +40,7 @@ RUN set -eux; \
     cp "target/$target/$CARGO_PROFILE/ledge-server" "target/$target/$CARGO_PROFILE/ledge" /out/
 
 FROM gcr.io/distroless/cc-debian12:nonroot
-LABEL org.opencontainers.image.source="https://github.com/gfvioli/ledge-rs" \
+LABEL org.opencontainers.image.source="https://github.com/guarapiche-labs/ledge-rs" \
       org.opencontainers.image.description="ledge-rs: git-style version control for data lakes" \
       org.opencontainers.image.licenses="MIT OR Apache-2.0"
 COPY --from=build /out/ledge-server /out/ledge /usr/local/bin/

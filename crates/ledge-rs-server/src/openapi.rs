@@ -43,7 +43,7 @@ pub enum ErrorKind {
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Problem {
-    /// `https://github.com/gfvioli/ledge-rs/blob/main/docs/errors.md#<title>`.
+    /// `https://github.com/guarapiche-labs/ledge-rs/blob/main/docs/errors.md#<title>`.
     #[serde(rename = "type")]
     pub kind: String,
     /// Stable machine-readable slug.
