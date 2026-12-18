@@ -18,6 +18,7 @@ Read [CLEAN_ROOM.md](CLEAN_ROOM.md) before doing anything else. In short:
 
 ## Working agreements
 
+- **Work comes from GitHub Issues.** Assign the issue (to your human, or note it in a comment) before starting, reference it in the PR (`Closes #n`), and file follow-ups as new issues, not as edits to `docs/status.md`.
 - **Design before code.** A non-trivial behavior starts as a design note in `docs/design/` (copy `TEMPLATE.md`). Its **Sources** section cites the public pages the behavior came from. Decisions go in `docs/adr/`.
 - **Commits are signed off** (`git commit -s`, DCO). Use Conventional Commit style subjects (`feat(core): ...`, `docs: ...`, `chore: ...`).
 - **Dependencies must be permissively licensed.** `cargo deny check` enforces the allow-list in `deny.toml`. Do not widen it without an ADR.

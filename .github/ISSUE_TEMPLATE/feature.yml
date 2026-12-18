@@ -1,0 +1,38 @@
+name: Feature or task
+description: New behavior, improvement or chore
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: why
+    attributes:
+      label: Why
+      description: The problem or need. Who is affected?
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What
+      description: The proposed change. Link the design note or ADR if there is one.
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: How we know it's finished (tests, docs, behavior).
+  - type: textarea
+    id: sources
+    attributes:
+      label: Public sources
+      description: Public docs or black-box observations this behavior comes from ("n/a" if none).
+  - type: checkboxes
+    id: cleanroom
+    attributes:
+      label: Clean room
+      options:
+        - label: I have not read lakeFS source code (any version) for this issue, and no lakeFS source was given to any AI tool used for it.
+          required: true
+  - type: markdown
+    attributes:
+      value: "Maintainers add `P1`–`P3`, `size: S/M/L`, `area: …` and a milestone. **Assign yourself before you start working on an issue.**"

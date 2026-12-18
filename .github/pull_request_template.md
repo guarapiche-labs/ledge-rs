@@ -2,6 +2,8 @@
 
 <!-- What does this change, and why? Link the design note or ADR if there is one. -->
 
+Closes #
+
 ## Public sources
 
 <!-- Which public docs or black-box observations did this behavior come from? "n/a" for non-behavioral changes. -->
