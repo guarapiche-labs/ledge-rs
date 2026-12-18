@@ -29,6 +29,11 @@ module_name_repetitions = "allow"
 # Every fallible function returns the crate's single, documented `Error` enum.
 missing_errors_doc = "allow"
 
+# Debug info only for our own crates: dependencies (DataFusion, Arrow) with
+# full debug info fill CI runner disks and need >14 GB RAM to link in parallel.
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
