@@ -72,6 +72,8 @@ ledge put run-42 part-0.parquet out/part-0.parquet
 ledge commit run-42 -m "run 42 outputs"
 ledge merge run-42 main                      # exit code 3 on conflict, 4 if main has uncommitted changes
 ledge log --oneline
+ledge ls main out                            # one directory; -R for every path below it
+ledge cp -r run-43 out archive/42            # copies, moves (mv) and rm -r never copy bytes
 ```
 
 Run the service (design in [docs/design/0002](docs/design/0002-service.md)):

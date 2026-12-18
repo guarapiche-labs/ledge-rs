@@ -32,11 +32,11 @@ pub use id::{CommitId, TreeId};
 pub use local::LocalStore;
 pub use model::{BranchState, Commit, RepoConfig};
 pub use repo::{
-    GcOptions, GcReport, MergeOptions, MergeStrategy, ObjectOptions, RepoOptions, Repository,
-    ResetScope,
+    CopyOptions, GcOptions, GcReport, Listing, MergeOptions, MergeStrategy, ObjectOptions,
+    RepoOptions, Repository, ResetScope,
 };
 pub use store::{Stats, Store};
-pub use tree::{Change, TreeConfig, Trees};
+pub use tree::{Change, Child, TreeConfig, Trees};
 
 /// Version of this crate, as published.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -66,11 +66,55 @@ fn run_branch_workflow() {
     assert_eq!(r.ok(&["tag"]).trim(), "v1");
     assert_eq!(r.ok(&["rev-parse", "v1"]), r.ok(&["rev-parse", "main"]));
 
-    let json: serde_json::Value = serde_json::from_str(&r.ok(&["--json", "ls", "main"])).unwrap();
+    let json: serde_json::Value =
+        serde_json::from_str(&r.ok(&["--json", "ls", "-R", "main"])).unwrap();
     assert_eq!(json[0]["path"], "out/a.csv");
+    let json: serde_json::Value = serde_json::from_str(&r.ok(&["--json", "ls", "main"])).unwrap();
+    assert_eq!(json[0]["path"], "out/");
+    assert_eq!(json[0]["type"], "dir");
     let json: serde_json::Value =
         serde_json::from_str(&r.ok(&["--json", "log", "-n", "1", "run-1"])).unwrap();
     assert_eq!(json[0]["commit"]["metadata"]["run"], "1");
+}
+
+/// Filesystem operations (design 0006): cp, mv, rm -r, one-level ls.
+#[test]
+fn copy_move_and_recursive_delete() {
+    let r = Repo::new();
+    r.put("main", "raw/2026/a.csv", "a");
+    r.put("main", "raw/2026/b.csv", "b");
+    r.put("main", "raw/readme", "r");
+    r.ok(&["commit", "main", "-m", "raw"]);
+    assert_eq!(
+        r.ok(&["ls", "main", "raw"]),
+        format!("{:>12}  raw/2026/\n{:>12}  raw/readme\n", "dir", 1)
+    );
+    assert_eq!(
+        r.ok(&["cp", "-r", "main", "raw/2026", "archive/2026"]),
+        "Copied 2 paths (uncommitted)\n"
+    );
+    r.ok(&["mv", "main", "raw/readme", "README"]);
+    assert_eq!(
+        r.ok(&["--json", "rm", "-r", "main", "raw"]),
+        "{\"count\":2}\n"
+    );
+    r.ok(&["commit", "main", "-m", "reorganise"]);
+    assert_eq!(r.ok(&["cat", "main", "archive/2026/b.csv"]), "b");
+    assert_eq!(r.ok(&["cat", "main", "README"]), "r");
+    let all = r.ok(&["ls", "-R", "main"]);
+    assert!(!all.contains("raw/"), "{all}");
+    // restore an old version from history
+    r.ok(&[
+        "cp",
+        "--from-ref",
+        "main~1",
+        "main",
+        "raw/readme",
+        "restored",
+    ]);
+    assert_eq!(r.ok(&["cat", "main", "restored"]), "r");
+    // errors are reported, not ignored
+    r.cmd(&["cp", "main", "archive", "x"]).failure();
 }
 
 #[test]

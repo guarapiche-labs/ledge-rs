@@ -12,8 +12,9 @@ use base64::Engine;
 use ledge_rs_server::access::Binding;
 use ledge_rs_server::identity::{AuthMode, Authenticator};
 use ledge_rs_server::openapi::{
-    BranchInfo, Change, Commit, GcReport, LogPage, NamedRef, NewKey, PathEntry, PrincipalInfo,
-    Problem, RepoInfo, ResetResult, ResolvedRef, Settings, TreePage, Uploaded, Whoami,
+    BranchInfo, Change, Commit, Count, GcReport, LogPage, NamedRef, NewKey, PathEntry,
+    PrincipalInfo, Problem, RepoInfo, ResetResult, ResolvedRef, Settings, TreePage, Uploaded,
+    Whoami,
 };
 use ledge_rs_server::principals::PrincipalStore;
 use ledge_rs_server::{AppState, Catalog, router};
@@ -254,6 +255,28 @@ async fn responses_match_the_documented_types() {
         .call(M::GET, "/repos/docs/refs/main/log?limit=1", None)
         .await;
     let _: TreePage = s.call(M::GET, "/repos/docs/refs/dev~2/tree", None).await;
+    let dir: TreePage = s
+        .call(M::GET, "/repos/docs/refs/dev~2/tree?delimiter=/", None)
+        .await;
+    assert_eq!(dir.prefixes, ["a/"]);
+    let copied: Count = s
+        .call(
+            M::POST,
+            "/repos/docs/branches/dev/copy",
+            Some(json!({"from": "a", "to": "z", "source_ref": "dev~2", "recursive": true})),
+        )
+        .await;
+    assert_eq!(copied.count, 1);
+    let _: Count = s
+        .call(
+            M::POST,
+            "/repos/docs/branches/dev/move",
+            Some(json!({"from": "z", "to": "y", "recursive": true})),
+        )
+        .await;
+    let _: Count = s
+        .call(M::DELETE, "/repos/docs/branches/dev/objects?prefix=y", None)
+        .await;
     let _: PathEntry = s
         .call(M::GET, "/repos/docs/refs/dev~2/stat/a/b.csv", None)
         .await;

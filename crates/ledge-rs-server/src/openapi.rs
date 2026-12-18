@@ -172,6 +172,8 @@ pub struct PathEntry {
 #[serde(deny_unknown_fields)]
 pub struct TreePage {
     pub entries: Vec<PathEntry>,
+    /// Sub-directories (ending in `/`), with `delimiter=/`; empty otherwise.
+    pub prefixes: Vec<String>,
     /// Pass as `after` for the next page; absent on the last page.
     pub next: Option<String>,
 }
@@ -180,6 +182,13 @@ pub struct TreePage {
 #[serde(deny_unknown_fields)]
 pub struct Uploaded {
     pub entry: Entry,
+}
+
+/// How many paths an operation changed (copy, move, recursive delete).
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Count {
+    pub count: u64,
 }
 
 /// `reset` result: the new head after a hard reset; empty otherwise.
@@ -264,7 +273,8 @@ pub struct NewKey {
         crate::api::list_repos, crate::api::create_repo, crate::api::get_repo, crate::api::delete_repo,
         crate::api::get_settings, crate::api::put_settings,
         crate::api::list_branches, crate::api::create_branch, crate::api::get_branch, crate::api::delete_branch,
-        crate::api::put_object, crate::api::delete_object, crate::api::status,
+        crate::api::put_object, crate::api::delete_object, crate::api::delete_prefix,
+        crate::api::copy, crate::api::move_paths, crate::api::status,
         crate::api::commit, crate::api::merge, crate::api::reset, crate::api::revert,
         crate::api::list_tags, crate::api::create_tag, crate::api::delete_tag,
         crate::api::rev_parse, crate::api::log, crate::api::tree, crate::api::get_object, crate::api::stat,
@@ -272,7 +282,7 @@ pub struct NewKey {
     ),
     components(schemas(
         Problem, ErrorKind, Entry, Commit, Change, ChangeKind, RepoInfo, Settings, NamedRef, BranchInfo,
-        ResolvedRef, LogPage, PathEntry, TreePage, Uploaded, ResetResult, GcReport, ScopedRole, Whoami,
+        ResolvedRef, LogPage, PathEntry, TreePage, Count, Uploaded, ResetResult, GcReport, ScopedRole, Whoami,
         KeyInfo, PrincipalInfo, NewKey, Binding, Subject, SubjectKind, Role,
     )),
     modifiers(&Security, &ErrorResponses),

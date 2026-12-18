@@ -17,8 +17,8 @@ use axum::routing::{delete, get, post, put};
 use axum::{Extension, Json, Router};
 use futures::TryStreamExt;
 use ledge_rs_core::{
-    Change, CommitId, Entry, Error, GcOptions, MergeOptions, MergeStrategy, ObjectOptions,
-    Repository, ResetScope,
+    Change, CommitId, CopyOptions, Entry, Error, GcOptions, MergeOptions, MergeStrategy,
+    ObjectOptions, Repository, ResetScope,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -73,6 +73,12 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/repos/{repo}/branches/{branch}/objects/{*path}",
             put(put_object).delete(delete_object),
         )
+        .route(
+            "/repos/{repo}/branches/{branch}/objects",
+            delete(delete_prefix),
+        )
+        .route("/repos/{repo}/branches/{branch}/copy", post(copy))
+        .route("/repos/{repo}/branches/{branch}/move", post(move_paths))
         .route("/repos/{repo}/branches/{branch}/status", get(status))
         .route("/repos/{repo}/branches/{branch}/commits", post(commit))
         .route("/repos/{repo}/branches/{branch}/merge", post(merge))
@@ -908,6 +914,114 @@ pub(crate) async fn delete_object(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct PrefixQuery {
+    /// Directory to delete (a trailing `/` is optional; the root is refused).
+    prefix: String,
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/repos/{repo}/branches/{branch}/objects",
+    tag = "branches",
+    operation_id = "delete_prefix",
+    summary = "Delete every object under a directory, uncommitted (`writer`; `maintainer` if protected)",
+    params(("repo" = String, Path, description = "Repository name"), ("branch" = String, Path, description = "Branch name"), PrefixQuery),
+    responses((status = 200, description = "How many paths were deleted (0 if none)", body = crate::openapi::Count))
+)]
+pub(crate) async fn delete_prefix(
+    State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
+    Path((repo, branch)): Path<(String, String)>,
+    Query(q): Query<PrefixQuery>,
+) -> ApiResult<Json<Value>> {
+    need_on_branch(&s, &p, &repo, &branch).await?;
+    let n = repo_as(&s, &repo, &p, None)
+        .await?
+        .delete_prefix(&branch, &q.prefix)
+        .await?;
+    Ok(Json(json!({"count": n})))
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CopyBody {
+    /// Source path (a directory with `recursive`).
+    from: String,
+    /// Destination path (a directory with `recursive`).
+    to: String,
+    /// Read the source at this ref expression (default: the branch itself).
+    source_ref: Option<String>,
+    /// Copy every path under `from/` to `to/`.
+    #[serde(default)]
+    recursive: bool,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/repos/{repo}/branches/{branch}/copy",
+    tag = "branches",
+    operation_id = "copy",
+    summary = "Copy paths without copying bytes, uncommitted (`writer`; `maintainer` if protected)",
+    params(("repo" = String, Path, description = "Repository name"), ("branch" = String, Path, description = "Branch name")),
+    request_body = CopyBody,
+    responses((status = 200, description = "How many paths were copied", body = crate::openapi::Count))
+)]
+pub(crate) async fn copy(
+    State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
+    Path((repo, branch)): Path<(String, String)>,
+    Json(b): Json<CopyBody>,
+) -> ApiResult<Json<Value>> {
+    need_on_branch(&s, &p, &repo, &branch).await?;
+    let opts = CopyOptions {
+        source_ref: b.source_ref,
+        recursive: b.recursive,
+    };
+    let n = repo_as(&s, &repo, &p, None)
+        .await?
+        .copy(&branch, &b.from, &b.to, &opts)
+        .await?;
+    Ok(Json(json!({"count": n})))
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MoveBody {
+    /// Source path (a directory with `recursive`).
+    from: String,
+    /// Destination path (a directory with `recursive`).
+    to: String,
+    /// Move every path under `from/` to `to/`.
+    #[serde(default)]
+    recursive: bool,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/repos/{repo}/branches/{branch}/move",
+    tag = "branches",
+    operation_id = "move",
+    summary = "Move (rename) paths without copying bytes, uncommitted (`writer`; `maintainer` if protected)",
+    params(("repo" = String, Path, description = "Repository name"), ("branch" = String, Path, description = "Branch name")),
+    request_body = MoveBody,
+    responses((status = 200, description = "How many paths were moved", body = crate::openapi::Count))
+)]
+pub(crate) async fn move_paths(
+    State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
+    Path((repo, branch)): Path<(String, String)>,
+    Json(b): Json<MoveBody>,
+) -> ApiResult<Json<Value>> {
+    need_on_branch(&s, &p, &repo, &branch).await?;
+    let n = repo_as(&s, &repo, &p, None)
+        .await?
+        .rename(&branch, &b.from, &b.to, b.recursive)
+        .await?;
+    Ok(Json(json!({"count": n})))
+}
+
 fn entry_headers(e: &Entry) -> HeaderMap {
     let mut h = HeaderMap::new();
     let ct = e
@@ -1013,8 +1127,6 @@ pub(crate) async fn upload(
 pub(crate) struct Page {
     limit: Option<usize>,
     after: Option<String>,
-    #[serde(default)]
-    prefix: String,
 }
 
 #[utoipa::path(
@@ -1098,24 +1210,58 @@ pub(crate) async fn log(
     Ok(Json(json!({"commits": page, "next": next})))
 }
 
+/// Tree listing: pagination, a prefix, and an optional delimiter.
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct TreeQuery {
+    limit: Option<usize>,
+    after: Option<String>,
+    #[serde(default)]
+    prefix: String,
+    /// `/`: list one directory (`prefix`): files directly in it in `entries`,
+    /// sub-directories in `prefixes`. Without it, the listing is recursive.
+    delimiter: Option<String>,
+}
+
 #[utoipa::path(
     get,
     path = "/api/v1/repos/{repo}/refs/{reference}/tree",
     tag = "history",
     operation_id = "tree",
-    summary = "Objects under a prefix, paginated; branches include uncommitted changes (`reader`)",
-    params(("repo" = String, Path, description = "Repository name"), ("reference" = String, Path, description = "Ref expression: branch, tag, commit id or unique prefix, `main~2`, `main^2`"), Page),
+    summary = "Objects under a prefix, or one directory with `delimiter=/`, paginated; branches include uncommitted changes (`reader`)",
+    params(("repo" = String, Path, description = "Repository name"), ("reference" = String, Path, description = "Ref expression: branch, tag, commit id or unique prefix, `main~2`, `main^2`"), TreeQuery),
     responses((status = 200, description = "A page of entries", body = crate::openapi::TreePage))
 )]
 pub(crate) async fn tree(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path((repo, reference)): Path<(String, String)>,
-    Query(q): Query<Page>,
+    Query(q): Query<TreeQuery>,
 ) -> ApiResult<Json<Value>> {
     need(&s, &p, &repo, Role::Reader).await?;
     let r = s.catalog.get(&repo).await?;
     let limit = q.limit.unwrap_or(1000).clamp(1, 10_000);
+    match q.delimiter.as_deref() {
+        None | Some("") => {}
+        Some("/") => {
+            let l = r
+                .list_dir(&reference, &q.prefix, q.after.as_deref(), limit)
+                .await?;
+            let entries: Vec<Value> = l
+                .entries
+                .into_iter()
+                .map(|(p, e)| json!({"path": p, "entry": e}))
+                .collect();
+            return Ok(Json(
+                json!({"entries": entries, "prefixes": l.prefixes, "next": l.next}),
+            ));
+        }
+        Some(other) => {
+            return Err(ApiError::invalid(format!(
+                "delimiter {other:?} (only \"/\" is supported)"
+            )));
+        }
+    }
     let all = r.list(&reference, &q.prefix).await?;
     let mut rest = all
         .into_iter()
@@ -1131,7 +1277,9 @@ pub(crate) async fn tree(
         .into_iter()
         .map(|(p, e)| json!({"path": p, "entry": e}))
         .collect();
-    Ok(Json(json!({"entries": entries, "next": next})))
+    Ok(Json(
+        json!({"entries": entries, "prefixes": Vec::<String>::new(), "next": next}),
+    ))
 }
 
 #[utoipa::path(

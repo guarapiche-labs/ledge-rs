@@ -3,8 +3,9 @@
 //! See design note 0001, "Garbage collection". Collected:
 //! - **data objects** (`data/…`) that no reachable commit and no live staged
 //!   record references, and that are older than the grace period. Data
-//!   addresses are unique per upload and never deduplicated, so an
-//!   unreferenced old object cannot be revived by a concurrent writer.
+//!   addresses are unique per upload and never deduplicated. Only a
+//!   metadata-only copy (`fs.rs`) re-references an old address, and it
+//!   validates after writing that its source still holds it (design 0006).
 //! - **staging tokens** that no branch references, once they have been seen
 //!   dead for at least the grace period. A token can be old yet alive (an
 //!   idle branch), so the grace period counts from death, not birth: each run

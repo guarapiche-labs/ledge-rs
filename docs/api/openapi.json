@@ -962,6 +962,81 @@
         }
       }
     },
+    "/api/v1/repos/{repo}/branches/{branch}/copy": {
+      "post": {
+        "tags": [
+          "branches"
+        ],
+        "summary": "Copy paths without copying bytes, uncommitted (`writer`; `maintainer` if protected)",
+        "operationId": "copy",
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "Repository name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "branch",
+            "in": "path",
+            "description": "Branch name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CopyBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "How many paths were copied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Count"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidArgument"
+          },
+          "502": {
+            "$ref": "#/components/responses/StorageError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ConcurrentUpdate"
+          }
+        }
+      }
+    },
     "/api/v1/repos/{repo}/branches/{branch}/merge": {
       "post": {
         "tags": [
@@ -1006,6 +1081,155 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Commit"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidArgument"
+          },
+          "502": {
+            "$ref": "#/components/responses/StorageError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ConcurrentUpdate"
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{repo}/branches/{branch}/move": {
+      "post": {
+        "tags": [
+          "branches"
+        ],
+        "summary": "Move (rename) paths without copying bytes, uncommitted (`writer`; `maintainer` if protected)",
+        "operationId": "move",
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "Repository name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "branch",
+            "in": "path",
+            "description": "Branch name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "How many paths were moved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Count"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidArgument"
+          },
+          "502": {
+            "$ref": "#/components/responses/StorageError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ConcurrentUpdate"
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{repo}/branches/{branch}/objects": {
+      "delete": {
+        "tags": [
+          "branches"
+        ],
+        "summary": "Delete every object under a directory, uncommitted (`writer`; `maintainer` if protected)",
+        "operationId": "delete_prefix",
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "Repository name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "branch",
+            "in": "path",
+            "description": "Branch name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "prefix",
+            "in": "query",
+            "description": "Directory to delete (a trailing `/` is optional; the root is refused).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "How many paths were deleted (0 if none)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Count"
                 }
               }
             }
@@ -1716,14 +1940,6 @@
             "schema": {
               "type": "string"
             }
-          },
-          {
-            "name": "prefix",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
           }
         ],
         "responses": {
@@ -1904,7 +2120,7 @@
         "tags": [
           "history"
         ],
-        "summary": "Objects under a prefix, paginated; branches include uncommitted changes (`reader`)",
+        "summary": "Objects under a prefix, or one directory with `delimiter=/`, paginated; branches include uncommitted changes (`reader`)",
         "operationId": "tree",
         "parameters": [
           {
@@ -1945,6 +2161,15 @@
           {
             "name": "prefix",
             "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "delimiter",
+            "in": "query",
+            "description": "`/`: list one directory (`prefix`): files directly in it in `entries`,\nsub-directories in `prefixes`. Without it, the listing is recursive.",
             "required": false,
             "schema": {
               "type": "string"
@@ -2617,6 +2842,50 @@
         },
         "additionalProperties": false
       },
+      "CopyBody": {
+        "type": "object",
+        "required": [
+          "from",
+          "to"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "description": "Source path (a directory with `recursive`)."
+          },
+          "recursive": {
+            "type": "boolean",
+            "description": "Copy every path under `from/` to `to/`."
+          },
+          "source_ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Read the source at this ref expression (default: the branch itself)."
+          },
+          "to": {
+            "type": "string",
+            "description": "Destination path (a directory with `recursive`)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Count": {
+        "type": "object",
+        "description": "How many paths an operation changed (copy, move, recursive delete).",
+        "required": [
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
       "CreateBranch": {
         "type": "object",
         "required": [
@@ -2927,6 +3196,28 @@
         },
         "additionalProperties": false
       },
+      "MoveBody": {
+        "type": "object",
+        "required": [
+          "from",
+          "to"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "description": "Source path (a directory with `recursive`)."
+          },
+          "recursive": {
+            "type": "boolean",
+            "description": "Move every path under `from/` to `to/`."
+          },
+          "to": {
+            "type": "string",
+            "description": "Destination path (a directory with `recursive`)."
+          }
+        },
+        "additionalProperties": false
+      },
       "NamedRef": {
         "type": "object",
         "description": "A branch or tag and the commit it points to.",
@@ -3227,7 +3518,8 @@
         "type": "object",
         "description": "A page of entries, sorted by path.",
         "required": [
-          "entries"
+          "entries",
+          "prefixes"
         ],
         "properties": {
           "entries": {
@@ -3242,6 +3534,13 @@
               "null"
             ],
             "description": "Pass as `after` for the next page; absent on the last page."
+          },
+          "prefixes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Sub-directories (ending in `/`), with `delimiter=/`; empty otherwise."
           }
         },
         "additionalProperties": false

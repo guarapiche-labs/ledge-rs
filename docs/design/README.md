@@ -11,3 +11,4 @@ The **Sources** section is required. It is how ledge-rs shows that its behavior 
 | [0003](0003-web-ui.md) | Web UI: browse, git-style and row-level diffs, SQL (DataFusion), sessions | Implemented (v0, read-only) |
 | [0004](0004-storage-protection.md) | Protecting the storage: isolation, immutability, fsck, signed commits | Draft, for review |
 | [0005](0005-rbac.md) | Authorization (RBAC): roles, scopes, enforcement | Draft: plan |
+| [0006](0006-filesystem-operations.md) | Filesystem operations: metadata-only copy, move, recursive delete, directory listing | Implemented |

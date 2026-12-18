@@ -228,3 +228,25 @@ def test_embedded_catalog_layout_is_served_by_ledge_server(tmp_path: Path) -> No
     bronze.commit_files("main", {"x": b"1"}, "init")
     assert (tmp_path / "repos" / "bronze").is_dir()
     assert ledgers.Catalog.local(tmp_path).repo("bronze").get("main", "x") == b"1"
+
+
+def test_filesystem_operations() -> None:
+    """Design 0006: copy, move, recursive delete and one-level listings."""
+    repo = ledgers.Repository.in_memory()
+    repo.create_branch("dev")
+    repo.commit_files("dev", {"raw/2026/a.csv": b"a", "raw/2026/b.csv": b"b", "raw/readme": b"r"}, "raw")
+    assert repo.list("dev", "raw", recursive=False) == ["raw/2026/", "raw/readme"]
+    assert repo.list("dev", recursive=False) == ["raw/"]
+    assert repo.copy("dev", "raw/2026", "archive/2026", recursive=True) == 2
+    assert repo.move("dev", "raw/readme", "README") == 1
+    assert repo.delete("dev", "raw", recursive=True) == 2
+    assert repo.delete("dev", "raw", recursive=True) == 0
+    assert repo.delete("dev", "README") is None
+    repo.commit("dev", "reorganise")
+    assert repo.list("dev") == ["archive/2026/a.csv", "archive/2026/b.csv"]
+    assert repo.copy("dev", "raw/readme", "restored", source_ref="dev~1") == 1
+    assert repo.get("dev", "restored") == b"r"
+    with pytest.raises(ledgers.NotFoundError):
+        repo.copy("dev", "archive", "x")
+    with pytest.raises(ledgers.InvalidArgumentError):
+        repo.copy("dev", "archive", "archive/inner", recursive=True)

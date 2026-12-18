@@ -510,9 +510,55 @@ impl Repository {
         Ok(block(py, self.inner.revert(branch, reference, parent, author))?.to_string())
     }
 
-    /// Delete `path` on `branch` (uncommitted until `commit`).
-    fn delete(&self, py: Python<'_>, branch: &str, path: &str) -> PyResult<()> {
-        block(py, self.inner.delete(branch, path))
+    /// Delete `path` on `branch` (uncommitted until `commit`). With
+    /// `recursive=True`, delete every path under the directory `path` and
+    /// return how many (0 if none).
+    #[pyo3(signature = (branch, path, *, recursive = false))]
+    fn delete(
+        &self,
+        py: Python<'_>,
+        branch: &str,
+        path: &str,
+        recursive: bool,
+    ) -> PyResult<Option<usize>> {
+        if recursive {
+            return block(py, self.inner.delete_prefix(branch, path)).map(Some);
+        }
+        block(py, self.inner.delete(branch, path)).map(|()| None)
+    }
+
+    /// Copy `src` to `dst` on `branch` without copying bytes (uncommitted).
+    /// `source_ref` reads the source elsewhere (e.g. `"main~3"`);
+    /// `recursive` copies a directory. Returns how many paths were copied.
+    #[pyo3(signature = (branch, src, dst, *, source_ref = None, recursive = false))]
+    fn copy(
+        &self,
+        py: Python<'_>,
+        branch: &str,
+        src: &str,
+        dst: &str,
+        source_ref: Option<String>,
+        recursive: bool,
+    ) -> PyResult<usize> {
+        let opts = core::CopyOptions {
+            source_ref,
+            recursive,
+        };
+        block(py, self.inner.copy(branch, src, dst, &opts))
+    }
+
+    /// Move (rename) `src` to `dst` on `branch` without copying bytes
+    /// (uncommitted). Returns how many paths moved.
+    #[pyo3(signature = (branch, src, dst, *, recursive = false))]
+    fn r#move(
+        &self,
+        py: Python<'_>,
+        branch: &str,
+        src: &str,
+        dst: &str,
+        recursive: bool,
+    ) -> PyResult<usize> {
+        block(py, self.inner.rename(branch, src, dst, recursive))
     }
 
     /// Bytes at `path` on `reference` (a branch includes uncommitted changes), or `None`.
@@ -526,13 +572,40 @@ impl Repository {
         Ok(data.map(|b| PyBytes::new(py, &b)))
     }
 
-    /// Paths under `prefix` on `reference`, sorted.
-    #[pyo3(signature = (reference, prefix = ""))]
-    fn list(&self, py: Python<'_>, reference: &str, prefix: &str) -> PyResult<Vec<String>> {
-        Ok(block(py, self.inner.list(reference, prefix))?
-            .into_iter()
-            .map(|(p, _)| p)
-            .collect())
+    /// Paths under `prefix` on `reference`, sorted. With `recursive=False`,
+    /// only the directory `prefix`: its files and its sub-directories (which
+    /// end in `/`).
+    #[pyo3(signature = (reference, prefix = "", *, recursive = true))]
+    fn list(
+        &self,
+        py: Python<'_>,
+        reference: &str,
+        prefix: &str,
+        recursive: bool,
+    ) -> PyResult<Vec<String>> {
+        if recursive {
+            return Ok(block(py, self.inner.list(reference, prefix))?
+                .into_iter()
+                .map(|(p, _)| p)
+                .collect());
+        }
+        let mut out = Vec::new();
+        let mut after: Option<String> = None;
+        loop {
+            let page = block(
+                py,
+                self.inner
+                    .list_dir(reference, prefix, after.as_deref(), 1000),
+            )?;
+            out.extend(page.entries.into_iter().map(|(p, _)| p));
+            out.extend(page.prefixes);
+            match page.next {
+                Some(n) => after = Some(n),
+                None => break,
+            }
+        }
+        out.sort();
+        Ok(out)
     }
 
     /// Commit uncommitted changes on `branch`. Returns the commit id.

@@ -31,7 +31,9 @@ use crate::model::{BranchState, Commit, RepoConfig, StagedRecord, TagState};
 use crate::store::{Store, Version};
 use crate::tree::{Change, TreeConfig, Trees};
 
+mod fs;
 mod gc;
+pub use fs::{CopyOptions, Listing};
 pub use gc::{GcOptions, GcReport};
 
 const FORMAT: u32 = 1;

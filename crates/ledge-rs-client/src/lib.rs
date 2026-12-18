@@ -24,8 +24,8 @@ use async_trait::async_trait;
 use base64::Engine;
 use bytes::Bytes;
 use ledge_rs_core::{
-    Change, Commit, CommitId, Entry, Error, GcOptions, GcReport, MergeOptions, MergeStrategy,
-    ObjectOptions, Repo, ResetScope, Result,
+    Change, Commit, CommitId, CopyOptions, Entry, Error, GcOptions, GcReport, Listing,
+    MergeOptions, MergeStrategy, ObjectOptions, Repo, ResetScope, Result,
 };
 use reqwest::{Method, RequestBuilder, Response, StatusCode, Url};
 use serde_json::{Value, json};
@@ -151,6 +151,16 @@ fn parse<T: serde::de::DeserializeOwned>(v: Value, what: &str) -> Result<T> {
         kind: "decode".into(),
         detail: format!("{what}: {e}"),
     })
+}
+
+/// The `count` of a copy, move or recursive delete.
+fn count(v: &Value) -> Result<usize> {
+    let n = v["count"].as_u64().ok_or_else(|| Error::Remote {
+        status: 200,
+        kind: "decode".into(),
+        detail: "missing field count".into(),
+    })?;
+    Ok(usize::try_from(n).unwrap_or(usize::MAX))
 }
 
 fn str_field(v: &Value, k: &str) -> Result<String> {
@@ -562,6 +572,59 @@ impl Repo for RemoteRepository {
             .iter()
             .map(|e| Ok((str_field(e, "path")?, parse(e["entry"].clone(), "entry")?)))
             .collect()
+    }
+
+    async fn list_dir(
+        &self,
+        reference: &str,
+        prefix: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Listing> {
+        let mut url = self.url(&["refs", reference, "tree"]);
+        {
+            let mut q = url.query_pairs_mut();
+            q.append_pair("prefix", prefix)
+                .append_pair("delimiter", "/")
+                .append_pair("limit", &limit.to_string());
+            if let Some(a) = after {
+                q.append_pair("after", a);
+            }
+        }
+        let v = self.client.json(Method::GET, url, None).await?;
+        let entries = v["entries"]
+            .as_array()
+            .map_or_else(Vec::new, Clone::clone)
+            .iter()
+            .map(|e| Ok((str_field(e, "path")?, parse(e["entry"].clone(), "entry")?)))
+            .collect::<Result<_>>()?;
+        Ok(Listing {
+            entries,
+            prefixes: parse(v["prefixes"].clone(), "prefixes")?,
+            next: v["next"].as_str().map(str::to_owned),
+        })
+    }
+
+    async fn copy(&self, branch: &str, src: &str, dst: &str, opts: &CopyOptions) -> Result<usize> {
+        let body = json!({"from": src, "to": dst, "source_ref": opts.source_ref, "recursive": opts.recursive});
+        let v = self
+            .call(Method::POST, &["branches", branch, "copy"], Some(body))
+            .await?;
+        count(&v)
+    }
+
+    async fn rename(&self, branch: &str, src: &str, dst: &str, recursive: bool) -> Result<usize> {
+        let body = json!({"from": src, "to": dst, "recursive": recursive});
+        let v = self
+            .call(Method::POST, &["branches", branch, "move"], Some(body))
+            .await?;
+        count(&v)
+    }
+
+    async fn delete_prefix(&self, branch: &str, prefix: &str) -> Result<usize> {
+        let mut url = self.url(&["branches", branch, "objects"]);
+        url.query_pairs_mut().append_pair("prefix", prefix);
+        count(&self.client.json(Method::DELETE, url, None).await?)
     }
 
     async fn uncommitted(&self, branch: &str) -> Result<Vec<Change>> {

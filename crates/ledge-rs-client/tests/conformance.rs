@@ -10,8 +10,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use ledge_rs_client::{Client, Credentials};
 use ledge_rs_core::{
-    Error, GcOptions, MergeOptions, MergeStrategy, ObjectOptions, Repo, RepoOptions, Repository,
-    ResetScope, TreeConfig,
+    CopyOptions, Error, GcOptions, MergeOptions, MergeStrategy, ObjectOptions, Repo, RepoOptions,
+    Repository, ResetScope, TreeConfig,
 };
 use ledge_rs_server::identity::{AuthMode, Authenticator};
 use ledge_rs_server::principals::PrincipalStore;
@@ -208,6 +208,73 @@ async fn suite(r: Arc<dyn Repo>) {
     r.commit("run", "rm", none(), None).await.unwrap();
     r.revert("run", "run", None, None).await.unwrap();
     assert!(r.get("run", "data/b.csv").await.unwrap().is_some());
+
+    // filesystem operations (design 0006)
+    let empty = r.log("main", 1000).await.unwrap().last().unwrap().0;
+    r.create_branch("fs", &empty.to_string()).await.unwrap();
+    for p in ["d/a", "d/sub/b", "d/sub/c", "top"] {
+        r.put("fs", p, Bytes::from(p), &ObjectOptions::default())
+            .await
+            .unwrap();
+    }
+    r.commit("fs", "fs", none(), None).await.unwrap();
+    let root = r.list_dir("fs", "", None, 100).await.unwrap();
+    assert_eq!(root.prefixes, ["d/"]);
+    assert_eq!(root.entries.len(), 1);
+    let d = r.list_dir("fs", "d", None, 1).await.unwrap();
+    assert_eq!(
+        (d.entries.len(), d.prefixes.len(), d.next.as_deref()),
+        (1, 0, Some("d/a"))
+    );
+    let d2 = r.list_dir("fs", "d/", d.next.as_deref(), 1).await.unwrap();
+    assert_eq!(
+        (d2.prefixes.clone(), d2.next),
+        (vec!["d/sub/".to_owned()], None)
+    );
+    let rec = CopyOptions {
+        recursive: true,
+        ..CopyOptions::default()
+    };
+    assert_eq!(r.copy("fs", "d", "e", &rec).await.unwrap(), 3);
+    assert_eq!(
+        r.get("fs", "e/sub/b").await.unwrap().unwrap(),
+        Bytes::from("d/sub/b")
+    );
+    let old = CopyOptions {
+        source_ref: Some("fs".into()),
+        recursive: false,
+    };
+    r.copy("run", "top", "from-fs", &old).await.unwrap();
+    assert_eq!(r.rename("fs", "top", "moved", false).await.unwrap(), 1);
+    assert_eq!(r.get("fs", "top").await.unwrap(), None);
+    assert_eq!(r.delete_prefix("fs", "d/sub").await.unwrap(), 2);
+    assert_eq!(r.delete_prefix("fs", "d/sub").await.unwrap(), 0);
+    assert!(matches!(
+        r.copy("fs", "d", "x", &CopyOptions::default())
+            .await
+            .unwrap_err(),
+        Error::NotFound(_)
+    ));
+    assert!(matches!(
+        r.delete_prefix("fs", "").await.unwrap_err(),
+        Error::Invalid { .. }
+    ));
+    assert!(matches!(
+        r.copy("main", "x", "y", &old).await.unwrap_err(),
+        Error::BranchProtected(_)
+    ));
+    let mut paths: Vec<String> = r
+        .list("fs", "")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect();
+    paths.sort();
+    assert_eq!(paths, ["d/a", "e/a", "e/sub/b", "e/sub/c", "moved"]);
+    r.reset("run", ResetScope::Path("from-fs".into()))
+        .await
+        .unwrap();
 
     // tags and branches
     r.create_tag("v1", "main").await.unwrap();

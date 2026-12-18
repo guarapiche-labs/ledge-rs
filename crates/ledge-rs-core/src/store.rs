@@ -401,6 +401,17 @@ impl Store {
             .collect())
     }
 
+    /// Whether `key` exists (one HEAD request).
+    pub async fn exists(&self, key: &str) -> Result<bool> {
+        self.delay().await;
+        self.counters.gets.fetch_add(1, Ordering::Relaxed);
+        match self.inner.head(&self.path(key)).await {
+            Ok(_) => Ok(true),
+            Err(object_store::Error::NotFound { .. }) => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     /// Delete an object (missing objects are not an error).
     pub async fn delete(&self, key: &str) -> Result<()> {
         self.delay().await;

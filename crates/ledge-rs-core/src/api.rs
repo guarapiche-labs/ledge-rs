@@ -12,7 +12,9 @@ use crate::entry::Entry;
 use crate::error::Result;
 use crate::id::CommitId;
 use crate::model::Commit;
-use crate::repo::{GcOptions, GcReport, MergeOptions, ObjectOptions, Repository, ResetScope};
+use crate::repo::{
+    CopyOptions, GcOptions, GcReport, Listing, MergeOptions, ObjectOptions, Repository, ResetScope,
+};
 use crate::tree::Change;
 
 /// Git-style operations on one repository. `author`, where present, is
@@ -58,6 +60,21 @@ pub trait Repo: Send + Sync + std::fmt::Debug {
     async fn stat(&self, reference: &str, path: &str) -> Result<Option<Entry>>;
     /// Entries under `prefix` (branches include uncommitted changes).
     async fn list(&self, reference: &str, prefix: &str) -> Result<Vec<(String, Entry)>>;
+    /// One page of directory `prefix` on `reference`: files directly in it
+    /// and its sub-directories (design 0006). Pass `next` back as `after`.
+    async fn list_dir(
+        &self,
+        reference: &str,
+        prefix: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Listing>;
+    /// Copy without copying bytes (uncommitted); returns how many paths.
+    async fn copy(&self, branch: &str, src: &str, dst: &str, opts: &CopyOptions) -> Result<usize>;
+    /// Move (copy, then delete the sources; uncommitted); returns how many paths.
+    async fn rename(&self, branch: &str, src: &str, dst: &str, recursive: bool) -> Result<usize>;
+    /// Delete every path under a directory (uncommitted); returns how many.
+    async fn delete_prefix(&self, branch: &str, prefix: &str) -> Result<usize>;
     /// Uncommitted changes on a branch.
     async fn uncommitted(&self, branch: &str) -> Result<Vec<Change>>;
     /// Committed differences between two refs.
@@ -172,6 +189,24 @@ impl Repo for Repository {
     }
     async fn list(&self, reference: &str, prefix: &str) -> Result<Vec<(String, Entry)>> {
         Repository::list(self, reference, prefix).await
+    }
+    async fn list_dir(
+        &self,
+        reference: &str,
+        prefix: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Listing> {
+        Repository::list_dir(self, reference, prefix, after, limit).await
+    }
+    async fn copy(&self, branch: &str, src: &str, dst: &str, opts: &CopyOptions) -> Result<usize> {
+        Repository::copy(self, branch, src, dst, opts).await
+    }
+    async fn rename(&self, branch: &str, src: &str, dst: &str, recursive: bool) -> Result<usize> {
+        Repository::rename(self, branch, src, dst, recursive).await
+    }
+    async fn delete_prefix(&self, branch: &str, prefix: &str) -> Result<usize> {
+        Repository::delete_prefix(self, branch, prefix).await
     }
     async fn uncommitted(&self, branch: &str) -> Result<Vec<Change>> {
         Repository::uncommitted(self, branch).await

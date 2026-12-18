@@ -147,6 +147,46 @@ pub struct Change {
     pub right: Option<Entry>,
 }
 
+/// One child of a directory (see [`Trees::children`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Child {
+    /// A file directly in the directory: full path and entry.
+    File(String, Entry),
+    /// A sub-directory: full path, ending in `/`.
+    Dir(String),
+}
+
+impl Child {
+    /// The full path (a directory's ends in `/`).
+    #[must_use]
+    pub fn path(&self) -> &str {
+        match self {
+            Child::File(p, _) | Child::Dir(p) => p,
+        }
+    }
+}
+
+/// The smallest key after every key inside directory `dir` (which ends in
+/// `/`): `a/b/` → `a/b0`, because `0` is the byte after `/`.
+#[must_use]
+pub fn after_dir(dir: &str) -> String {
+    debug_assert!(dir.ends_with('/'));
+    let mut s = dir[..dir.len() - 1].to_owned();
+    s.push('0');
+    s
+}
+
+/// The first key a listing resumes at after the cursor `after` (exclusive):
+/// past the whole directory if `after` is one.
+#[must_use]
+pub fn resume_key(after: &str) -> String {
+    if after.ends_with('/') {
+        after_dir(after)
+    } else {
+        format!("{after}\0")
+    }
+}
+
 /// `true` if a chunk at `level` ends right after `key`.
 fn is_boundary(level: u8, key: &str, target: u32) -> bool {
     let mut h = blake3::Hasher::new();
@@ -448,6 +488,60 @@ impl Trees {
             }
         }
         Ok(out)
+    }
+
+    /// The children of directory `prefix` (`""` or ending in `/`): files
+    /// directly in it and its sub-directories, in key order, starting after
+    /// `after`. At most `limit`; the flag says whether more follow.
+    ///
+    /// A sub-directory costs one leaf read at most: after emitting `d/` the
+    /// walk jumps to the first key past it ([`after_dir`]), skipping the
+    /// leaves in between (design 0006).
+    pub async fn children(
+        &self,
+        root: TreeId,
+        prefix: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<Child>, bool)> {
+        let refs = self.leaf_refs(root).await?;
+        let mut from = after.map_or_else(|| prefix.to_owned(), resume_key);
+        if from.as_str() < prefix {
+            prefix.clone_into(&mut from);
+        }
+        let mut out = Vec::new();
+        loop {
+            let i = refs.partition_point(|c| c.last_key.as_str() < from.as_str());
+            let Some(leaf) = refs.get(i) else {
+                return Ok((out, false));
+            };
+            let node = self.load(leaf.id).await?;
+            let Node::Leaf(entries) = &*node else {
+                return Err(Error::corrupt(root.to_string(), "expected leaf"));
+            };
+            let mut j = entries.partition_point(|(k, _)| k.as_str() < from.as_str());
+            while let Some((k, e)) = entries.get(j) {
+                // k >= from >= prefix: past the directory once it stops matching
+                if !k.starts_with(prefix) {
+                    return Ok((out, false));
+                }
+                if out.len() == limit {
+                    return Ok((out, true));
+                }
+                if let Some(pos) = k[prefix.len()..].find('/') {
+                    let dir = k[..=prefix.len() + pos].to_owned();
+                    from = after_dir(&dir);
+                    out.push(Child::Dir(dir));
+                    j = entries.partition_point(|(k, _)| k.as_str() < from.as_str());
+                } else {
+                    out.push(Child::File(k.clone(), e.clone()));
+                    from = format!("{k}\0");
+                    j += 1;
+                }
+            }
+            // Every key of this leaf is now below `from`, so the next search
+            // lands on a later leaf.
+        }
     }
 
     /// Apply changes (`None` = delete) to a tree, rewriting only the leaves

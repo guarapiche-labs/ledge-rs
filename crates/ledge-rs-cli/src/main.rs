@@ -16,8 +16,8 @@ use bytes::Bytes;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use ledge_rs_client::{Client, Credentials};
 use ledge_rs_core::{
-    Change, Error, GcOptions, MergeOptions, MergeStrategy, ObjectOptions, Repo, RepoOptions,
-    Repository, ResetScope, TreeConfig,
+    Change, CopyOptions, Error, GcOptions, MergeOptions, MergeStrategy, ObjectOptions, Repo,
+    RepoOptions, Repository, ResetScope, TreeConfig,
 };
 use object_store::ObjectStore;
 use serde_json::json;
@@ -83,14 +83,45 @@ enum Cmd {
     Cat { reference: String, path: String },
     /// Show an object's metadata.
     Stat { reference: String, path: String },
-    /// List paths at a ref (branch: including uncommitted changes).
+    /// List a directory at a ref: its files and sub-directories (`-R`: every
+    /// path under the prefix). A branch includes uncommitted changes.
     Ls {
         reference: String,
         #[arg(default_value = "")]
         prefix: String,
+        /// Recursive: every path starting with the prefix.
+        #[arg(short = 'R', long)]
+        recursive: bool,
     },
-    /// Delete a path on a branch (uncommitted).
-    Rm { branch: String, path: String },
+    /// Delete a path, or with `-r` a whole directory, on a branch (uncommitted).
+    Rm {
+        branch: String,
+        path: String,
+        /// Delete every path under the directory `path`.
+        #[arg(short, long)]
+        recursive: bool,
+    },
+    /// Copy without copying bytes (uncommitted): `ledge cp main a.csv b.csv`.
+    Cp {
+        branch: String,
+        src: String,
+        dst: String,
+        /// Copy the directory `src` to `dst`.
+        #[arg(short, long)]
+        recursive: bool,
+        /// Read the source at this ref (e.g. `main~3` to restore an old version).
+        #[arg(long, value_name = "REF")]
+        from_ref: Option<String>,
+    },
+    /// Move (rename) without copying bytes (uncommitted).
+    Mv {
+        branch: String,
+        src: String,
+        dst: String,
+        /// Move the directory `src` to `dst`.
+        #[arg(short, long)]
+        recursive: bool,
+    },
     /// Uncommitted changes on a branch.
     Status { branch: String },
     /// Commit uncommitted changes on a branch.
@@ -255,6 +286,15 @@ fn kind(c: &Change) -> &'static str {
         (None, Some(_)) => "added",
         (Some(_), None) => "removed",
         _ => "changed",
+    }
+}
+
+fn report_count(json_out: bool, verb: &str, n: usize) {
+    if json_out {
+        println!("{}", json!({"count": n}));
+    } else {
+        let s = if n == 1 { "" } else { "s" };
+        println!("{verb} {n} path{s} (uncommitted)");
     }
 }
 
@@ -641,12 +681,16 @@ async fn run(cli: Cli) -> Result<(), Failure> {
                     .expect("serializable")
             );
         }
-        Cmd::Ls { reference, prefix } => {
+        Cmd::Ls {
+            reference,
+            prefix,
+            recursive: true,
+        } => {
             let entries = r.list(&reference, &prefix).await?;
             if json_out {
                 let v: Vec<_> = entries
                     .iter()
-                    .map(|(p, e)| json!({"path": p, "size": e.size}))
+                    .map(|(p, e)| json!({"path": p, "type": "file", "size": e.size}))
                     .collect();
                 println!("{}", serde_json::Value::Array(v));
             } else {
@@ -655,7 +699,73 @@ async fn run(cli: Cli) -> Result<(), Failure> {
                 }
             }
         }
-        Cmd::Rm { branch, path } => r.delete(&branch, &path).await?,
+        Cmd::Ls {
+            reference, prefix, ..
+        } => {
+            let mut items: Vec<(String, Option<u64>)> = Vec::new();
+            let mut after: Option<String> = None;
+            loop {
+                let page = r
+                    .list_dir(&reference, &prefix, after.as_deref(), 1000)
+                    .await?;
+                items.extend(page.entries.into_iter().map(|(p, e)| (p, Some(e.size))));
+                items.extend(page.prefixes.into_iter().map(|d| (d, None)));
+                match page.next {
+                    Some(n) => after = Some(n),
+                    None => break,
+                }
+            }
+            items.sort();
+            if json_out {
+                let v: Vec<_> = items
+                    .iter()
+                    .map(|(p, size)| match size {
+                        Some(n) => json!({"path": p, "type": "file", "size": n}),
+                        None => json!({"path": p, "type": "dir"}),
+                    })
+                    .collect();
+                println!("{}", serde_json::Value::Array(v));
+            } else {
+                for (p, size) in items {
+                    match size {
+                        Some(n) => println!("{n:>12}  {p}"),
+                        None => println!("{:>12}  {p}", "dir"),
+                    }
+                }
+            }
+        }
+        Cmd::Rm {
+            branch,
+            path,
+            recursive: false,
+        } => r.delete(&branch, &path).await?,
+        Cmd::Rm { branch, path, .. } => {
+            let n = r.delete_prefix(&branch, &path).await?;
+            report_count(json_out, "Deleted", n);
+        }
+        Cmd::Cp {
+            branch,
+            src,
+            dst,
+            recursive,
+            from_ref,
+        } => {
+            let opts = CopyOptions {
+                source_ref: from_ref,
+                recursive,
+            };
+            let n = r.copy(&branch, &src, &dst, &opts).await?;
+            report_count(json_out, "Copied", n);
+        }
+        Cmd::Mv {
+            branch,
+            src,
+            dst,
+            recursive,
+        } => {
+            let n = r.rename(&branch, &src, &dst, recursive).await?;
+            report_count(json_out, "Moved", n);
+        }
         Cmd::Status { branch } => print_changes(json_out, &r.uncommitted(&branch).await?),
         Cmd::Commit {
             branch,
