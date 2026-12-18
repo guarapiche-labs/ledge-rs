@@ -63,11 +63,13 @@ Admins (the bootstrap admin, `admin: true` principals, `LEDGE_ADMINS`) grant rol
 ```sh
 export LEDGE_SERVER=https://ledge.example.com LEDGE_ACCESS_KEY_ID=… LEDGE_SECRET_ACCESS_KEY=…
 ledge access grant writer service:ci --scope 'bronze-*'        # pipelines write bronze
-ledge access grant maintainer group:data-eng --scope silver     # reviewers merge silver (groups: #29)
+ledge access grant maintainer group:data-eng --scope silver     # reviewers merge silver
 ledge access grant reader user:alice@example.com                # read everything
 ledge access list
 ledge access revoke <id>
 ```
+
+**Groups** come from the OIDC token's groups claim: `groups` by default, set with `LEDGE_OIDC_GROUPS_CLAIM` (chart: `auth.oidc.groupsClaim`; `""` turns it off). The claim may be a list of strings or one string. Bind the names exactly as the identity provider sends them; Microsoft Entra, for example, sends group object ids unless configured otherwise. `GET /api/v1/whoami` shows the groups the server saw. Web UI sessions keep the groups that had bindings at sign-in, so a group binding added later applies to the UI from the next sign-in (sessions last 8 h); the API applies it at once.
 
 Changes apply at once on the pod that served them, and within 10 s on the others. `LEDGE_DEFAULT_ROLE` (chart: `auth.defaultRole`) gives every authenticated principal a role everywhere, e.g. `reader`.
 

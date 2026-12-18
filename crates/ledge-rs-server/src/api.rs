@@ -283,7 +283,7 @@ pub(crate) async fn whoami(
         .map(|(scope, role)| json!({"scope": scope, "role": role}))
         .collect();
     Ok(Json(
-        json!({"name": p.name, "admin": p.admin, "kind": p.kind, "roles": roles}),
+        json!({"name": p.name, "admin": p.admin, "kind": p.kind, "groups": p.groups, "roles": roles}),
     ))
 }
 

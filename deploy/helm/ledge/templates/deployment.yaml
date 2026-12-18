@@ -53,6 +53,7 @@ spec:
             - {name: LEDGE_OIDC_ISSUERS, value: {{ join "," . | quote }}}
             - {name: LEDGE_OIDC_AUDIENCE, value: {{ required "auth.oidc.audience is required with OIDC issuers" $.Values.auth.oidc.audience | quote }}}
             - {name: LEDGE_OIDC_NAME_CLAIM, value: {{ $.Values.auth.oidc.nameClaim | quote }}}
+            - {name: LEDGE_OIDC_GROUPS_CLAIM, value: {{ $.Values.auth.oidc.groupsClaim | quote }}}
             {{- end }}
             {{- with .Values.auth.admins }}
             - {name: LEDGE_ADMINS, value: {{ join "," . | quote }}}

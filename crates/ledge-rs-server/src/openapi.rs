@@ -220,6 +220,8 @@ pub struct Whoami {
     pub admin: bool,
     /// `oidc`, `service` or `anonymous`.
     pub kind: String,
+    /// OIDC groups from the groups claim (empty for service principals).
+    pub groups: Vec<String>,
     /// Effective bindings, including implicit ones (admin flag, default role).
     pub roles: Vec<ScopedRole>,
 }

@@ -3,8 +3,9 @@
 //! With authentication on, users sign in with a service-principal access key
 //! or an OIDC token; the server then sets a signed, `HttpOnly`,
 //! `SameSite=Strict` session cookie. The session is a MAC'd claim
-//! (name, admin, expiry) keyed by `LEDGE_SESSION_KEY`, so any replica with the
-//! same key accepts it. Without a configured key, a random one is used and
+//! (name, admin, kind, expiry, and the OIDC groups that have role bindings
+//! at sign-in) keyed by `LEDGE_SESSION_KEY`, so any replica with the same key
+//! accepts it. A group binding added later applies from the next sign-in. Without a configured key, a random one is used and
 //! sessions end when the process restarts. The UI is read-only.
 
 use std::sync::Arc;
@@ -23,7 +24,7 @@ use ledge_rs_ui::{RepoSource, Viewer};
 use maud::html;
 use serde::Deserialize;
 
-use crate::access::Role;
+use crate::access::{Role, SubjectKind};
 use crate::api::AppState;
 use crate::identity::{AuthMode, Principal};
 
@@ -136,13 +137,37 @@ impl Sessions {
 
     fn issue(&self, p: &Principal) -> String {
         let payload = format!(
-            "{}.{}.{}.{}",
+            "{}.{}.{}.{}.{}",
             b64(p.name.as_bytes()),
             u8::from(p.admin),
             p.kind,
-            now_ms() + SESSION_TTL.as_millis()
+            now_ms() + SESSION_TTL.as_millis(),
+            b64(p.groups.join("\n").as_bytes()),
         );
         format!("{payload}.{}", self.mac(&payload))
+    }
+
+    /// The caller's groups that some binding names: the only ones that can
+    /// matter, and few enough for a cookie (an identity provider may send hundreds).
+    async fn bound_groups(&self, p: &Principal) -> Vec<String> {
+        let AuthMode::Enforced(a) = &self.state.auth else {
+            return Vec::new();
+        };
+        if p.groups.is_empty() {
+            return Vec::new();
+        }
+        let Ok(bindings) = a.access.list().await else {
+            return Vec::new();
+        };
+        p.groups
+            .iter()
+            .filter(|g| {
+                bindings
+                    .iter()
+                    .any(|b| b.subject.kind == SubjectKind::Group && &b.subject.name == *g)
+            })
+            .cloned()
+            .collect()
     }
 
     /// The principal in a valid, unexpired session cookie.
@@ -181,14 +206,23 @@ impl Sessions {
         if exp < now_ms() {
             return None;
         }
-        let name = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .decode(name)
-            .ok()?;
+        let decode = |s: &str| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(s)
+                .ok()
+                .and_then(|b| String::from_utf8(b).ok())
+        };
+        let groups = decode(parts.next()?)?;
+        let groups = groups
+            .split('\n')
+            .filter(|g| !g.is_empty())
+            .map(str::to_owned)
+            .collect();
         Some(Principal {
-            name: String::from_utf8(name).ok()?,
+            name: decode(name)?,
             admin,
             kind,
-            groups: Vec::new(),
+            groups,
         })
     }
 
@@ -362,8 +396,9 @@ async fn login(State(s): State<Sessions>, Form(f): Form<LoginForm>) -> Response 
         format!("Bearer {}", f.token.trim())
     };
     match auth.authenticate(Some(&header)).await {
-        Ok(p) => {
+        Ok(mut p) => {
             tracing::info!(principal = %p.name, "ui sign-in");
+            p.groups = s.bound_groups(&p).await;
             let cookie = s.cookie(&s.issue(&p), SESSION_TTL.as_secs());
             (
                 StatusCode::SEE_OTHER,

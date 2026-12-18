@@ -96,6 +96,7 @@ async fn start_server(store: Arc<dyn ObjectStore>, issuer: &str) -> String {
         issuers: vec![issuer.to_owned()],
         audience: AUD.into(),
         name_claim: "email".into(),
+        groups_claim: "groups".into(),
     });
     let auth = Authenticator::new(
         principals,
@@ -108,7 +109,12 @@ async fn start_server(store: Arc<dyn ObjectStore>, issuer: &str) -> String {
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap() });
+    let app = ledge_rs_server::ui::mount(
+        router(state.clone()),
+        state,
+        ledge_rs_server::ui::UiConfig::new(Some("test-key"), false),
+    );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     format!("http://{addr}")
 }
 
@@ -208,7 +214,7 @@ async fn service_principals_and_admin_gating() {
         .await;
     assert_eq!(
         me,
-        json!({"name": "admin", "admin": true, "kind": "service",
+        json!({"name": "admin", "admin": true, "kind": "service", "groups": [],
                "roles": [{"scope": "*", "role": "admin"}]})
     );
 
@@ -407,7 +413,7 @@ async fn oidc_tokens() {
     assert_eq!(st, StatusCode::OK, "{me}");
     assert_eq!(
         me,
-        json!({"name": "alice@example.com", "admin": true, "kind": "oidc",
+        json!({"name": "alice@example.com", "admin": true, "kind": "oidc", "groups": [],
                "roles": [{"scope": "*", "role": "admin"}]})
     );
     let bob = bearer(token(
@@ -525,4 +531,118 @@ async fn concurrent_bootstrap_is_idempotent() {
         assert_eq!(admin.keys.len(), 1, "trial {trial}: exactly one key");
         assert!(p.verify(ADMIN_ID, ADMIN_SECRET).await.unwrap().is_some());
     }
+}
+
+/// Role bindings to OIDC groups (#29): the groups claim grants access, on
+/// the API and in UI sessions; other groups and group-less users get nothing.
+#[tokio::test]
+async fn oidc_groups_grant_roles() {
+    use reqwest::Method as M;
+    let e = Env::new().await;
+    let admin = basic(ADMIN_ID, ADMIN_SECRET);
+    for name in ["silver", "gold"] {
+        let (st, _) = e
+            .call(
+                M::POST,
+                "/api/v1/repos",
+                Some(&admin),
+                Some(json!({"name": name})),
+            )
+            .await;
+        assert_eq!(st, StatusCode::CREATED);
+    }
+    let (st, _) = e
+        .call(
+            M::POST,
+            "/api/v1/access",
+            Some(&admin),
+            Some(json!({"subject": {"kind": "group", "name": "data-eng"}, "role": "writer", "scope": "silv*"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED);
+
+    let as_user = |claims: Value| {
+        format!(
+            "Bearer {}",
+            token(&e.issuer, claims, Algorithm::RS256, "k1")
+        )
+    };
+    // list form, with unrelated groups
+    let bob = as_user(json!({"email": "bob@example.com", "groups": ["staff", "data-eng"]}));
+    let (_, me) = e.call(M::GET, "/api/v1/whoami", Some(&bob), None).await;
+    assert_eq!(me["groups"], json!(["data-eng", "staff"]));
+    assert_eq!(me["roles"], json!([{"scope": "silv*", "role": "writer"}]));
+    let (_, repos) = e.call(M::GET, "/api/v1/repos", Some(&bob), None).await;
+    assert_eq!(repos.as_array().map(Vec::len), Some(1), "{repos}");
+    let (st, _) = e
+        .call(
+            M::POST,
+            "/api/v1/repos/silver/branches",
+            Some(&bob),
+            Some(json!({"name": "feature"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "writer through the group");
+    assert_eq!(
+        e.call(M::GET, "/api/v1/repos/gold", Some(&bob), None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND,
+        "outside the scope"
+    );
+    // single-string form
+    let solo = as_user(json!({"email": "solo@example.com", "groups": "data-eng"}));
+    assert_eq!(
+        e.call(M::GET, "/api/v1/repos/silver", Some(&solo), None)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    // another group, or none: nothing
+    for claims in [
+        json!({"email": "carol@example.com", "groups": ["marketing"]}),
+        json!({"email": "dave@example.com"}),
+    ] {
+        let t = as_user(claims);
+        assert_eq!(
+            e.call(M::GET, "/api/v1/repos/silver", Some(&t), None)
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    // UI sessions keep the bound groups
+    let c = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let raw = bob.trim_start_matches("Bearer ");
+    let res = c
+        .post(format!("{}/ui/login", e.base))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(format!("token={raw}&next=%2Fui"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let cookie = res.headers()["set-cookie"].to_str().unwrap();
+    let cookie = cookie.split(';').next().unwrap().to_owned();
+    let page = c
+        .get(format!("{}/ui", e.base))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(page.contains("silver") && !page.contains("gold"), "{page}");
+    let res = c
+        .get(format!("{}/ui/r/silver", e.base))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
 }

@@ -3264,11 +3264,19 @@
           "name",
           "admin",
           "kind",
+          "groups",
           "roles"
         ],
         "properties": {
           "admin": {
             "type": "boolean"
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "OIDC groups from the groups claim (empty for service principals)."
           },
           "kind": {
             "type": "string",

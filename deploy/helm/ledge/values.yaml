@@ -28,6 +28,8 @@ auth:
     issuers: []         # e.g. [https://accounts.google.com]
     audience: ""
     nameClaim: email
+    # Claim with the caller's groups, for `group:` role bindings ("" disables).
+    groupsClaim: groups
   # OIDC principal names that are admins.
   admins: []
   # Role every authenticated principal has in every repository

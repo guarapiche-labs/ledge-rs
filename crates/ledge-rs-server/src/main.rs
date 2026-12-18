@@ -43,6 +43,10 @@ struct Args {
     /// OIDC claim used as principal name (falls back to `sub`).
     #[arg(long, env = "LEDGE_OIDC_NAME_CLAIM", default_value = "email")]
     oidc_name_claim: String,
+    /// OIDC claim holding the caller's groups, for `group:` role bindings
+    /// (a list of strings, or one string). Empty: groups are not read.
+    #[arg(long, env = "LEDGE_OIDC_GROUPS_CLAIM", default_value = "groups")]
+    oidc_groups_claim: String,
     /// OIDC principal names that are admins (comma-separated in the env var).
     #[arg(long, env = "LEDGE_ADMINS", value_delimiter = ',')]
     admins: Vec<String>,
@@ -112,6 +116,7 @@ async fn auth_on(
             issuers: args.oidc_issuers.clone(),
             audience,
             name_claim: args.oidc_name_claim.clone(),
+            groups_claim: args.oidc_groups_claim.clone(),
         });
         if let Err(e) = oidc.warm_up().await {
             tracing::warn!("OIDC discovery failed at startup (will retry on demand): {e}");

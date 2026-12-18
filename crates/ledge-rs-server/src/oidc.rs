@@ -27,6 +27,40 @@ pub struct OidcConfig {
     pub audience: String,
     /// Claim used as principal name (falls back to `sub`).
     pub name_claim: String,
+    /// Claim holding the caller's groups (a list of strings, or one string);
+    /// empty: groups are not read.
+    pub groups_claim: String,
+}
+
+/// What a valid token says about the caller.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OidcIdentity {
+    /// Principal name (the name claim, else `sub`).
+    pub name: String,
+    /// Groups from the groups claim (see [`OidcConfig::groups_claim`]).
+    pub groups: Vec<String>,
+}
+
+/// Groups beyond this many, or longer than this, are ignored.
+const MAX_GROUPS: usize = 1000;
+const MAX_GROUP_LEN: usize = 256;
+
+/// Groups from a claim value: a list of strings or a single string.
+fn groups_from(v: Option<&Value>) -> Vec<String> {
+    let mut out: Vec<String> = match v {
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+        Some(Value::String(s)) => vec![s.clone()],
+        _ => Vec::new(),
+    };
+    out.retain(|g| !g.is_empty() && g.len() <= MAX_GROUP_LEN);
+    out.truncate(MAX_GROUPS);
+    out.sort();
+    out.dedup();
+    out
 }
 
 #[derive(Default)]
@@ -162,8 +196,8 @@ impl Oidc {
             .cloned()
     }
 
-    /// Validate `token`; returns the principal name.
-    pub async fn validate(&self, token: &str) -> Result<String, String> {
+    /// Validate `token`; returns the principal name and groups.
+    pub async fn validate(&self, token: &str) -> Result<OidcIdentity, String> {
         let header =
             jsonwebtoken::decode_header(token).map_err(|e| format!("malformed token: {e}"))?;
         if !asymmetric(header.alg) {
@@ -200,6 +234,35 @@ impl Oidc {
             .and_then(Value::as_str)
             .or_else(|| data.claims.get("sub").and_then(Value::as_str))
             .ok_or("token has no usable name claim")?;
-        Ok(name.to_owned())
+        let groups = if self.cfg.groups_claim.is_empty() {
+            Vec::new()
+        } else {
+            groups_from(data.claims.get(&self.cfg.groups_claim))
+        };
+        Ok(OidcIdentity {
+            name: name.to_owned(),
+            groups,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn groups_claim_shapes() {
+        assert_eq!(
+            groups_from(Some(&json!(["b", "a", "b", 7, ""]))),
+            ["a", "b"]
+        );
+        assert_eq!(groups_from(Some(&json!("solo"))), ["solo"]);
+        let none: Vec<String> = Vec::new();
+        assert_eq!(groups_from(Some(&json!({"no": "map"}))), none);
+        assert_eq!(groups_from(None), none);
+        let many: Vec<String> = (0..2000).map(|i| format!("g{i:04}")).collect();
+        assert_eq!(groups_from(Some(&json!(many))).len(), MAX_GROUPS);
+        assert_eq!(groups_from(Some(&json!(["x".repeat(300)]))), none);
     }
 }

@@ -38,7 +38,7 @@ pub struct Principal {
     pub admin: bool,
     /// `oidc`, `service` or `anonymous`.
     pub kind: &'static str,
-    /// OIDC groups (empty for service principals; see #29).
+    /// OIDC groups, from the configured groups claim (empty for service principals).
     pub groups: Vec<String>,
 }
 
@@ -132,15 +132,15 @@ impl Authenticator {
         let oidc = self.oidc.as_ref().ok_or_else(|| {
             ApiError::unauthenticated("bearer tokens are not enabled (no OIDC issuer configured)")
         })?;
-        let name = oidc
+        let id = oidc
             .validate(token)
             .await
             .map_err(ApiError::unauthenticated)?;
         Ok(Principal {
-            admin: self.admins.contains(&name),
-            name,
+            admin: self.admins.contains(&id.name),
+            name: id.name,
             kind: "oidc",
-            groups: Vec::new(),
+            groups: id.groups,
         })
     }
 
