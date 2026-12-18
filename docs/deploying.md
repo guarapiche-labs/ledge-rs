@@ -80,7 +80,7 @@ The UI is served at `/ui` (design note [0003](design/0003-web-ui.md)). It is rea
 | `LEDGE_SESSION_KEY` | random | Signs session cookies. **Set the same value on every replica** (from a Secret), or sessions end on restart and fail across pods. |
 | `LEDGE_UI_SECURE_COOKIES` | `true` | `Secure` cookies (HTTPS only). Set `false` only for plain-HTTP port-forwards from hosts other than localhost. |
 
-Locally, without a server: `ledge --repo ./lake ui` (one repository or a catalog directory).
+Locally, without a server: `ledge --repo ./lake ui` (one repository or a catalog directory). A step-by-step walkthrough, including the demo notebook and sign-in with roles, is in [quickstart.md](quickstart.md).
 
 ## Securing the storage
 ledge's access control only covers requests that go through ledge. **Lock the bucket down so that only ledge's identity can use it**: [securing-storage.md](securing-storage.md) has the bucket policy, KMS, SCP, versioning and replication setup.

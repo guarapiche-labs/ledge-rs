@@ -52,6 +52,8 @@ The full policy, including what is allowed, what is forbidden and what to do if 
 
 ## Quick look (prototype)
 
+**Try it:** [docs/quickstart.md](docs/quickstart.md) builds everything, runs the demo notebook (bronze/silver/gold, branch, row-level diff, approve & merge) and opens the web UI on the result.
+
 ```python
 import ledgers
 
