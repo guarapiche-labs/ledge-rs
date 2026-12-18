@@ -111,6 +111,10 @@ jobs:
             type=sha,prefix=sha-
             type=ref,event=branch
             type=semver,pattern={{version}}
+          # metadata-action derives the license from GitHub's detection, which
+          # reports only Apache-2.0 for our dual license. Override it (#22).
+          labels: |
+            org.opencontainers.image.licenses=MIT OR Apache-2.0
       - name: Build and push (amd64 + arm64, cross-compiled)
         uses: docker/build-push-action@v7.4.0
         with:
@@ -123,6 +127,13 @@ jobs:
           sbom: true
           cache-from: type=gha,scope=publish
           cache-to: type=gha,scope=publish,mode=max
+      - name: Verify the license label
+        env:
+          REF: ${{ fromJSON(steps.meta.outputs.json).tags[0] }}
+        run: |
+          got=$(docker buildx imagetools inspect "$REF" --format '{{ json (index .Image "linux/amd64").Config.Labels }}' | jq -r '."org.opencontainers.image.licenses"')
+          echo "license label: $got"
+          test "$got" = "MIT OR Apache-2.0"
       - uses: azure/setup-helm@v5.1.0
         if: startsWith(github.ref, 'refs/tags/v')
       - name: Push Helm chart (tags only)
