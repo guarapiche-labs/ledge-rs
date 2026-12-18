@@ -53,6 +53,18 @@ class FsckReport(TypedDict):
     rescanned: bool
     problems: list[FsckProblem]
 
+class SignatureProblem(TypedDict):
+    commit: str
+    kind: Literal["signature-invalid", "commit-unsigned"]
+    detail: str
+
+class SignatureReport(TypedDict):
+    commits: int
+    signed: int
+    verified: int
+    trusted_keys: int
+    problems: list[SignatureProblem]
+
 class GcReport(TypedDict):
     dry_run: bool
     roots: int
@@ -168,6 +180,7 @@ class Repository:
     def log(self, reference: str, limit: int = 100, *, path: str | None = None) -> list[CommitInfo]: ...
     def gc(self, *, grace_seconds: float = 86400.0, dry_run: bool = True) -> GcReport: ...
     def fsck(self, *, verify_data: Literal["none", "all"] = "none", sample: float | None = None) -> FsckReport: ...
+    def verify_signatures(self, reference: str | None = None) -> SignatureReport: ...
 
 class Catalog:
     """Many repositories under one storage root, or on one ledge-server."""

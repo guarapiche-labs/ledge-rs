@@ -21,6 +21,7 @@ pub mod local;
 pub mod location;
 pub mod model;
 pub mod repo;
+pub mod signing;
 pub mod store;
 pub mod tree;
 
@@ -34,8 +35,9 @@ pub use model::{BranchState, Commit, RepoConfig};
 pub use repo::{
     CopyOptions, DataCheck, FsckOptions, FsckProblem, FsckReport, GcOptions, GcReport, HistoryPage,
     Listing, MergeOptions, MergeStrategy, ObjectOptions, ProblemKind, RepoOptions, Repository,
-    ResetScope,
+    ResetScope, SignatureProblem, SignatureReport,
 };
+pub use signing::{CommitSignature, PublicKey, SigningKey, TrustedKeys, Verification};
 pub use store::{Stats, Store};
 pub use tree::{Change, Child, TreeConfig, Trees};
 

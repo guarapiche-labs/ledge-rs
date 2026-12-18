@@ -1,0 +1,11 @@
+{{- if .Values.signing.trustedKeys }}
+# Public keys whose commit signatures are trusted besides the signing key's
+# own, e.g. previous keys after a rotation (ADR 0009).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "ledge.fullname" . }}-trusted-keys
+  labels: {{- include "ledge.labels" . | nindent 4 }}
+data:
+  trusted-keys.pem: {{ .Values.signing.trustedKeys | quote }}
+{{- end }}

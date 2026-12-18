@@ -35,10 +35,12 @@ mod fs;
 mod fsck;
 mod gc;
 mod history;
+mod verify;
 pub use fs::{CopyOptions, Listing};
 pub use fsck::{DataCheck, FsckOptions, FsckProblem, FsckReport, ProblemKind};
 pub use gc::{GcOptions, GcReport};
 pub use history::HistoryPage;
+pub use verify::{SignatureProblem, SignatureReport};
 
 const FORMAT: u32 = 1;
 const REPO_KEY: &str = "_ledge/repo.json";
@@ -102,6 +104,11 @@ pub enum ResetScope {
 pub struct RepoOptions {
     /// Name recorded as committer.
     pub committer: String,
+    /// Sign every commit this handle creates (ADR 0009).
+    pub signer: Option<Arc<crate::signing::SigningKey>>,
+    /// Public keys whose commit signatures are trusted, besides the
+    /// signer's own (ADR 0009). Configured outside storage.
+    pub trusted: Option<Arc<crate::signing::TrustedKeys>>,
     /// Disable the write-validation step of the staging protocol.
     ///
     /// **Unsafe.** Exists only so experiments can show the write loss that
@@ -114,6 +121,8 @@ impl Default for RepoOptions {
     fn default() -> Self {
         Self {
             committer: "ledge".into(),
+            signer: None,
+            trusted: None,
             unsafe_skip_write_validation: false,
         }
     }
@@ -329,6 +338,7 @@ impl Repository {
                 author: None,
                 time_ms: now_ms(),
                 metadata: BTreeMap::new(),
+                signature: None,
             })
             .await?;
         repo.create_branch_at(default_branch, commit).await?;
@@ -514,7 +524,10 @@ impl Repository {
 
     // ---- commits -------------------------------------------------------
 
-    async fn write_commit(&self, c: Commit) -> Result<CommitId> {
+    async fn write_commit(&self, mut c: Commit) -> Result<CommitId> {
+        if let Some(key) = &self.inner.opts.signer {
+            c.signature = Some(key.sign(&c));
+        }
         let bytes = to_json(&c);
         let id = CommitId::of(&bytes);
         self.inner
@@ -879,6 +892,7 @@ impl Repository {
                     author: self.identity.author.clone(),
                     time_ms: now_ms(),
                     metadata: metadata.clone(),
+                    signature: None,
                 })
                 .await?;
             let mut next = state;
@@ -1215,6 +1229,7 @@ impl Repository {
                         author: self.identity.author.clone(),
                         time_ms: now_ms(),
                         metadata: metadata.clone(),
+                        signature: None,
                     })
                     .await?;
                 publish.commit = id;
@@ -1361,6 +1376,7 @@ impl Repository {
                     author: self.identity.author.clone(),
                     time_ms: now_ms(),
                     metadata,
+                    signature: None,
                 })
                 .await?;
             let mut next = state;
@@ -1464,6 +1480,7 @@ impl Repository {
                     author: self.identity.author.clone(),
                     time_ms: now_ms(),
                     metadata: opts.metadata.clone(),
+                    signature: None,
                 })
                 .await?;
             let mut next = state.clone();

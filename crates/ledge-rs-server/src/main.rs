@@ -88,6 +88,14 @@ struct Args {
     /// integrity on for an existing deployment whose records you trust).
     #[arg(long, env = "LEDGE_INTEGRITY_ADOPT_UNSEALED", default_value_t = false, action = clap::ArgAction::Set)]
     integrity_adopt_unsealed: bool,
+    /// Ed25519 private key (PKCS#8 PEM) that signs every commit (ADR 0009),
+    /// e.g. from `openssl genpkey -algorithm ed25519`, mounted from a Secret.
+    #[arg(long, env = "LEDGE_SIGNING_KEY_FILE")]
+    signing_key_file: Option<std::path::PathBuf>,
+    /// Further trusted public keys (PEM bundle), e.g. previous signing keys
+    /// after a rotation.
+    #[arg(long, env = "LEDGE_TRUSTED_KEYS_FILE")]
+    trusted_keys_file: Option<std::path::PathBuf>,
     /// Log format.
     #[arg(long, env = "LEDGE_LOG_FORMAT", default_value = "text", value_parser = ["text", "json"])]
     log_format: String,
@@ -210,8 +218,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         AuthArg::On => auth_on(&args, store.clone(), &prefix).await?,
     };
+    let signer = match &args.signing_key_file {
+        Some(path) => {
+            let pem = std::fs::read_to_string(path)
+                .map_err(|e| format!("LEDGE_SIGNING_KEY_FILE {}: {e}", path.display()))?;
+            let key = ledge_rs_core::SigningKey::from_pem(&pem)?;
+            tracing::info!(key = key.id(), "commits are signed (ADR 0009)");
+            Some(Arc::new(key))
+        }
+        None => None,
+    };
+    let trusted = match &args.trusted_keys_file {
+        Some(path) => {
+            let pem = std::fs::read_to_string(path)
+                .map_err(|e| format!("LEDGE_TRUSTED_KEYS_FILE {}: {e}", path.display()))?;
+            Some(Arc::new(ledge_rs_core::TrustedKeys::from_pem_bundle(&pem)?))
+        }
+        None => None,
+    };
     let state = Arc::new(AppState {
-        catalog: Catalog::new(store, prefix).with_committer("ledge-server"),
+        catalog: Catalog::new(store, prefix)
+            .with_committer("ledge-server")
+            .with_signing(signer, trusted),
         auth,
     });
     state

@@ -89,6 +89,60 @@ pub struct Commit {
     /// Unix ms.
     pub time_ms: i64,
     pub metadata: BTreeMap<String, String>,
+    /// The server's signature (ADR 0009); null for unsigned commits.
+    pub signature: Option<CommitSignature>,
+}
+
+/// A commit signature (ADR 0009).
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CommitSignature {
+    /// `ed25519`.
+    pub alg: String,
+    /// Key id: the first 16 hex characters of BLAKE3(public key).
+    pub key: String,
+    /// base64url, no padding.
+    pub sig: String,
+}
+
+/// One trusted public key.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TrustedKey {
+    pub key: String,
+    pub alg: String,
+    /// SPKI PEM.
+    pub public_key: String,
+}
+
+/// `signing-keys`.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SigningKeys {
+    /// Id of the key new commits are signed with; null if signing is off.
+    pub signing_key: Option<String>,
+    pub trusted: Vec<TrustedKey>,
+}
+
+/// One signature problem.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SignatureProblem {
+    pub commit: String,
+    /// `signature-invalid` or `commit-unsigned`.
+    pub kind: String,
+    pub detail: String,
+}
+
+/// `verify` report.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SignatureReport {
+    pub commits: u64,
+    pub signed: u64,
+    pub verified: u64,
+    pub trusted_keys: u64,
+    pub problems: Vec<SignatureProblem>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -296,7 +350,7 @@ pub struct NewKey {
         license(name = "MIT OR Apache-2.0", identifier = "MIT OR Apache-2.0"),
     ),
     paths(
-        crate::api::whoami,
+        crate::api::whoami, crate::api::signing_keys, crate::api::verify,
         crate::api::list_principals, crate::api::create_principal, crate::api::get_principal,
         crate::api::delete_principal, crate::api::create_key, crate::api::delete_key,
         crate::api::list_access, crate::api::grant_access, crate::api::revoke_access,
@@ -312,7 +366,7 @@ pub struct NewKey {
     ),
     components(schemas(
         Problem, ErrorKind, Entry, Commit, Change, ChangeKind, RepoInfo, Settings, NamedRef, BranchInfo,
-        Count, FsckProblem, FsckReport, GcReport, LogPage, PathEntry, ResetResult, ResolvedRef, ScopedRole, TreePage, Uploaded, Whoami,
+        CommitSignature, Count, FsckProblem, FsckReport, GcReport, LogPage, PathEntry, ResetResult, ResolvedRef, ScopedRole, SignatureProblem, SignatureReport, SigningKeys, TreePage, TrustedKey, Uploaded, Whoami,
         KeyInfo, PrincipalInfo, NewKey, Binding, Subject, SubjectKind, Role,
     )),
     modifiers(&Security, &ErrorResponses),

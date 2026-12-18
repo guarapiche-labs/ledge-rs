@@ -879,6 +879,39 @@ impl Repository {
         Ok(d)
     }
 
+    /// Check the commit signatures in the history of `reference` (ADR 0009)
+    /// against the keys the server (or this repository) trusts. Returns a
+    /// dict report; `report["problems"]` is empty when all is well.
+    #[pyo3(signature = (reference = None))]
+    fn verify_signatures<'py>(
+        &self,
+        py: Python<'py>,
+        reference: Option<&str>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let reference = reference
+            .unwrap_or_else(|| self.inner.default_branch())
+            .to_owned();
+        let r = block(py, self.inner.verify_signatures(&reference))?;
+        let d = PyDict::new(py);
+        d.set_item("commits", r.commits)?;
+        d.set_item("signed", r.signed)?;
+        d.set_item("verified", r.verified)?;
+        d.set_item("trusted_keys", r.trusted_keys)?;
+        let problems = r
+            .problems
+            .iter()
+            .map(|p| {
+                let d = PyDict::new(py);
+                d.set_item("commit", p.commit.to_string())?;
+                d.set_item("kind", p.kind)?;
+                d.set_item("detail", &p.detail)?;
+                Ok(d)
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        d.set_item("problems", problems)?;
+        Ok(d)
+    }
+
     fn __repr__(&self) -> String {
         format!(
             "<ledgers.Repository {} default_branch={:?}>",

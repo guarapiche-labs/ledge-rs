@@ -276,3 +276,12 @@ def test_fsck() -> None:
     assert repo.fsck(sample=0.5)["problems"] == []
     with pytest.raises(ledgers.InvalidArgumentError):
         repo.fsck(verify_data="all", sample=0.1)
+
+
+def test_verify_signatures_unsigned_history() -> None:
+    repo = ledgers.Repository.in_memory()
+    repo.create_branch("dev")
+    repo.commit_files("dev", {"a": b"1"}, "a")
+    report = repo.verify_signatures("dev")
+    assert report["problems"] == []
+    assert (report["signed"], report["trusted_keys"]) == (0, 0)

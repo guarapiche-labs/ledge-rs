@@ -1704,7 +1704,9 @@ checksum = "6ebaa1a2bf1290ab3bfe5a7b771d050ebffab2711c19a81691c683a5144a25de"
 dependencies = [
  "curve25519-dalek",
  "ed25519",
+ "serde",
  "sha2",
+ "signature 3.0.0",
  "subtle",
  "zeroize",
 ]
@@ -2519,8 +2521,10 @@ name = "ledge-rs-core"
 version = "0.0.1"
 dependencies = [
  "async-trait",
+ "base64",
  "blake3",
  "bytes",
+ "ed25519-dalek",
  "futures",
  "object_store",
  "rand 0.9.5",

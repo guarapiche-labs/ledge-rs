@@ -13,8 +13,8 @@ use ledge_rs_server::access::Binding;
 use ledge_rs_server::identity::{AuthMode, Authenticator};
 use ledge_rs_server::openapi::{
     BranchInfo, Change, Commit, Count, FsckReport, GcReport, LogPage, NamedRef, NewKey, PathEntry,
-    PrincipalInfo, Problem, RepoInfo, ResetResult, ResolvedRef, Settings, TreePage, Uploaded,
-    Whoami,
+    PrincipalInfo, Problem, RepoInfo, ResetResult, ResolvedRef, Settings, SignatureReport,
+    SigningKeys, TreePage, Uploaded, Whoami,
 };
 use ledge_rs_server::principals::PrincipalStore;
 use ledge_rs_server::{AppState, Catalog, router};
@@ -129,7 +129,11 @@ impl Server {
             (AuthMode::None, None)
         };
         let state = Arc::new(AppState {
-            catalog: Catalog::new(store, "lake"),
+            // signed, so documented commit shapes include the signature
+            catalog: Catalog::new(store, "lake").with_signing(
+                Some(Arc::new(ledge_rs_core::SigningKey::from_seed(&[9; 32]))),
+                None,
+            ),
             auth,
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -277,6 +281,14 @@ async fn responses_match_the_documented_types() {
     let _: Count = s
         .call(M::DELETE, "/repos/docs/branches/dev/objects?prefix=y", None)
         .await;
+    let keys: SigningKeys = s.call(M::GET, "/signing-keys", None).await;
+    assert_eq!(keys.trusted.len(), 1);
+    assert_eq!(
+        keys.signing_key.as_deref(),
+        Some(keys.trusted[0].key.as_str())
+    );
+    let rep: SignatureReport = s.call(M::GET, "/repos/docs/refs/main/verify", None).await;
+    assert!(rep.problems.is_empty() && rep.verified == rep.commits && rep.commits > 0);
     let _: PathEntry = s
         .call(M::GET, "/repos/docs/refs/dev~2/stat/a/b.csv", None)
         .await;

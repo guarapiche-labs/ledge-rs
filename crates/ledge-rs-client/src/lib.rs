@@ -26,7 +26,7 @@ use bytes::Bytes;
 use ledge_rs_core::{
     Change, Commit, CommitId, CopyOptions, DataCheck, Entry, Error, FsckOptions, FsckProblem,
     FsckReport, GcOptions, GcReport, Listing, MergeOptions, MergeStrategy, ObjectOptions,
-    ProblemKind, Repo, ResetScope, Result,
+    ProblemKind, Repo, ResetScope, Result, SignatureProblem, SignatureReport,
 };
 use reqwest::{Method, RequestBuilder, Response, StatusCode, Url};
 use serde_json::{Value, json};
@@ -193,6 +193,7 @@ fn commit_from(v: &Value) -> Result<(CommitId, Commit)> {
             author,
             time_ms: v["time_ms"].as_i64().unwrap_or(0),
             metadata: parse(v["metadata"].clone(), "metadata")?,
+            signature: parse(v["signature"].clone(), "signature")?,
         },
     ))
 }
@@ -808,6 +809,43 @@ impl Repo for RemoteRepository {
             data_verified: n("data_verified"),
             problems,
             rescanned: v["rescanned"].as_bool().unwrap_or(false),
+        })
+    }
+
+    async fn verify_signatures(&self, reference: &str) -> Result<SignatureReport> {
+        let v = self
+            .call(Method::GET, &["refs", reference, "verify"], None)
+            .await?;
+        let n = |k: &str| usize::try_from(v[k].as_u64().unwrap_or(0)).unwrap_or(usize::MAX);
+        let problems = v["problems"]
+            .as_array()
+            .map_or_else(Vec::new, Clone::clone)
+            .iter()
+            .map(|p| {
+                let kind = match str_field(p, "kind")?.as_str() {
+                    "signature-invalid" => "signature-invalid",
+                    "commit-unsigned" => "commit-unsigned",
+                    other => {
+                        return Err(Error::Remote {
+                            status: 200,
+                            kind: "decode".into(),
+                            detail: format!("unknown signature problem {other}"),
+                        });
+                    }
+                };
+                Ok(SignatureProblem {
+                    commit: str_field(p, "commit")?.parse()?,
+                    kind,
+                    detail: str_field(p, "detail")?,
+                })
+            })
+            .collect::<Result<_>>()?;
+        Ok(SignatureReport {
+            commits: n("commits"),
+            signed: n("signed"),
+            verified: n("verified"),
+            trusted_keys: n("trusted_keys"),
+            problems,
         })
     }
 

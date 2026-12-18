@@ -2285,6 +2285,65 @@
         }
       }
     },
+    "/api/v1/repos/{repo}/refs/{reference}/verify": {
+      "get": {
+        "tags": [
+          "history"
+        ],
+        "summary": "Check the commit signatures in a ref's history against the server's trusted keys (`reader`; ADR 0009)",
+        "operationId": "verify",
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "Repository name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "reference",
+            "in": "path",
+            "description": "Ref expression",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Report (problems is empty when all is well)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignatureReport"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidArgument"
+          },
+          "502": {
+            "$ref": "#/components/responses/StorageError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ConcurrentUpdate"
+          }
+        }
+      }
+    },
     "/api/v1/repos/{repo}/settings": {
       "get": {
         "tags": [
@@ -2670,6 +2729,45 @@
         }
       }
     },
+    "/api/v1/signing-keys": {
+      "get": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "The key commits are signed with, and the public keys whose signatures are trusted (ADR 0009)",
+        "operationId": "signing_keys",
+        "responses": {
+          "200": {
+            "description": "Keys",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SigningKeys"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidArgument"
+          },
+          "502": {
+            "$ref": "#/components/responses/StorageError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ConcurrentUpdate"
+          }
+        }
+      }
+    },
     "/api/v1/whoami": {
       "get": {
         "tags": [
@@ -2868,6 +2966,17 @@
             },
             "description": "Parents, destination first for merges."
           },
+          "signature": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CommitSignature",
+                "description": "The server's signature (ADR 0009); null for unsigned commits."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "time_ms": {
             "type": "integer",
             "format": "int64",
@@ -2915,6 +3024,30 @@
             "propertyNames": {
               "type": "string"
             }
+          }
+        },
+        "additionalProperties": false
+      },
+      "CommitSignature": {
+        "type": "object",
+        "description": "A commit signature (ADR 0009).",
+        "required": [
+          "alg",
+          "key",
+          "sig"
+        ],
+        "properties": {
+          "alg": {
+            "type": "string",
+            "description": "`ed25519`."
+          },
+          "key": {
+            "type": "string",
+            "description": "Key id: the first 16 hex characters of BLAKE3(public key)."
+          },
+          "sig": {
+            "type": "string",
+            "description": "base64url, no padding."
           }
         },
         "additionalProperties": false
@@ -3665,6 +3798,91 @@
         },
         "additionalProperties": false
       },
+      "SignatureProblem": {
+        "type": "object",
+        "description": "One signature problem.",
+        "required": [
+          "commit",
+          "kind",
+          "detail"
+        ],
+        "properties": {
+          "commit": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "description": "`signature-invalid` or `commit-unsigned`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SignatureReport": {
+        "type": "object",
+        "description": "`verify` report.",
+        "required": [
+          "commits",
+          "signed",
+          "verified",
+          "trusted_keys",
+          "problems"
+        ],
+        "properties": {
+          "commits": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SignatureProblem"
+            }
+          },
+          "signed": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "trusted_keys": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "verified": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "SigningKeys": {
+        "type": "object",
+        "description": "`signing-keys`.",
+        "required": [
+          "trusted"
+        ],
+        "properties": {
+          "signing_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Id of the key new commits are signed with; null if signing is off."
+          },
+          "trusted": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrustedKey"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
       "Subject": {
         "type": "object",
         "description": "A subject: kind and name.",
@@ -3719,6 +3937,28 @@
               "type": "string"
             },
             "description": "Sub-directories (ending in `/`), with `delimiter=/`; empty otherwise."
+          }
+        },
+        "additionalProperties": false
+      },
+      "TrustedKey": {
+        "type": "object",
+        "description": "One trusted public key.",
+        "required": [
+          "key",
+          "alg",
+          "public_key"
+        ],
+        "properties": {
+          "alg": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "public_key": {
+            "type": "string",
+            "description": "SPKI PEM."
           }
         },
         "additionalProperties": false

@@ -32,6 +32,10 @@ pub struct Commit {
     /// User metadata.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub metadata: BTreeMap<String, String>,
+    /// The server's signature over all other fields (ADR 0009). Unsigned
+    /// commits omit it, so their bytes (and ids) are unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<crate::signing::CommitSignature>,
 }
 
 /// The mutable state of a branch, stored at `_ledge/refs/branches/<name>`

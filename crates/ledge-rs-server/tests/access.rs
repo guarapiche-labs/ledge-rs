@@ -64,6 +64,7 @@ fn table() -> Vec<(Method, &'static str, String, Option<Value>, Need)> {
     let a = |p: &str| format!("/api/v1{p}");
     vec![
         (Method::GET, "/whoami", a("/whoami"), None, Anyone),
+        (Method::GET, "/signing-keys", a("/signing-keys"), None, Anyone),
         (Method::GET, "/principals", a("/principals"), None, GlobalAdmin),
         (Method::POST, "/principals", a("/principals"), Some(json!({"name": "new-one"})), GlobalAdmin),
         (Method::GET, "/principals/{name}", a("/principals/admin"), None, GlobalAdmin),
@@ -109,6 +110,7 @@ fn table() -> Vec<(Method, &'static str, String, Option<Value>, Need)> {
         (Method::GET, "/repos/{repo}/refs/{reference}/log", r("/refs/main/log"), None, R(Reader)),
         (Method::GET, "/repos/{repo}/refs/{reference}/tree", r("/refs/dev/tree"), None, R(Reader)),
         (Method::GET, "/repos/{repo}/refs/{reference}/tree", r("/refs/dev/tree?delimiter=/"), None, R(Reader)),
+        (Method::GET, "/repos/{repo}/refs/{reference}/verify", r("/refs/dev/verify"), None, R(Reader)),
         (Method::GET, "/repos/{repo}/refs/{reference}/objects/{*path}", r("/refs/dev/objects/x"), None, R(Reader)),
         (Method::GET, "/repos/{repo}/refs/{reference}/stat/{*path}", r("/refs/dev/stat/x"), None, R(Reader)),
         (Method::GET, "/repos/{repo}/commits/{id}", r("/commits/main"), None, R(Reader)),

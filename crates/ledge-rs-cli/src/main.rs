@@ -19,7 +19,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use ledge_rs_client::{Client, Credentials};
 use ledge_rs_core::{
     Change, CopyOptions, DataCheck, Error, FsckOptions, GcOptions, MergeOptions, MergeStrategy,
-    ObjectOptions, Repo, RepoOptions, Repository, ResetScope, TreeConfig,
+    ObjectOptions, Repo, RepoOptions, Repository, ResetScope, SigningKey, TreeConfig, TrustedKeys,
 };
 use object_store::ObjectStore;
 use serde_json::json;
@@ -46,6 +46,14 @@ struct Cli {
     /// Author recorded in commits, if different from the committer (git `--author`).
     #[arg(long, env = "LEDGE_AUTHOR", global = true)]
     author: Option<String>,
+    /// Embedded repositories only: sign every commit with this Ed25519 key
+    /// (PKCS#8 PEM; ADR 0009). A server signs with its own key.
+    #[arg(long, env = "LEDGE_SIGNING_KEY_FILE", global = true)]
+    signing_key_file: Option<PathBuf>,
+    /// Embedded repositories only: public keys (PEM bundle) whose commit
+    /// signatures `ledge verify` trusts. A server uses its own.
+    #[arg(long, env = "LEDGE_TRUSTED_KEYS_FILE", global = true)]
+    trusted_keys_file: Option<PathBuf>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -148,6 +156,13 @@ enum Cmd {
         /// directory `<path>/`; with a trailing `/`, only the directory.
         #[arg(last = true, value_name = "PATH")]
         path: Option<String>,
+    },
+    /// Check the commit signatures in a ref's history (ADR 0009): signed
+    /// commits must verify with a trusted key, and no unsigned commit may
+    /// follow a signed one. Exit code 7 if problems are found.
+    Verify {
+        /// Ref (default: the default branch).
+        reference: Option<String>,
     },
     /// Show one commit.
     Show { reference: String },
@@ -363,7 +378,7 @@ async fn main() -> ExitCode {
             ExitCode::from(1)
         }
         Err(Failure::Problems(n)) => {
-            eprintln!("ledge: fsck found {n} problem(s)");
+            eprintln!("ledge: {n} problem(s) found");
             ExitCode::from(7)
         }
     }
@@ -372,7 +387,7 @@ async fn main() -> ExitCode {
 enum Failure {
     Ledge(Error),
     Other(String),
-    /// `fsck` found this many problems (exit code 7).
+    /// An integrity check (`fsck`, `verify`) found this many problems (exit code 7).
     Problems(usize),
 }
 
@@ -414,7 +429,7 @@ async fn open_repo(cli: &Cli, create: Option<&str>) -> Result<Arc<dyn Repo>, Fai
     let (store, prefix) = store_for(&cli.repo)?;
     let opts = RepoOptions {
         committer: cli.committer.clone(),
-        ..RepoOptions::default()
+        ..signing_options(cli)?
     };
     let r = match create {
         Some(default_branch) => {
@@ -446,11 +461,35 @@ impl ledge_rs_ui::RepoSource for SingleRepo {
     }
 }
 
+/// Signing key and trusted keys for an embedded repository (ADR 0009).
+fn signing_options(cli: &Cli) -> Result<RepoOptions, Failure> {
+    let read = |what: &str, p: &PathBuf| {
+        std::fs::read_to_string(p)
+            .map_err(|e| Failure::Other(format!("{what} {}: {e}", p.display())))
+    };
+    let signer = match &cli.signing_key_file {
+        Some(p) => Some(Arc::new(SigningKey::from_pem(&read("signing key", p)?)?)),
+        None => None,
+    };
+    let trusted = match &cli.trusted_keys_file {
+        Some(p) => Some(Arc::new(TrustedKeys::from_pem_bundle(&read(
+            "trusted keys",
+            p,
+        )?)?)),
+        None => None,
+    };
+    Ok(RepoOptions {
+        signer,
+        trusted,
+        ..RepoOptions::default()
+    })
+}
+
 async fn serve_ui(cli: &Cli, listen: std::net::SocketAddr) -> Result<(), Failure> {
     let (store, prefix) = store_for(&cli.repo)?;
     let opts = RepoOptions {
         committer: cli.committer.clone(),
-        ..RepoOptions::default()
+        ..signing_options(cli)?
     };
     let source: Arc<dyn ledge_rs_ui::RepoSource> = match Repository::open(
         store.clone(),
@@ -845,8 +884,11 @@ async fn run(cli: Cli) -> Result<(), Failure> {
                             println!("Merge: {}", ps.join(" "));
                         }
                         let author = c.author.as_deref().unwrap_or(&c.committer);
+                        let signed = c.signature.as_ref().map_or(String::new(), |s| {
+                            format!("Signed: {} key {}\n", s.alg, s.key)
+                        });
                         println!(
-                            "Author: {author}\nCommit: {}\nDate:   {} (unix ms)\n",
+                            "Author: {author}\nCommit: {}\n{signed}Date:   {} (unix ms)\n",
                             c.committer, c.time_ms
                         );
                         for line in c.message.lines() {
@@ -855,6 +897,40 @@ async fn run(cli: Cli) -> Result<(), Failure> {
                         println!();
                     }
                 }
+            }
+        }
+        Cmd::Verify { reference } => {
+            let reference = reference.unwrap_or_else(|| r.default_branch().to_owned());
+            let rep = r.verify_signatures(&reference).await?;
+            if json_out {
+                let problems: Vec<_> = rep
+                    .problems
+                    .iter()
+                    .map(|p| json!({"commit": p.commit.to_string(), "kind": p.kind, "detail": p.detail}))
+                    .collect();
+                println!(
+                    "{}",
+                    json!({
+                        "commits": rep.commits, "signed": rep.signed, "verified": rep.verified,
+                        "trusted_keys": rep.trusted_keys, "problems": problems,
+                    })
+                );
+            } else {
+                println!(
+                    "{} commits: {} signed, {} verified with {} trusted key(s).",
+                    rep.commits, rep.signed, rep.verified, rep.trusted_keys
+                );
+                if rep.trusted_keys == 0 && rep.signed > 0 {
+                    println!(
+                        "No trusted keys: signatures were not checked (set LEDGE_TRUSTED_KEYS_FILE)."
+                    );
+                }
+                for p in &rep.problems {
+                    println!("{:<18} {}  {}", p.kind, p.commit, p.detail);
+                }
+            }
+            if !rep.is_clean() {
+                return Err(Failure::Problems(rep.problems.len()));
             }
         }
         Cmd::Show { reference } => {

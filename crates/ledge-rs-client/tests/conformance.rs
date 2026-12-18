@@ -323,6 +323,8 @@ async fn suite(r: Arc<dyn Repo>) {
         .unwrap();
     assert!(check.is_clean(), "{check:?}");
     assert!(check.commits > 0 && check.data_verified > 0);
+    let sigs = r.verify_signatures("main").await.unwrap();
+    assert!(sigs.is_clean() && sigs.commits > 1, "{sigs:?}");
 }
 
 #[tokio::test]

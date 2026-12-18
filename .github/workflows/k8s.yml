@@ -55,6 +55,7 @@ jobs:
             --set fsck.enabled=true --set 'fsck.repositories={a}' --set fsck.sample=0.01 \
             --set autoscaling.enabled=true --set 'auth.oidc.issuers={https://idp.example.com}' \
             --set auth.oidc.audience=ledge \
+            --set signing.existingSecret=sig --set-string 'signing.trustedKeys=-----BEGIN PUBLIC KEY-----' \
             | /tmp/kc/kubeconform -strict -summary -kubernetes-version 1.33.0
           # CronJob pods must not carry the Service's selector labels (they'd get API traffic)
           helm template t deploy/helm/ledge --set storage=s3://b/x --set auth.bootstrapAdmin.existingSecret=adm \

@@ -46,6 +46,7 @@ const META_PREFIX: &str = "x-ledge-meta-";
 pub fn router(state: Arc<AppState>) -> Router {
     let api = Router::new()
         .route("/whoami", get(whoami))
+        .route("/signing-keys", get(signing_keys))
         .route("/principals", get(list_principals).post(create_principal))
         .route(
             "/principals/{name}",
@@ -89,6 +90,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/repos/{repo}/refs/{reference}", get(rev_parse))
         .route("/repos/{repo}/refs/{reference}/log", get(log))
         .route("/repos/{repo}/refs/{reference}/tree", get(tree))
+        .route("/repos/{repo}/refs/{reference}/verify", get(verify))
         .route(
             "/repos/{repo}/refs/{reference}/objects/{*path}",
             get(get_object),
@@ -200,6 +202,7 @@ fn commit_json(id: CommitId, c: &ledge_rs_core::Commit) -> Value {
         "author": c.author.as_deref().unwrap_or(&c.committer),
         "time_ms": c.time_ms,
         "metadata": c.metadata,
+        "signature": c.signature,
     })
 }
 
@@ -292,6 +295,24 @@ pub(crate) async fn whoami(
     Ok(Json(
         json!({"name": p.name, "admin": p.admin, "kind": p.kind, "groups": p.groups, "roles": roles}),
     ))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/signing-keys",
+    tag = "identity",
+    operation_id = "signing_keys",
+    summary = "The key commits are signed with, and the public keys whose signatures are trusted (ADR 0009)",
+    responses((status = 200, description = "Keys", body = crate::openapi::SigningKeys))
+)]
+pub(crate) async fn signing_keys(State(s): State<Arc<AppState>>) -> Json<Value> {
+    let trusted: Vec<Value> = s
+        .catalog
+        .trusted_keys()
+        .keys()
+        .map(|k| json!({"key": k.id(), "alg": "ed25519", "public_key": k.to_pem()}))
+        .collect();
+    Json(json!({"signing_key": s.catalog.signing_key_id(), "trusted": trusted}))
 }
 
 // ---- principals (admin only) -----------------------------------------------------
@@ -1295,6 +1316,42 @@ pub(crate) async fn tree(
     Ok(Json(
         json!({"entries": entries, "prefixes": Vec::<String>::new(), "next": next}),
     ))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/repos/{repo}/refs/{reference}/verify",
+    tag = "history",
+    operation_id = "verify",
+    summary = "Check the commit signatures in a ref's history against the server's trusted keys (`reader`; ADR 0009)",
+    params(("repo" = String, Path, description = "Repository name"), ("reference" = String, Path, description = "Ref expression")),
+    responses((status = 200, description = "Report (problems is empty when all is well)", body = crate::openapi::SignatureReport))
+)]
+pub(crate) async fn verify(
+    State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
+    Path((repo, reference)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    need(&s, &p, &repo, Role::Reader).await?;
+    let rep = s
+        .catalog
+        .get(&repo)
+        .await?
+        .verify_signatures(&reference)
+        .await?;
+    Ok(Json(signature_report_json(&rep)))
+}
+
+pub(crate) fn signature_report_json(rep: &ledge_rs_core::SignatureReport) -> Value {
+    let problems: Vec<Value> = rep
+        .problems
+        .iter()
+        .map(|p| json!({"commit": p.commit.to_string(), "kind": p.kind, "detail": p.detail}))
+        .collect();
+    json!({
+        "commits": rep.commits, "signed": rep.signed, "verified": rep.verified,
+        "trusted_keys": rep.trusted_keys, "problems": problems,
+    })
 }
 
 #[utoipa::path(

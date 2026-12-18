@@ -14,7 +14,7 @@ use crate::id::CommitId;
 use crate::model::Commit;
 use crate::repo::{
     CopyOptions, FsckOptions, FsckReport, GcOptions, GcReport, Listing, MergeOptions,
-    ObjectOptions, Repository, ResetScope,
+    ObjectOptions, Repository, ResetScope, SignatureReport,
 };
 use crate::tree::Change;
 
@@ -137,6 +137,9 @@ pub trait Repo: Send + Sync + std::fmt::Debug {
     async fn gc(&self, opts: GcOptions) -> Result<GcReport>;
     /// Integrity check (design 0007). Read-only.
     async fn fsck(&self, opts: &FsckOptions) -> Result<FsckReport>;
+    /// Check commit signatures over the history of `reference` (ADR 0009),
+    /// with the keys the repository (or the server) trusts.
+    async fn verify_signatures(&self, reference: &str) -> Result<SignatureReport>;
 }
 
 impl Repository {
@@ -296,5 +299,8 @@ impl Repo for Repository {
     }
     async fn fsck(&self, opts: &FsckOptions) -> Result<FsckReport> {
         Repository::fsck(self, opts).await
+    }
+    async fn verify_signatures(&self, reference: &str) -> Result<SignatureReport> {
+        Repository::verify_signatures(self, reference).await
     }
 }

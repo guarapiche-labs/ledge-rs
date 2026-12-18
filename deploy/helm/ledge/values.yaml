@@ -65,6 +65,17 @@ integrity:
   # existing deployment whose records you trust. Turn it off again afterwards.
   adoptUnsealed: false
 
+# Signed commits (ADR 0009). The server signs every commit with an Ed25519
+# key kept outside storage:
+#   openssl genpkey -algorithm ed25519 -out signing-key.pem
+#   kubectl create secret generic ledge-signing --from-file=signing-key.pem
+signing:
+  existingSecret: ""     # Secret with the private key (PKCS#8 PEM)
+  key: signing-key.pem   # its key in the Secret
+  # Further trusted public keys (PEM bundle), e.g. old keys after a rotation:
+  #   openssl pkey -in old-key.pem -pubout
+  trustedKeys: ""
+
 logFormat: json
 extraEnv: []
 

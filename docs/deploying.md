@@ -145,6 +145,20 @@ helm upgrade ledge … --set integrity.existingSecret=ledge-integrity           
 - **Rotation:** put the old secret in `integrity-key-previous` and the new one in `integrity-key`. At startup, records with the old MAC are accepted and resealed with the new one. Then remove the old secret.
 - Key-index objects (`_ledge-server/keys/…`) need no MAC: a key only authenticates if the principal's MAC'd record lists it.
 
+### Signed commits
+With a signing key, ledge-server signs every commit it creates (commit, merge, revert, repository creation) with Ed25519 ([ADR 0009](adr/0009-signed-commits.md)). The key stays outside storage, so someone who can write the bucket can no longer add commits to signed history unnoticed.
+
+```sh
+openssl genpkey -algorithm ed25519 -out signing-key.pem
+kubectl create secret generic ledge-signing --from-file=signing-key.pem
+helm upgrade ledge … --set signing.existingSecret=ledge-signing
+```
+
+- `ledge verify [ref]` (or `GET /api/v1/repos/{repo}/refs/{ref}/verify`) checks a history. Signed commits must verify with a trusted key, and no unsigned commit may follow a signed one. It exits with 7 on problems.
+- `GET /api/v1/signing-keys` publishes the key id and the trusted public keys (PEM), for offline checks: `LEDGE_TRUSTED_KEYS_FILE=keys.pem ledge --repo s3://… verify`.
+- **Rotation:** create a new key, put the old public key (`openssl pkey -in old.pem -pubout`) in `signing.trustedKeys`, then switch `signing.existingSecret`. Old commits keep verifying.
+- Enabling signing on an existing repository is fine: older commits are unsigned ancestors. From then on, **all writes must go through the server**. An embedded writer (CLI or Python straight on storage) without the key creates unsigned commits, which `verify` reports.
+
 ## Securing the storage
 ledge's access control only covers requests that go through ledge. **Lock the bucket down so that only ledge's identity can use it**: [securing-storage.md](securing-storage.md) has the bucket policy, KMS, SCP, versioning and replication setup.
 

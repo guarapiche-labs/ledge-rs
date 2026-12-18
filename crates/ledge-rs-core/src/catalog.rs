@@ -37,6 +37,8 @@ pub struct Catalog {
     store: Arc<dyn ObjectStore>,
     root: String,
     committer: String,
+    signer: Option<Arc<crate::SigningKey>>,
+    trusted: Option<Arc<crate::TrustedKeys>>,
     cache: RwLock<HashMap<String, Repository>>,
 }
 
@@ -48,6 +50,8 @@ impl Catalog {
             store,
             root: root.into().trim_matches('/').to_owned(),
             committer: "ledge".into(),
+            signer: None,
+            trusted: None,
             cache: RwLock::default(),
         }
     }
@@ -58,6 +62,35 @@ impl Catalog {
     pub fn with_committer(mut self, committer: impl Into<String>) -> Self {
         self.committer = committer.into();
         self
+    }
+
+    /// Sign every commit in every repository with `key`, and trust
+    /// signatures by `trusted` (plus `key`'s own) when verifying (ADR 0009).
+    #[must_use]
+    pub fn with_signing(
+        mut self,
+        key: Option<Arc<crate::SigningKey>>,
+        trusted: Option<Arc<crate::TrustedKeys>>,
+    ) -> Self {
+        self.signer = key;
+        self.trusted = trusted;
+        self
+    }
+
+    /// The signing key's id, if commits are signed.
+    #[must_use]
+    pub fn signing_key_id(&self) -> Option<&str> {
+        self.signer.as_deref().map(crate::SigningKey::id)
+    }
+
+    /// The trusted public keys: the configured ones plus the signing key's.
+    #[must_use]
+    pub fn trusted_keys(&self) -> crate::TrustedKeys {
+        let mut keys = self.trusted.as_deref().cloned().unwrap_or_default();
+        if let Some(k) = &self.signer {
+            keys.insert(k.public());
+        }
+        keys
     }
 
     fn repo_root(&self, name: &str) -> String {
@@ -71,6 +104,8 @@ impl Catalog {
     fn opts(&self) -> RepoOptions {
         RepoOptions {
             committer: self.committer.clone(),
+            signer: self.signer.clone(),
+            trusted: self.trusted.clone(),
             ..RepoOptions::default()
         }
     }

@@ -317,7 +317,7 @@ fn commit_rows(ui: &Ui, repo: &str, commits: &[(CommitId, Commit)]) -> Markup {
 /// When `path` last changed on `reference`.
 enum LastChange {
     /// Changed by this commit.
-    Commit(CommitId, Commit),
+    Commit(CommitId, Box<Commit>),
     /// The version at `reference` is not committed yet (staged on a branch).
     Uncommitted,
     /// Unchanged in the last `n` commits searched.
@@ -344,7 +344,7 @@ async fn last_change(
         let here = repo.stat(&id.to_string(), path).await?;
         if !same(&here, &newer) {
             return Ok(match prev {
-                Some((pid, pc)) => LastChange::Commit(pid, pc),
+                Some((pid, pc)) => LastChange::Commit(pid, Box::new(pc)),
                 None => LastChange::Uncommitted,
             });
         }
@@ -354,7 +354,7 @@ async fn last_change(
     // Reached the end of history (or the search depth): the oldest commit seen
     // is the change if history ended, otherwise we don't know.
     match prev {
-        Some((id, c)) if c.parents.is_empty() => Ok(LastChange::Commit(id, c)),
+        Some((id, c)) if c.parents.is_empty() => Ok(LastChange::Commit(id, Box::new(c))),
         _ => Ok(LastChange::Older(DEPTH)),
     }
 }

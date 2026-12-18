@@ -16,8 +16,11 @@ kubectl apply -f "$here/rustfs.yaml"
 kubectl rollout status deploy/rustfs --timeout=180s
 kubectl wait --for=condition=complete job/create-bucket --timeout=180s
 
-step "ledge (Helm chart, 2 replicas, auth on, GC CronJob)"
+step "ledge (Helm chart, 2 replicas, auth on, signed commits, GC CronJob)"
 kubectl create secret generic ledge-admin --from-literal=key-id="$ADMIN_ID" --from-literal=secret="$ADMIN_SECRET"
+# signed commits (ADR 0009): a fresh Ed25519 key, as the docs tell operators to make one
+openssl genpkey -algorithm ed25519 -out /tmp/signing-key.pem
+kubectl create secret generic ledge-signing --from-file=signing-key.pem=/tmp/signing-key.pem
 helm install ledge "$here/../helm/ledge" --wait --timeout 5m \
   --set image.repository="${IMAGE%:*}" --set image.tag="${IMAGE##*:}" --set image.pullPolicy=Never \
   --set storage=s3://ledge/ledge \
@@ -25,6 +28,8 @@ helm install ledge "$here/../helm/ledge" --wait --timeout 5m \
   --set auth.bootstrapAdmin.existingSecret=ledge-admin \
   --set gc.enabled=true --set 'gc.repositories={e2e}' --set gc.grace=0s \
   --set fsck.enabled=true --set 'fsck.repositories={e2e}' --set fsck.sample=1
+  --set signing.existingSecret=ledge-signing \
+  --set gc.enabled=true --set 'gc.repositories={e2e}' --set gc.grace=0s
 kubectl get pods -l app.kubernetes.io/name=ledge -o wide
 
 kubectl port-forward svc/ledge 18080:8080 >/tmp/pf.log 2>&1 &
@@ -64,6 +69,11 @@ log="$("$LEDGE" log run-1 -n 1)"
 grep -q "Author: alice@example.com" <<<"$log"
 grep -q "Commit: ci" <<<"$log"
 "$LEDGE" --json log -n 5 | python3 -c 'import json,sys; c=json.load(sys.stdin); assert len(c[0]["commit"]["parents"]) == 2, c'
+
+step "every commit made through the server is signed and verifies"
+log="$("$LEDGE" log main -n 1)"  # not `| grep -q` under pipefail (#95)
+grep -q '^Signed: ed25519 key ' <<<"$log"
+"$LEDGE" verify main
 
 step "garbage collection CronJob (as admin)"
 export LEDGE_ACCESS_KEY_ID="$ADMIN_ID" LEDGE_SECRET_ACCESS_KEY="$ADMIN_SECRET"
