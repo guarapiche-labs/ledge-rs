@@ -29,7 +29,15 @@ Inside ledge, people and pipelines have their own identities (OIDC, service prin
 
 ### Layer 1: isolation (no one else has data-plane access)
 
-The storage that holds ledge repositories is **dedicated to ledge**: its own bucket or storage account, not shared with other workloads.
+Ledge's data plane is **exclusive to ledge**. How much of the surrounding storage is also ledge's is a choice of **isolation level** (decided 2026-12-18, Gian), because enterprises often can't dedicate a whole account:
+
+| Level | AWS | Azure | Residual risk |
+| --- | --- | --- | --- |
+| A. Dedicated account | own account and bucket | own subscription and storage account | break-glass and the organization's management account only |
+| B. Dedicated container | own **bucket** in a shared account | own **container** in a shared storage account (data role scoped to the container; shared keys off; other data roles conditioned away from it) | the account's administrators, who can change policies or role assignments |
+| C. Dedicated prefix | a prefix in a shared bucket (prefix-scoped Deny, ledge's own KMS key per request) | (B suffices) | the bucket's administrators; other bucket readers may list object names |
+
+Azure's container corresponds to an AWS bucket (both are where data-plane permissions attach), so level B is "a bucket of its own" on AWS. ledge needs no bucket- or account-level permissions at any level. The how-to, with policies, is [securing-storage.md](../securing-storage.md). The text below describes level A; levels B and C keep the same data-plane rules and accept that the account or bucket administrators remain trusted, which immutability (layer 2) then limits.
 
 **AWS S3**
 - A bucket policy that *allows* the ledge role and **explicitly denies everyone else** on data-plane actions. An explicit Deny beats any Allow from identity policies, including broad `s3:*` grants to admin roles:

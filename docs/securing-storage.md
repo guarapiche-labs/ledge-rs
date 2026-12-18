@@ -17,9 +17,25 @@ This guide closes that gap. The reasoning is in [design 0004](design/0004-storag
 
 Supported storage today: **S3 and S3-compatible stores** (AWS, RustFS). Azure Blob / ADLS Gen2 is not supported yet ([#81](https://github.com/gfvioli/ledge-rs/issues/81)); the Azure notes below are for when it is.
 
+## Choose an isolation level
+
+How exclusively ledge owns its storage is a trade-off between protection and what an enterprise can provision. Pick the strongest level you can get. Each level keeps the **data plane** exclusive to ledge; what changes is **who else administers the surrounding storage**, and so who could undo the isolation.
+
+| Level | AWS | Azure | Who else can still undo the isolation |
+| --- | --- | --- | --- |
+| **A. Dedicated account** (strongest) | its own AWS account, bucket, KMS key | its own subscription (or resource group) and storage account | only the break-glass role and the organization's management account (SCP) |
+| **B. Dedicated container in shared storage** | its own **bucket** in a shared account | its own **container** in a shared storage account | the account's administrators: anyone who can change the bucket policy (AWS) or role assignments and account settings (Azure) |
+| **C. Dedicated prefix in a shared bucket** | a **prefix** (`s3://shared/ledge/`) in a shared bucket | (not needed: B already gives per-container isolation) | the bucket's administrators; and other readers of the bucket may see ledge's object **names** |
+
+How the clouds line up: an Azure **storage account** is the management boundary (keys, network rules, versioning, encryption defaults). An Azure **container** is the unit that data-plane role assignments can target. On AWS, the bucket is both: bucket policies, versioning, Object Lock and default encryption are per bucket. So Azure's container-level setup (level B) corresponds to a **dedicated bucket** on AWS. A prefix in a shared bucket (level C) is the weaker case that AWS adds.
+
+Level B is common in enterprises where a platform team owns the storage account or AWS account and its administrator identity can't be removed. That is acceptable if those administrators are few, use just-in-time access, and are audited. Layer 2 (immutability, #36) then protects history even from them.
+
+ledge works the same at every level: it takes a location (`s3://bucket/prefix`, and later `az://container/prefix`, #81) and never needs bucket- or account-level permissions.
+
 ## Checklist (AWS)
 
-- [ ] A **dedicated bucket** (ideally a **dedicated account**) for ledge. No other workloads.
+- [ ] A **dedicated bucket** (level B), ideally in a **dedicated account** (level A). For level C, see [a prefix in a shared bucket](#level-c-a-prefix-in-a-shared-bucket-aws).
 - [ ] **Block Public Access** on (account and bucket).
 - [ ] A **bucket policy** that denies data access to every principal except ledge's role and a break-glass role (below).
 - [ ] **SSE-KMS** with a customer-managed key whose **key policy** allows only ledge's role (and the break-glass role) to use it.
@@ -125,6 +141,52 @@ Close this at the organization level with a **service control policy** on the la
 
 SCPs apply to a member account's root user too, but **not to the organization's management account**. So keep the lake in a **member account**, and keep the management account (the only one that can change SCPs) separate, with few people and MFA.
 
+### Level C: a prefix in a shared bucket (AWS)
+
+When ledge must share a bucket, give it a prefix such as `ledge/` (`LEDGE_STORAGE=s3://shared-bucket/ledge`) and make the prefix exclusive:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "OnlyLedgeInItsPrefix",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": ["s3:GetObject*", "s3:PutObject*", "s3:DeleteObject*", "s3:RestoreObject"],
+      "Resource": "arn:aws:s3:::SHARED_BUCKET/ledge/*",
+      "Condition": {"ArnNotEquals": {"aws:PrincipalArn": [
+        "arn:aws:iam::ACCOUNT:role/ledge-server", "arn:aws:iam::ACCOUNT:role/ledge-breakglass"
+      ]}}
+    },
+    {
+      "Sid": "LedgeListsOnlyItsPrefix",
+      "Effect": "Deny",
+      "Principal": {"AWS": "arn:aws:iam::ACCOUNT:role/ledge-server"},
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::SHARED_BUCKET",
+      "Condition": {"StringNotLike": {"s3:prefix": ["ledge/*", "ledge"]}}
+    },
+    {
+      "Sid": "LedgeKeyOnly",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::SHARED_BUCKET/ledge/*",
+      "Condition": {"StringNotEqualsIfExists": {
+        "s3:x-amz-server-side-encryption-aws-kms-key-id": "arn:aws:kms:REGION:ACCOUNT:key/LEDGE_KEY"
+      }}
+    }
+  ]
+}
+```
+
+What you give up, compared with a dedicated bucket:
+- **Object names may be visible.** `s3:ListBucket` is a bucket-level permission. Anyone else allowed to list the bucket without a prefix condition sees ledge's keys (`ledge/data/…`, and branch names under `ledge/_ledge/refs/…`), though not their contents. Restrict other teams' `ListBucket` grants with `s3:prefix` conditions if names matter.
+- **Bucket-wide settings are shared:** versioning, Object Lock enablement, default encryption, Block Public Access, and the bucket policy itself. Whoever can edit the bucket policy can remove the Deny, so treat the bucket's administrators as trusted (and audit them).
+- **Encryption with ledge's own key:** the bucket's default key is shared, so set ledge's key per request with `AWS_SERVER_SIDE_ENCRYPTION=aws:kms` and `AWS_SSE_KMS_KEY_ID=<ledge key ARN>` in ledge's environment. The `LedgeKeyOnly` statement rejects writes to the prefix that name **another** key. It uses `…IfExists` because multipart `UploadPart` requests carry no encryption header (the key is fixed when the upload starts); a write with no header at all falls back to the bucket's default key, so make sure ledge's environment sets both variables. The key policy should allow only ledge's role, as in level A. (Validating this setup end to end is part of #36.)
+- **Prefix-filtered rules still work:** lifecycle rules (noncurrent versions) and replication rules can filter on `ledge/`. Object Lock **default** retention is bucket-wide, so immutability at level C relies on per-object retention set by ledge (#36).
+
 ### Terraform sketch
 
 ```hcl
@@ -193,13 +255,19 @@ Until then, enable Object Lock **on the bucket** (it must be on for retention to
 
 ## Azure Blob / ADLS Gen2 (when supported, #81)
 
-The same layers, with Azure's tools:
-- **A dedicated storage account** with `allowSharedKeyAccess: false`, so only Entra ID identities work (no account keys, no SAS signed with them), and public network access restricted.
-- A **data-plane role** (*Storage Blob Data Contributor*) for **ledge's managed identity only**, federated to its Kubernetes ServiceAccount (workload identity). Humans get no data roles.
+The same layers, with Azure's tools. At **level A**, the storage account (and ideally its subscription) is ledge's. At **level B**, ledge gets **one container** in a shared storage account:
+- **Data role at container scope:** assign *Storage Blob Data Contributor* to ledge's managed identity on the **container** (`…/storageAccounts/<account>/blobServices/default/containers/<container>`), not on the account. Federate the identity to ledge's Kubernetes ServiceAccount (workload identity).
+- **Nobody else has data roles that reach the container.** Data roles assigned at the account, resource-group, subscription or management-group scope include every container. Remove them, or add an **ABAC condition** to them that excludes ledge's container, e.g. `@Resource[Microsoft.Storage/storageAccounts/blobServices/containers:name] StringNotEquals 'ledge'`. ADLS Gen2 **ACLs can't** restrict someone who holds a data role: RBAC is checked first, and a matching role grants access without consulting ACLs.
+- **Shared keys off for the whole account** (`allowSharedKeyAccess: false`). Account keys, and SAS tokens signed with them, reach every container. Anyone with the `listKeys` action (e.g. *Contributor* on the account) could otherwise bypass the container scope. If the shared account must keep keys for other workloads, container-level exclusivity doesn't hold against key holders; use level A.
+- **Encryption with ledge's own key:** an **encryption scope** backed by a customer-managed key in Key Vault, set as the container's default with `denyEncryptionScopeOverride: true`.
+- **What stays account-wide:** network rules and private endpoints, versioning and soft delete, and the account's administrators. *Owner* and *User Access Administrator* (at any scope above the container) can grant themselves data roles. Keep those roles in a small group under **PIM** (just-in-time, with approval and alerts), and use Azure Policy and resource locks to stop configuration changes.
+
+At both levels:
+- **Humans get no data roles** on ledge's container.
 - **Owner** and **User Access Administrator** can grant themselves data roles. Keep those roles in a small group under **PIM** (just-in-time, with approval and alerts), and use Azure Policy and resource locks to stop configuration changes.
-- **Customer-managed keys** in Key Vault, usable only by ledge's identity.
-- **Immutability:** use **version-level immutability** with blob versioning. Overwrites then create new versions, which ledge's ref updates need. A container-level locked time-based policy would block them.
-- **Recovery:** soft delete, versioning, and object replication to a storage account in another subscription.
+- **Customer-managed keys** in Key Vault, usable only by ledge's identity (level A: the account's key; level B: the container's encryption scope).
+- **Immutability:** use **version-level immutability** with blob versioning; it can be enabled per container. Overwrites then create new versions, which ledge's ref updates need. A container-level locked time-based policy would block them.
+- **Recovery:** soft delete, versioning, and object replication (per container) to a storage account in another subscription.
 
 ## Checking your setup
 
