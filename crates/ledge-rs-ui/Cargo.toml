@@ -1,0 +1,37 @@
+[package]
+name = "ledge-rs-ui"
+description = "Web UI for ledge-rs: browse repositories, git-style diffs, SQL over tabular files"
+readme = "../../README.md"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+default = ["sql"]
+## SQL over CSV/Parquet/JSON files and row-level table diffs (Apache DataFusion).
+sql = ["dep:datafusion"]
+
+[dependencies]
+async-trait = "0.1"
+datafusion = { version = "56", optional = true, default-features = false, features = [
+    "sql", "parquet", "nested_expressions", "datetime_expressions",
+    "string_expressions", "unicode_expressions", "regex_expressions",
+] }
+axum = { version = "0.8", features = ["form", "query"] }
+bytes = "1"
+ledge-rs-core.workspace = true
+maud = { version = "0.27", features = ["axum"] }
+serde = { version = "1", features = ["derive"] }
+similar = "2"
+
+[dev-dependencies]
+object_store = "0.14"
+tokio = { version = "1", features = ["full"] }
+tower = { version = "0.5", features = ["util"] }
+
+[lints]
+workspace = true

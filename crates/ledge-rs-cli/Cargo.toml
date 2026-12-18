@@ -15,13 +15,16 @@ name = "ledge"
 path = "src/main.rs"
 
 [dependencies]
+async-trait = "0.1"
+axum = "0.8"
 bytes = "1"
 clap.workspace = true
 ledge-rs-client.workspace = true
 ledge-rs-core = { workspace = true, features = ["s3"] }
+ledge-rs-ui.workspace = true
 object_store = { version = "0.14", features = ["aws"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "fs"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "fs", "net", "signal"] }
 
 [dev-dependencies]
 assert_cmd = "2"

@@ -155,6 +155,13 @@ enum Cmd {
         #[command(subcommand)]
         action: Option<ProtectAction>,
     },
+    /// Serve the web UI for `--repo`: one repository, or a catalog of them
+    /// (a directory or bucket prefix with `repos/<name>/`, as ledge-server uses).
+    Ui {
+        /// Listen address.
+        #[arg(long, default_value = "127.0.0.1:8080")]
+        listen: std::net::SocketAddr,
+    },
     /// Delete unreferenced data objects and staging tokens (dry run unless --delete).
     Gc {
         /// Keep anything younger than this (`90s`, `30m`, `24h`, `7d`).
@@ -330,8 +337,90 @@ async fn open_repo(cli: &Cli, create: Option<&str>) -> Result<Arc<dyn Repo>, Fai
     Ok(Arc::new(r))
 }
 
+/// The UI's view of `--repo`: a single repository, or a catalog.
+#[derive(Debug)]
+struct SingleRepo {
+    name: String,
+    repo: Arc<dyn Repo>,
+}
+
+#[async_trait::async_trait]
+impl ledge_rs_ui::RepoSource for SingleRepo {
+    async fn repos(&self) -> ledge_rs_core::Result<Vec<String>> {
+        Ok(vec![self.name.clone()])
+    }
+    async fn repo(&self, name: &str) -> ledge_rs_core::Result<Arc<dyn Repo>> {
+        if name == self.name {
+            Ok(self.repo.clone())
+        } else {
+            Err(Error::NotFound(format!("repository {name}")))
+        }
+    }
+}
+
+async fn serve_ui(cli: &Cli, listen: std::net::SocketAddr) -> Result<(), Failure> {
+    let (store, prefix) = store_for(&cli.repo)?;
+    let opts = RepoOptions {
+        committer: cli.committer.clone(),
+        ..RepoOptions::default()
+    };
+    let source: Arc<dyn ledge_rs_ui::RepoSource> = match Repository::open(
+        store.clone(),
+        &prefix,
+        opts,
+    )
+    .await
+    {
+        Ok(r) => {
+            let name = cli
+                .repo
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .filter(|n| !n.is_empty() && *n != ".")
+                .unwrap_or("repository")
+                .to_owned();
+            Arc::new(SingleRepo {
+                name,
+                repo: Arc::new(r),
+            })
+        }
+        Err(Error::NotFound(_)) => {
+            let catalog =
+                ledge_rs_core::Catalog::new(store, prefix).with_committer(cli.committer.clone());
+            let n = catalog.list().await?.len();
+            if n == 0 {
+                eprintln!(
+                    "ledge: no repository at {} and no catalog (repos/<name>/) either; serving an empty catalog",
+                    cli.repo
+                );
+            }
+            Arc::new(catalog)
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let app = ledge_rs_ui::mount(axum::Router::new(), "/ui", source).route(
+        "/",
+        axum::routing::get(|| async { axum::response::Redirect::to("/ui") }),
+    );
+    let listener = tokio::net::TcpListener::bind(listen).await?;
+    eprintln!(
+        "ledge UI for {} at http://{listen}/ui (Ctrl-C to stop)",
+        cli.repo
+    );
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await?;
+    Ok(())
+}
+
 #[allow(clippy::too_many_lines)] // one arm per subcommand
 async fn run(cli: Cli) -> Result<(), Failure> {
+    if let Cmd::Ui { listen } = &cli.cmd {
+        return serve_ui(&cli, *listen).await;
+    }
     if let Cmd::Init { default_branch } = &cli.cmd {
         let r = open_repo(&cli, Some(default_branch)).await?;
         let head = r.resolve(default_branch).await?;
@@ -352,7 +441,7 @@ async fn run(cli: Cli) -> Result<(), Failure> {
     let author = cli.author.clone();
     let json_out = cli.json;
     match cli.cmd {
-        Cmd::Init { .. } => unreachable!("handled above"),
+        Cmd::Init { .. } | Cmd::Ui { .. } => unreachable!("handled above"),
         Cmd::Branch(BranchArgs { name: None, .. }) => {
             let branches = r.branches().await?;
             if json_out {

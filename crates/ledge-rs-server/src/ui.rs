@@ -1,0 +1,318 @@
+//! The web UI (`ledge-rs-ui`) at `/ui`, with browser sessions.
+//!
+//! With authentication on, users sign in with a service-principal access key
+//! or an OIDC token; the server then sets a signed, `HttpOnly`,
+//! `SameSite=Strict` session cookie. The session is a MAC'd claim
+//! (name, admin, expiry) keyed by `LEDGE_SESSION_KEY`, so any replica with the
+//! same key accepts it. Without a configured key, a random one is used and
+//! sessions end when the process restarts. The UI is read-only.
+
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use async_trait::async_trait;
+use axum::extract::{Query, Request, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
+use axum::{Form, Router};
+use base64::Engine;
+use ledge_rs_core::Repo;
+use ledge_rs_ui::{RepoSource, Viewer};
+use maud::html;
+use serde::Deserialize;
+
+use crate::api::AppState;
+use crate::identity::AuthMode;
+
+const COOKIE: &str = "ledge_session";
+const BASE: &str = "/ui";
+const SESSION_TTL: Duration = Duration::from_hours(8);
+
+/// UI settings.
+#[derive(Clone, Debug)]
+pub struct UiConfig {
+    /// Key that signs session cookies (32 bytes, derived from the configured secret).
+    pub session_key: [u8; 32],
+    /// Mark the session cookie `Secure` (HTTPS only).
+    pub secure_cookies: bool,
+}
+
+impl UiConfig {
+    /// Settings with a key derived from `secret`, or a random key if `None`.
+    ///
+    /// # Panics
+    /// If the OS random number generator fails.
+    #[must_use]
+    pub fn new(secret: Option<&str>, secure_cookies: bool) -> Self {
+        let session_key = if let Some(s) = secret {
+            blake3::derive_key("ledge-server ui session v1", s.as_bytes())
+        } else {
+            let mut k = [0u8; 32];
+            getrandom::fill(&mut k).expect("OS random number generator");
+            k
+        };
+        Self {
+            session_key,
+            secure_cookies,
+        }
+    }
+}
+
+struct Source(Arc<AppState>);
+
+#[async_trait]
+impl RepoSource for Source {
+    async fn repos(&self) -> ledge_rs_core::Result<Vec<String>> {
+        self.0.catalog.list().await
+    }
+    async fn repo(&self, name: &str) -> ledge_rs_core::Result<Arc<dyn Repo>> {
+        Ok(Arc::new(self.0.catalog.get(name).await?))
+    }
+}
+
+#[derive(Clone)]
+struct Sessions {
+    state: Arc<AppState>,
+    cfg: UiConfig,
+}
+
+fn now_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis())
+}
+
+fn b64(s: &[u8]) -> String {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(s)
+}
+
+impl Sessions {
+    fn mac(&self, payload: &str) -> String {
+        blake3::keyed_hash(&self.cfg.session_key, payload.as_bytes())
+            .to_hex()
+            .to_string()
+    }
+
+    fn issue(&self, name: &str, admin: bool) -> String {
+        let payload = format!(
+            "{}.{}.{}",
+            b64(name.as_bytes()),
+            u8::from(admin),
+            now_ms() + SESSION_TTL.as_millis()
+        );
+        format!("{payload}.{}", self.mac(&payload))
+    }
+
+    /// The user name in a valid, unexpired session cookie.
+    fn verify(&self, headers: &HeaderMap) -> Option<String> {
+        let value = headers
+            .get_all(header::COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(';'))
+            .find_map(|c| {
+                c.trim()
+                    .strip_prefix(&format!("{COOKIE}="))
+                    .map(str::to_owned)
+            })?;
+        let (payload, mac) = value.rsplit_once('.')?;
+        let expected = self.mac(payload);
+        // Compare MACs in constant time.
+        if expected.len() != mac.len()
+            || expected
+                .bytes()
+                .zip(mac.bytes())
+                .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+                != 0
+        {
+            return None;
+        }
+        let mut parts = payload.split('.');
+        let name = parts.next()?;
+        let _admin = parts.next()?;
+        let exp: u128 = parts.next()?.parse().ok()?;
+        if exp < now_ms() {
+            return None;
+        }
+        let name = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(name)
+            .ok()?;
+        String::from_utf8(name).ok()
+    }
+
+    fn cookie(&self, value: &str, max_age: u64) -> String {
+        format!(
+            "{COOKIE}={value}; Path={BASE}; Max-Age={max_age}; HttpOnly; SameSite=Strict{}",
+            if self.cfg.secure_cookies {
+                "; Secure"
+            } else {
+                ""
+            }
+        )
+    }
+}
+
+/// Mount the UI at `/ui` on `app` (the API router).
+pub fn mount(app: Router, state: Arc<AppState>, cfg: UiConfig) -> Router {
+    let source: Arc<dyn RepoSource> = Arc::new(Source(state.clone()));
+    let ui = ledge_rs_ui::router(source, BASE);
+    let ui = match &state.auth {
+        AuthMode::None => ui.layer(middleware::from_fn(anonymous)),
+        AuthMode::Enforced(_) => {
+            let sessions = Sessions { state, cfg };
+            ui.route_layer(middleware::from_fn_with_state(
+                sessions.clone(),
+                require_session,
+            ))
+            .merge(
+                Router::new()
+                    .route("/login", get(login_form).post(login))
+                    .route("/logout", post(logout))
+                    .with_state(sessions),
+            )
+        }
+    };
+    app.nest(BASE, ui)
+        .route("/ui/", get(|| async { Redirect::permanent(BASE) }))
+}
+
+async fn anonymous(mut req: Request, next: Next) -> Response {
+    req.extensions_mut().insert(Viewer {
+        name: "anonymous (auth off)".into(),
+        logout: None,
+    });
+    next.run(req).await
+}
+
+async fn require_session(State(s): State<Sessions>, mut req: Request, next: Next) -> Response {
+    // The stylesheet is public: the login page uses it.
+    if req.uri().path() == "/style.css" {
+        return next.run(req).await;
+    }
+    if let Some(name) = s.verify(req.headers()) {
+        req.extensions_mut().insert(Viewer {
+            name,
+            logout: Some(format!("{BASE}/logout")),
+        });
+        next.run(req).await
+    } else {
+        let next_url = req
+            .uri()
+            .path_and_query()
+            .map_or(String::new(), |p| format!("{BASE}{p}"));
+        let q = url_encode(&next_url);
+        Redirect::to(&format!("{BASE}/login?next={q}")).into_response()
+    }
+}
+
+fn url_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+
+/// Only same-site, absolute-path redirects after login.
+fn safe_next(next: Option<&str>) -> String {
+    match next {
+        Some(n) if n.starts_with(BASE) && !n.starts_with("//") && !n.contains('\\') => n.to_owned(),
+        _ => BASE.to_owned(),
+    }
+}
+
+#[derive(Deserialize)]
+struct NextQuery {
+    next: Option<String>,
+}
+
+fn login_page(next: &str, error: Option<&str>) -> maud::Markup {
+    ledge_rs_ui::standalone_page(
+        "Sign in",
+        &format!("{BASE}/style.css"),
+        &html! {
+            main.login {
+                h1 { "Sign in to ledge" }
+                p.sub { "Use a service-principal access key, or paste an OIDC token." }
+                @if let Some(e) = error { div.notice.error { (e) } }
+                form method="post" action={ (BASE) "/login" } {
+                    input type="hidden" name="next" value=(next);
+                    label for="id" { "Access key id" }
+                    input id="id" name="access_key_id" autocomplete="username";
+                    label for="secret" { "Secret" }
+                    input id="secret" name="secret" type="password" autocomplete="current-password";
+                    label for="token" { "or OIDC token" }
+                    input id="token" name="token" type="password";
+                    button.primary type="submit" { "Sign in" }
+                }
+            }
+        },
+    )
+}
+
+async fn login_form(Query(q): Query<NextQuery>) -> maud::Markup {
+    login_page(&safe_next(q.next.as_deref()), None)
+}
+
+#[derive(Deserialize)]
+struct LoginForm {
+    #[serde(default)]
+    access_key_id: String,
+    #[serde(default)]
+    secret: String,
+    #[serde(default)]
+    token: String,
+    next: Option<String>,
+}
+
+async fn login(State(s): State<Sessions>, Form(f): Form<LoginForm>) -> Response {
+    let next = safe_next(f.next.as_deref());
+    let AuthMode::Enforced(auth) = &s.state.auth else {
+        return Redirect::to(&next).into_response();
+    };
+    let header = if f.token.trim().is_empty() {
+        format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode(format!(
+                "{}:{}",
+                f.access_key_id.trim(),
+                f.secret
+            ))
+        )
+    } else {
+        format!("Bearer {}", f.token.trim())
+    };
+    match auth.authenticate(Some(&header)).await {
+        Ok(p) => {
+            tracing::info!(principal = %p.name, "ui sign-in");
+            let cookie = s.cookie(&s.issue(&p.name, p.admin), SESSION_TTL.as_secs());
+            (
+                StatusCode::SEE_OTHER,
+                [(header::LOCATION, next), (header::SET_COOKIE, cookie)],
+            )
+                .into_response()
+        }
+        Err(_) => (
+            StatusCode::UNAUTHORIZED,
+            login_page(&next, Some("Invalid credentials.")),
+        )
+            .into_response(),
+    }
+}
+
+async fn logout(State(s): State<Sessions>) -> Response {
+    (
+        StatusCode::SEE_OTHER,
+        [
+            (header::LOCATION, format!("{BASE}/login")),
+            (header::SET_COOKIE, s.cookie("", 0)),
+        ],
+    )
+        .into_response()
+}
