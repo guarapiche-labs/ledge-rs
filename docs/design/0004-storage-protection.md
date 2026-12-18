@@ -78,7 +78,7 @@ ledge's layout suits this, because almost everything is written once:
 | `_ledge-server/…` (principals) | replaced | no |
 
 Plan:
-- **Default retention** (e.g. 30–90 days, compliance mode) on the bucket. Mutable keys can't take a default lock (S3 applies default retention to every new object version), so either:
+- **Default retention** (e.g. 30–90 days, compliance mode) on the bucket. S3 applies default retention to every new object *version*. On a versioned bucket, overwriting a mutable key (refs, staging) still works, but every old version is then kept for the whole retention period, which costs storage for busy staging areas. So either accept that cost (simplest; to be measured in #36), or:
   - (a) split into two buckets: an *immutable* one for `data/`, `commits/`, `nodes/` and `tags/`, and a versioned *mutable* one for refs, staging and principals; or
   - (b) one bucket **without** default retention, where ledge sets per-object retention (`x-amz-object-lock-*` headers) on write for the lockable prefixes.
 

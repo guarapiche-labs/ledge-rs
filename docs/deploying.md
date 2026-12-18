@@ -57,6 +57,9 @@ The UI is served at `/ui` (design note [0003](design/0003-web-ui.md)). It is rea
 
 Locally, without a server: `ledge --repo ./lake ui` (one repository or a catalog directory).
 
+## Securing the storage
+ledge's access control only covers requests that go through ledge. **Lock the bucket down so that only ledge's identity can use it**: [securing-storage.md](securing-storage.md) has the bucket policy, KMS, SCP, versioning and replication setup.
+
 ## How this is tested
 Every push to `main`, and every PR that changes packaging, runs `deploy/e2e/run.sh` on a kind cluster (`.github/workflows/k8s.yml`):
 1. **Storage:** RustFS runs as the S3 store, and the chart installs with 2 replicas and auth on.
