@@ -165,13 +165,15 @@ Everything planned is an issue. Useful views:
 
 | Milestone | Theme | Highlights |
 | --- | --- | --- |
-| [v0.1 public](https://github.com/gfvioli/ledge-rs/milestone/1) | Ship it | OpenAPI #19, OIDC in k8s #20, release process #21, org/public #24, publishing #25, legal review #69, onboard Mack #68 |
-| [v0.2 real-world data](https://github.com/gfvioli/ledge-rs/milestone/2) | Secure and scale | RBAC #72, storage protection #73, presigned reads #42, compaction #39, retention and node GC #37 #38, pull requests #43, `ledge login` #44 |
+| [v0.1 public](https://github.com/gfvioli/ledge-rs/milestone/1) | Ship it, securely | **RBAC #72** (steps #27–#31) and **storage protection #73** (#33–#36, #64, signing #31), OpenAPI #19, OIDC in k8s #20, release process #21, org/public #24, publishing #25, legal review #69, onboard Mack #68 |
+| [v0.2 real-world data](https://github.com/gfvioli/ledge-rs/milestone/2) | Scale | presigned reads #42, compaction #39, retention and node GC #37 #38, pull requests #43, `ledge login` #44, observability #60, UI follow-ups #74 |
 | [v0.3 ecosystem](https://github.com/gfvioli/ledge-rs/milestone/3) | Plug into tools | S3 gateway #53, `object_store` adapter #55, async Python #57, load test #63 |
-| [v0.4+ compatibility and UX](https://github.com/gfvioli/ledge-rs/milestone/4) | Compatibility | lakeFS REST subset #54, hooks #46, Delta/Iceberg #56 |
+| [v0.4+ compatibility and UX](https://github.com/gfvioli/ledge-rs/milestone/4) | Compatibility | lakeFS REST subset #54, hooks #46, Delta/Iceberg #56, finer RBAC scopes #32 |
 
 The session-1 plan items are now issues: (a) OpenAPI #19, (b) OIDC in Kubernetes #20, (c) release process #21. The session-1 open questions are decision issues: org and going public #24; publishing, first version and names #25; presigned URLs #26. The fifth question ("S3 gateway or RBAC first?") was answered in session 2: RBAC first (P1).
 
-**Next session (suggested):** start the decision issues, then RBAC 1 → 2 (#27, #28) and the storage guide #33, unless the v0.1 release work takes priority.
+**Decided 2026-12-18:** RBAC and storage protection are part of **v0.1**: the first public release ships with access control and a storage-protection story. Branch- and path-level scopes (#32) stay in v0.4+.
 
-**Not done yet (needs Gian):** a GitHub Project board. The bot can't create Projects on a personal account. Create one (Table/Board, grouped by milestone or status) and add the repository's issues; the bot can then keep it updated if the app gets Projects permission.
+**Next session (suggested):** the decision issues (#24, #25, #27), then RBAC 1 → 2 (#27, #28) and the storage guide #33.
+
+**Project board:** ["ledge-rs planning"](https://github.com/users/gfvioli/projects) (created by Gian). GitHub Apps can't access Projects owned by a personal account, so the bot can't add or update items. How issues get onto the board is still open: the project's *Auto-add* workflow, Gian's own `gh` token with the `project` scope, or moving the project to an organization (#24).
