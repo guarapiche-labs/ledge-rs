@@ -122,6 +122,18 @@ gc:
   grace: 24h
   repositories: []
 
+# Integrity-check CronJob (design 0007): one container per repository, run
+# as the bootstrap admin through the server, which exports
+# ledge_fsck_problems{repo} (alert on > 0) and
+# ledge_fsck_last_run_timestamp_seconds{repo}. A failed job means problems.
+fsck:
+  enabled: false
+  schedule: "47 4 * * *"
+  repositories: []
+  # Also re-hash this fraction of the data objects per run, e.g. "0.01"
+  # (a different sample each run). Empty: presence and size only.
+  sample: ""
+
 nodeSelector: {}
 tolerations: []
 affinity: {}

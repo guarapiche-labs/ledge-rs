@@ -27,6 +27,14 @@ app.kubernetes.io/name: {{ include "ledge.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
+{{/* Pod labels of CronJob pods (args: ctx, component). Deliberately not the
+     selector labels: the Service and the PDB must not select job pods. */}}
+{{- define "ledge.jobLabels" -}}
+app.kubernetes.io/name: {{ include "ledge.name" .ctx }}-{{ .component }}
+app.kubernetes.io/instance: {{ .ctx.Release.Name }}
+app.kubernetes.io/component: {{ .component }}
+{{- end -}}
+
 {{- define "ledge.serviceAccountName" -}}
 {{- if .Values.serviceAccount.create -}}
 {{- default (include "ledge.fullname" .) .Values.serviceAccount.name -}}

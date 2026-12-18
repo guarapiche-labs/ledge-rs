@@ -1773,6 +1773,72 @@
         }
       }
     },
+    "/api/v1/repos/{repo}/fsck": {
+      "post": {
+        "tags": [
+          "maintenance"
+        ],
+        "summary": "Check the repository's integrity (`admin`); read-only. Sets `ledge_fsck_problems{repo}`",
+        "operationId": "fsck",
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "Repository name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FsckBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Report (problems is empty when all is well)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FsckReport"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidArgument"
+          },
+          "502": {
+            "$ref": "#/components/responses/StorageError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ConcurrentUpdate"
+          }
+        }
+      }
+    },
     "/api/v1/repos/{repo}/gc": {
       "post": {
         "tags": [
@@ -3015,6 +3081,107 @@
           "concurrent-update",
           "storage-error"
         ]
+      },
+      "FsckBody": {
+        "type": "object",
+        "properties": {
+          "sample_rate": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Fraction of data objects to re-hash with `sample` (0.0 to 1.0)."
+          },
+          "verify_data": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`none` (presence and size only; default), `all` (re-hash every data\nobject) or `sample` (re-hash a random `sample_rate` of them)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "FsckProblem": {
+        "type": "object",
+        "description": "One integrity problem (design 0007).",
+        "required": [
+          "kind",
+          "key",
+          "detail"
+        ],
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string",
+            "description": "Storage key of the damaged or missing object."
+          },
+          "kind": {
+            "type": "string",
+            "description": "`ref-corrupt`, `ref-dangling`, `commit-missing`, `commit-corrupt`,\n`commit-invalid`, `node-missing`, `node-corrupt`, `node-invalid`,\n`staged-corrupt`, `data-missing`, `data-size` or `data-checksum`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "FsckReport": {
+        "type": "object",
+        "description": "`fsck` report.",
+        "required": [
+          "refs",
+          "commits",
+          "nodes",
+          "staged_records",
+          "data_objects",
+          "data_verified",
+          "rescanned",
+          "problems"
+        ],
+        "properties": {
+          "commits": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "data_objects": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "data_verified": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "nodes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FsckProblem"
+            }
+          },
+          "refs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "rescanned": {
+            "type": "boolean",
+            "description": "Refs moved during a run with problems, so it was repeated."
+          },
+          "staged_records": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
       },
       "GcBody": {
         "type": "object",

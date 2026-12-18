@@ -37,6 +37,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: azure/setup-helm@v5.1.0
+      - uses: astral-sh/setup-uv@v10.4.2
       - name: Lint and validate rendered manifests
         env:
           GH_TOKEN: ${{ github.token }}
@@ -46,9 +47,14 @@ jobs:
           tar xzf /tmp/kc/kubeconform-linux-amd64.tar.gz -C /tmp/kc
           helm template t deploy/helm/ledge --set storage=s3://b/x --set auth.bootstrapAdmin.existingSecret=adm \
             --set gc.enabled=true --set 'gc.repositories={a,b}' --set ingress.enabled=true \
+            --set fsck.enabled=true --set 'fsck.repositories={a}' --set fsck.sample=0.01 \
             --set autoscaling.enabled=true --set 'auth.oidc.issuers={https://idp.example.com}' \
             --set auth.oidc.audience=ledge \
             | /tmp/kc/kubeconform -strict -summary -kubernetes-version 1.33.0
+          # CronJob pods must not carry the Service's selector labels (they'd get API traffic)
+          helm template t deploy/helm/ledge --set storage=s3://b/x --set auth.bootstrapAdmin.existingSecret=adm \
+            --set gc.enabled=true --set 'gc.repositories={a}' --set fsck.enabled=true --set 'fsck.repositories={a}' \
+            | uv run --no-project --with pyyaml python -c 'import sys, yaml; docs = [d for d in yaml.safe_load_all(sys.stdin) if d]; sel = next(d for d in docs if d["kind"] == "Service")["spec"]["selector"]; jobs = [d["spec"]["jobTemplate"]["spec"]["template"]["metadata"]["labels"] for d in docs if d["kind"] == "CronJob"]; assert len(jobs) == 2 and all(not sel.items() <= l.items() for l in jobs), (sel, jobs)'
           # misconfigurations must be refused
           ! helm template t deploy/helm/ledge 2>/dev/null
           ! helm template t deploy/helm/ledge --set storage=s3://b/x 2>/dev/null

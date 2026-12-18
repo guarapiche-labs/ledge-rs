@@ -23,7 +23,8 @@ helm install ledge "$here/../helm/ledge" --wait --timeout 5m \
   --set storage=s3://ledge/ledge \
   --set s3.endpoint=http://rustfs:9000 --set s3.allowHttp=true --set s3.existingSecret=s3-creds \
   --set auth.bootstrapAdmin.existingSecret=ledge-admin \
-  --set gc.enabled=true --set 'gc.repositories={e2e}' --set gc.grace=0s
+  --set gc.enabled=true --set 'gc.repositories={e2e}' --set gc.grace=0s \
+  --set fsck.enabled=true --set 'fsck.repositories={e2e}' --set fsck.sample=1
 kubectl get pods -l app.kubernetes.io/name=ledge -o wide
 
 kubectl port-forward svc/ledge 18080:8080 >/tmp/pf.log 2>&1 &
@@ -75,6 +76,12 @@ kubectl wait --for=condition=complete job/gc-now --timeout=180s
 kubectl logs job/gc-now | tee /tmp/gc.json
 python3 -c 'import json; r=json.load(open("/tmp/gc.json")); assert r["data_deleted"] >= 1 and not r["dry_run"], r'
 test "$("$LEDGE" cat main out/2026/part-0.csv)" = "$(printf 'a,b\n1,2\n')"
+
+step "integrity check CronJob (fsck, re-hashing all data)"
+kubectl create job --from=cronjob/ledge-fsck fsck-now
+kubectl wait --for=condition=complete job/fsck-now --timeout=180s
+kubectl logs job/fsck-now | tee /tmp/fsck.json
+python3 -c 'import json; r=json.load(open("/tmp/fsck.json")); assert r["problems"] == [] and r["commits"] > 1 and r["data_verified"] >= 1, r'
 
 step "metrics"
 kubectl port-forward svc/ledge 19090:9090 >/dev/null 2>&1 &

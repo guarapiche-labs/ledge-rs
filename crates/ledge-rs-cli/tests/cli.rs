@@ -117,6 +117,37 @@ fn copy_move_and_recursive_delete() {
     r.cmd(&["cp", "main", "archive", "x"]).failure();
 }
 
+/// `ledge fsck` (design 0007): clean, then exit code 7 after damage.
+#[test]
+fn fsck_reports_damage() {
+    let r = Repo::new();
+    r.put("main", "a.csv", "x,y\n1,2\n");
+    r.ok(&["commit", "main", "-m", "a"]);
+    assert!(
+        r.ok(&["fsck", "--verify-data"])
+            .contains("No problems found.")
+    );
+    // overwrite the data object behind ledge's back, keeping its size
+    let data = r.0.path().join("data");
+    let shard = std::fs::read_dir(&data)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let obj = std::fs::read_dir(shard)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    std::fs::write(&obj, "x,y\n9,9\n").unwrap();
+    r.ok(&["fsck"]); // presence and size are fine
+    let out = r.cmd(&["--json", "fsck", "--sample", "1"]).code(7);
+    let v: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(v["problems"][0]["kind"], "data-checksum");
+}
+
 #[test]
 fn conflicts_dirty_branches_and_reset() {
     let r = Repo::new();

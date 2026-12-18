@@ -32,8 +32,10 @@ use crate::store::{Store, Version};
 use crate::tree::{Change, TreeConfig, Trees};
 
 mod fs;
+mod fsck;
 mod gc;
 pub use fs::{CopyOptions, Listing};
+pub use fsck::{DataCheck, FsckOptions, FsckProblem, FsckReport, ProblemKind};
 pub use gc::{GcOptions, GcReport};
 
 const FORMAT: u32 = 1;

@@ -828,6 +828,51 @@ impl Repository {
         Ok(d)
     }
 
+    /// Check integrity: refs, commits, tree nodes, uncommitted records and
+    /// data (read-only). `verify_data="all"` also re-hashes every data
+    /// object; `sample=0.01` re-hashes a random 1%. Returns a dict report;
+    /// `report["problems"]` is empty when all is well.
+    #[pyo3(signature = (*, verify_data = "none", sample = None))]
+    fn fsck<'py>(
+        &self,
+        py: Python<'py>,
+        verify_data: &str,
+        sample: Option<f64>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let verify_data = match (verify_data, sample) {
+            ("none", None) => core::DataCheck::None,
+            ("all", None) => core::DataCheck::All,
+            ("none", Some(rate)) if (0.0..=1.0).contains(&rate) => core::DataCheck::Sample(rate),
+            _ => {
+                return Err(InvalidArgumentError::new_err(
+                    "verify_data is \"none\" or \"all\"; sample is a rate between 0 and 1 (without \"all\")",
+                ));
+            }
+        };
+        let r = block(py, self.inner.fsck(&core::FsckOptions { verify_data }))?;
+        let d = PyDict::new(py);
+        d.set_item("refs", r.refs)?;
+        d.set_item("commits", r.commits)?;
+        d.set_item("nodes", r.nodes)?;
+        d.set_item("staged_records", r.staged_records)?;
+        d.set_item("data_objects", r.data_objects)?;
+        d.set_item("data_verified", r.data_verified)?;
+        d.set_item("rescanned", r.rescanned)?;
+        let problems = r
+            .problems
+            .iter()
+            .map(|p| {
+                let d = PyDict::new(py);
+                d.set_item("kind", p.kind.as_str())?;
+                d.set_item("key", &p.key)?;
+                d.set_item("detail", &p.detail)?;
+                Ok(d)
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        d.set_item("problems", problems)?;
+        Ok(d)
+    }
+
     fn __repr__(&self) -> String {
         format!(
             "<ledgers.Repository {} default_branch={:?}>",

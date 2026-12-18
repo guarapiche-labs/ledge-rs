@@ -15,7 +15,7 @@ spec:
       backoffLimit: 1
       template:
         metadata:
-          labels: {{- include "ledge.selectorLabels" . | nindent 12 }}
+          labels: {{- include "ledge.jobLabels" (dict "ctx" . "component" "gc") | nindent 12 }}
         spec:
           restartPolicy: Never
           serviceAccountName: {{ include "ledge.serviceAccountName" . }}

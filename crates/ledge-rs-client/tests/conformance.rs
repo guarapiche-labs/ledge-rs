@@ -10,8 +10,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use ledge_rs_client::{Client, Credentials};
 use ledge_rs_core::{
-    CopyOptions, Error, GcOptions, MergeOptions, MergeStrategy, ObjectOptions, Repo, RepoOptions,
-    Repository, ResetScope, TreeConfig,
+    CopyOptions, DataCheck, Error, FsckOptions, GcOptions, MergeOptions, MergeStrategy,
+    ObjectOptions, Repo, RepoOptions, Repository, ResetScope, TreeConfig,
 };
 use ledge_rs_server::identity::{AuthMode, Authenticator};
 use ledge_rs_server::principals::PrincipalStore;
@@ -309,6 +309,14 @@ async fn suite(r: Arc<dyn Repo>) {
         .await
         .unwrap();
     assert!(rep.dry_run && rep.commits > 0);
+    let check = r
+        .fsck(&FsckOptions {
+            verify_data: DataCheck::All,
+        })
+        .await
+        .unwrap();
+    assert!(check.is_clean(), "{check:?}");
+    assert!(check.commits > 0 && check.data_verified > 0);
 }
 
 #[tokio::test]

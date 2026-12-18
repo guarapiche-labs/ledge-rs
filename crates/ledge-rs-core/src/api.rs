@@ -13,7 +13,8 @@ use crate::error::Result;
 use crate::id::CommitId;
 use crate::model::Commit;
 use crate::repo::{
-    CopyOptions, GcOptions, GcReport, Listing, MergeOptions, ObjectOptions, Repository, ResetScope,
+    CopyOptions, FsckOptions, FsckReport, GcOptions, GcReport, Listing, MergeOptions,
+    ObjectOptions, Repository, ResetScope,
 };
 use crate::tree::Change;
 
@@ -126,6 +127,8 @@ pub trait Repo: Send + Sync + std::fmt::Debug {
     async fn set_protected_branches(&self, patterns: Vec<String>) -> Result<()>;
     /// Garbage collection.
     async fn gc(&self, opts: GcOptions) -> Result<GcReport>;
+    /// Integrity check (design 0007). Read-only.
+    async fn fsck(&self, opts: &FsckOptions) -> Result<FsckReport>;
 }
 
 impl Repository {
@@ -274,5 +277,8 @@ impl Repo for Repository {
     }
     async fn gc(&self, opts: GcOptions) -> Result<GcReport> {
         Repository::gc(self, opts).await
+    }
+    async fn fsck(&self, opts: &FsckOptions) -> Result<FsckReport> {
+        Repository::fsck(self, opts).await
     }
 }

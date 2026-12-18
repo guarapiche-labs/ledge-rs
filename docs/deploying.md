@@ -34,6 +34,7 @@ Until the first release, install from a checkout: `helm install ledge deploy/hel
 | `replicaCount`, `autoscaling.*`, `podDisruptionBudget.*` | 2, off, minAvailable 1 | |
 | `ingress.*` | off | Expose `/api/v1` |
 | `gc.enabled`, `gc.repositories`, `gc.schedule`, `gc.grace` | off | Nightly garbage collection per repository |
+| `fsck.enabled`, `fsck.repositories`, `fsck.schedule`, `fsck.sample` | off | Nightly integrity check per repository (below) |
 
 ### Azure (AKS) with workload identity
 ledge reads and writes Azure Blob Storage through the Blob API, so it works with plain storage accounts and with ADLS Gen2 (hierarchical namespace) accounts. Locations: `az://<container>/<prefix>`, or `abfss://<container>@<account>.dfs.core.windows.net/<prefix>`. Other `AZURE_*` variables (client secret, SAS, managed identity) work too, via `extraEnv`.
@@ -112,6 +113,22 @@ The UI is served at `/ui` (design note [0003](design/0003-web-ui.md)). It is rea
 | `LEDGE_UI_SECURE_COOKIES` | `true` | `Secure` cookies (HTTPS only). Set `false` only for plain-HTTP port-forwards from hosts other than localhost. |
 
 Locally, without a server: `ledge --repo ./lake ui` (one repository or a catalog directory). A step-by-step walkthrough, including the demo notebook and sign-in with roles, is in [quickstart.md](quickstart.md).
+
+### Integrity checks (`ledge fsck`)
+`ledge fsck` re-reads everything reachable from the refs (commits, tree nodes, uncommitted records) and checks it against its content hash and structure. It also checks that every referenced data object exists with the right size; `--sample 0.01` or `--verify-data` additionally re-hashes data. Design: [0007](design/0007-fsck.md). It is read-only, needs `admin`, and exits with code **7** when it finds problems.
+
+With `fsck.enabled`, a CronJob runs it nightly through the server, which exports two gauges per repository:
+- `ledge_fsck_problems{repo}`: alert when it is > 0;
+- `ledge_fsck_last_run_timestamp_seconds{repo}`: alert when it is older than about two schedule periods, i.e. when the check stopped running.
+
+```yaml
+- alert: LedgeIntegrityProblems
+  expr: max by (repo) (ledge_fsck_problems) > 0
+- alert: LedgeFsckNotRunning
+  expr: time() - max by (repo) (ledge_fsck_last_run_timestamp_seconds) > 2 * 86400
+```
+
+The gauges live in the replica that served the check. Aggregate them with `max by (repo)`, as above. After a restart they reappear with the next run.
 
 ## Securing the storage
 ledge's access control only covers requests that go through ledge. **Lock the bucket down so that only ledge's identity can use it**: [securing-storage.md](securing-storage.md) has the bucket policy, KMS, SCP, versioning and replication setup.

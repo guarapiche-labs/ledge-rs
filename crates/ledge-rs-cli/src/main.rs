@@ -18,8 +18,8 @@ use bytes::Bytes;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use ledge_rs_client::{Client, Credentials};
 use ledge_rs_core::{
-    Change, CopyOptions, Error, GcOptions, MergeOptions, MergeStrategy, ObjectOptions, Repo,
-    RepoOptions, Repository, ResetScope, TreeConfig,
+    Change, CopyOptions, DataCheck, Error, FsckOptions, GcOptions, MergeOptions, MergeStrategy,
+    ObjectOptions, Repo, RepoOptions, Repository, ResetScope, TreeConfig,
 };
 use object_store::ObjectStore;
 use serde_json::json;
@@ -204,6 +204,16 @@ enum Cmd {
         listen: std::net::SocketAddr,
     },
     /// Delete unreferenced data objects and staging tokens (dry run unless --delete).
+    /// Check integrity: refs, commits, tree nodes, uncommitted records and
+    /// data (design 0007). Exit code 7 if problems are found.
+    Fsck {
+        /// Also re-hash every data object (reads all the data).
+        #[arg(long, conflicts_with = "sample")]
+        verify_data: bool,
+        /// Also re-hash a random fraction of the data objects (e.g. `0.01`).
+        #[arg(long, value_name = "RATE")]
+        sample: Option<f64>,
+    },
     Gc {
         /// Keep anything younger than this (`90s`, `30m`, `24h`, `7d`).
         #[arg(long, default_value = "24h", value_parser = parse_duration)]
@@ -348,12 +358,18 @@ async fn main() -> ExitCode {
             eprintln!("ledge: {msg}");
             ExitCode::from(1)
         }
+        Err(Failure::Problems(n)) => {
+            eprintln!("ledge: fsck found {n} problem(s)");
+            ExitCode::from(7)
+        }
     }
 }
 
 enum Failure {
     Ledge(Error),
     Other(String),
+    /// `fsck` found this many problems (exit code 7).
+    Problems(usize),
 }
 
 impl From<Error> for Failure {
@@ -922,6 +938,55 @@ async fn run(cli: Cli) -> Result<(), Failure> {
                 for p in patterns {
                     println!("{p}");
                 }
+            }
+        }
+        Cmd::Fsck {
+            verify_data,
+            sample,
+        } => {
+            let verify_data = match (verify_data, sample) {
+                (true, _) => DataCheck::All,
+                (false, Some(rate)) if (0.0..=1.0).contains(&rate) => DataCheck::Sample(rate),
+                (false, Some(_)) => {
+                    return Err(Failure::Other("--sample must be between 0 and 1".into()));
+                }
+                (false, None) => DataCheck::None,
+            };
+            let rep = r.fsck(&FsckOptions { verify_data }).await?;
+            if json_out {
+                let problems: Vec<_> = rep
+                    .problems
+                    .iter()
+                    .map(|p| json!({"kind": p.kind.as_str(), "key": p.key, "detail": p.detail}))
+                    .collect();
+                println!(
+                    "{}",
+                    json!({
+                        "refs": rep.refs, "commits": rep.commits, "nodes": rep.nodes,
+                        "staged_records": rep.staged_records, "data_objects": rep.data_objects,
+                        "data_verified": rep.data_verified, "rescanned": rep.rescanned,
+                        "problems": problems,
+                    })
+                );
+            } else {
+                println!(
+                    "Checked {} refs, {} commits, {} tree nodes, {} uncommitted records, {} data objects ({} re-hashed).",
+                    rep.refs,
+                    rep.commits,
+                    rep.nodes,
+                    rep.staged_records,
+                    rep.data_objects,
+                    rep.data_verified
+                );
+                for p in &rep.problems {
+                    println!("{:<15} {}  {}", p.kind.as_str(), p.key, p.detail);
+                }
+                if rep.is_clean() {
+                    println!("No problems found.");
+                }
+            }
+            if !rep.is_clean() {
+                return Err(Failure::Problems(rep.problems.len()));
             }
         }
         Cmd::Gc { grace, delete } => {

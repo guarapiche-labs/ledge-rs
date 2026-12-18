@@ -250,3 +250,15 @@ def test_filesystem_operations() -> None:
         repo.copy("dev", "archive", "x")
     with pytest.raises(ledgers.InvalidArgumentError):
         repo.copy("dev", "archive", "archive/inner", recursive=True)
+
+
+def test_fsck() -> None:
+    repo = ledgers.Repository.in_memory()
+    repo.create_branch("dev")
+    repo.commit_files("dev", {"a.csv": b"x\n1\n"}, "load")
+    report = repo.fsck(verify_data="all")
+    assert report["problems"] == []
+    assert report["data_verified"] == 1
+    assert repo.fsck(sample=0.5)["problems"] == []
+    with pytest.raises(ledgers.InvalidArgumentError):
+        repo.fsck(verify_data="all", sample=0.1)

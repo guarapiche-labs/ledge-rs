@@ -191,6 +191,34 @@ pub struct Count {
     pub count: u64,
 }
 
+/// One integrity problem (design 0007).
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FsckProblem {
+    /// `ref-corrupt`, `ref-dangling`, `commit-missing`, `commit-corrupt`,
+    /// `commit-invalid`, `node-missing`, `node-corrupt`, `node-invalid`,
+    /// `staged-corrupt`, `data-missing`, `data-size` or `data-checksum`.
+    pub kind: String,
+    /// Storage key of the damaged or missing object.
+    pub key: String,
+    pub detail: String,
+}
+
+/// `fsck` report.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FsckReport {
+    pub refs: u64,
+    pub commits: u64,
+    pub nodes: u64,
+    pub staged_records: u64,
+    pub data_objects: u64,
+    pub data_verified: u64,
+    /// Refs moved during a run with problems, so it was repeated.
+    pub rescanned: bool,
+    pub problems: Vec<FsckProblem>,
+}
+
 /// `reset` result: the new head after a hard reset; empty otherwise.
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -278,11 +306,11 @@ pub struct NewKey {
         crate::api::commit, crate::api::merge, crate::api::reset, crate::api::revert,
         crate::api::list_tags, crate::api::create_tag, crate::api::delete_tag,
         crate::api::rev_parse, crate::api::log, crate::api::tree, crate::api::get_object, crate::api::stat,
-        crate::api::show_commit, crate::api::compare, crate::api::upload, crate::api::gc,
+        crate::api::show_commit, crate::api::compare, crate::api::upload, crate::api::gc, crate::api::fsck,
     ),
     components(schemas(
         Problem, ErrorKind, Entry, Commit, Change, ChangeKind, RepoInfo, Settings, NamedRef, BranchInfo,
-        ResolvedRef, LogPage, PathEntry, TreePage, Count, Uploaded, ResetResult, GcReport, ScopedRole, Whoami,
+        Count, FsckProblem, FsckReport, GcReport, LogPage, PathEntry, ResetResult, ResolvedRef, ScopedRole, TreePage, Uploaded, Whoami,
         KeyInfo, PrincipalInfo, NewKey, Binding, Subject, SubjectKind, Role,
     )),
     modifiers(&Security, &ErrorResponses),

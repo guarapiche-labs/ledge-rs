@@ -24,8 +24,9 @@ use async_trait::async_trait;
 use base64::Engine;
 use bytes::Bytes;
 use ledge_rs_core::{
-    Change, Commit, CommitId, CopyOptions, Entry, Error, GcOptions, GcReport, Listing,
-    MergeOptions, MergeStrategy, ObjectOptions, Repo, ResetScope, Result,
+    Change, Commit, CommitId, CopyOptions, DataCheck, Entry, Error, FsckOptions, FsckProblem,
+    FsckReport, GcOptions, GcReport, Listing, MergeOptions, MergeStrategy, ObjectOptions,
+    ProblemKind, Repo, ResetScope, Result,
 };
 use reqwest::{Method, RequestBuilder, Response, StatusCode, Url};
 use serde_json::{Value, json};
@@ -752,6 +753,43 @@ impl Repo for RemoteRepository {
         )
         .await
         .map(|_| ())
+    }
+
+    async fn fsck(&self, opts: &FsckOptions) -> Result<FsckReport> {
+        let body = match opts.verify_data {
+            DataCheck::None => json!({"verify_data": "none"}),
+            DataCheck::All => json!({"verify_data": "all"}),
+            DataCheck::Sample(rate) => json!({"verify_data": "sample", "sample_rate": rate}),
+        };
+        let v = self.call(Method::POST, &["fsck"], Some(body)).await?;
+        let n = |k: &str| usize::try_from(v[k].as_u64().unwrap_or(0)).unwrap_or(usize::MAX);
+        let problems = v["problems"]
+            .as_array()
+            .map_or_else(Vec::new, Clone::clone)
+            .iter()
+            .map(|p| {
+                let kind = str_field(p, "kind")?;
+                Ok(FsckProblem {
+                    kind: ProblemKind::parse(&kind).ok_or_else(|| Error::Remote {
+                        status: 200,
+                        kind: "decode".into(),
+                        detail: format!("unknown problem kind {kind}"),
+                    })?,
+                    key: str_field(p, "key")?,
+                    detail: str_field(p, "detail")?,
+                })
+            })
+            .collect::<Result<_>>()?;
+        Ok(FsckReport {
+            refs: n("refs"),
+            commits: n("commits"),
+            nodes: n("nodes"),
+            staged_records: n("staged_records"),
+            data_objects: n("data_objects"),
+            data_verified: n("data_verified"),
+            problems,
+            rescanned: v["rescanned"].as_bool().unwrap_or(false),
+        })
     }
 
     async fn gc(&self, opts: GcOptions) -> Result<GcReport> {

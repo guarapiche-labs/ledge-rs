@@ -1,0 +1,50 @@
+{{- if .Values.fsck.enabled }}
+{{- if not .Values.auth.bootstrapAdmin.existingSecret }}
+{{- fail "fsck.enabled needs auth.bootstrapAdmin.existingSecret (fsck is admin-only)" }}
+{{- end }}
+{{- if not .Values.fsck.repositories }}
+{{- fail "fsck.enabled needs fsck.repositories" }}
+{{- end }}
+# Integrity check (design 0007), run through the server so that it updates
+# ledge_fsck_problems{repo} and ledge_fsck_last_run_timestamp_seconds{repo}.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "ledge.fullname" . }}-fsck
+  labels: {{- include "ledge.labels" . | nindent 4 }}
+spec:
+  schedule: {{ .Values.fsck.schedule | quote }}
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        metadata:
+          labels: {{- include "ledge.jobLabels" (dict "ctx" . "component" "fsck") | nindent 12 }}
+        spec:
+          restartPolicy: Never
+          serviceAccountName: {{ include "ledge.serviceAccountName" . }}
+          securityContext: {{- toYaml .Values.podSecurityContext | nindent 12 }}
+          containers:
+            {{- range .Values.fsck.repositories }}
+            - name: fsck-{{ . }}
+              image: {{ include "ledge.image" $ }}
+              imagePullPolicy: {{ $.Values.image.pullPolicy }}
+              securityContext: {{- toYaml $.Values.securityContext | nindent 16 }}
+              command: ["/usr/local/bin/ledge"]
+              args:
+                - --json
+                - fsck
+                {{- with $.Values.fsck.sample }}
+                - --sample
+                - {{ . | quote }}
+                {{- end }}
+              env:
+                - name: LEDGE_REPO
+                  value: {{ printf "http://%s:%v/%s" (include "ledge.fullname" $) $.Values.service.port . | quote }}
+                - name: LEDGE_ACCESS_KEY_ID
+                  valueFrom: {secretKeyRef: {name: {{ $.Values.auth.bootstrapAdmin.existingSecret }}, key: {{ $.Values.auth.bootstrapAdmin.keyIdKey }}}}
+                - name: LEDGE_SECRET_ACCESS_KEY
+                  valueFrom: {secretKeyRef: {name: {{ $.Values.auth.bootstrapAdmin.existingSecret }}, key: {{ $.Values.auth.bootstrapAdmin.secretKey }}}}
+            {{- end }}
+{{- end }}

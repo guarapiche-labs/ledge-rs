@@ -77,7 +77,7 @@ pub enum Node {
 }
 
 impl Node {
-    fn encode(&self) -> Vec<u8> {
+    pub(crate) fn encode(&self) -> Vec<u8> {
         let mut w = Writer::default();
         w.raw(MAGIC);
         match self {
@@ -213,7 +213,7 @@ fn chunk<T>(items: Vec<T>, key: impl Fn(&T) -> &str, level: u8, target: u32) -> 
     out
 }
 
-fn node_key(id: &TreeId) -> String {
+pub(crate) fn node_key(id: &TreeId) -> String {
     format!("_ledge/nodes/{id}")
 }
 
@@ -298,6 +298,23 @@ impl Trees {
         let node = Arc::new(Node::decode(&bytes, &key)?);
         self.remember(id, node.clone(), bytes.len());
         Ok(node)
+    }
+
+    /// Read a node from storage, bypassing the cache (for fsck): `Ok(None)`
+    /// if missing, `Err(reason)` inside if the bytes don't hash to `id` or
+    /// don't decode.
+    pub(crate) async fn load_uncached(
+        &self,
+        id: TreeId,
+    ) -> Result<Option<std::result::Result<Node, String>>> {
+        let key = node_key(&id);
+        let Some((bytes, _)) = self.store.get(&key).await? else {
+            return Ok(None);
+        };
+        if blake3::hash(&bytes).as_bytes() != &id.0 {
+            return Ok(Some(Err("content hash mismatch".into())));
+        }
+        Ok(Some(Node::decode(&bytes, &key).map_err(|e| e.to_string())))
     }
 
     async fn load_many(&self, ids: Vec<TreeId>) -> Result<Vec<Arc<Node>>> {

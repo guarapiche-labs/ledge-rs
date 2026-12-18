@@ -115,6 +115,7 @@ fn table() -> Vec<(Method, &'static str, String, Option<Value>, Need)> {
         (Method::GET, "/repos/{repo}/compare/{spec}", r("/compare/main...dev"), None, R(Reader)),
         (Method::POST, "/repos/{repo}/uploads", r("/uploads"), None, R(Writer)),
         (Method::POST, "/repos/{repo}/gc", r("/gc"), Some(json!({})), R(Admin)),
+        (Method::POST, "/repos/{repo}/fsck", r("/fsck"), Some(json!({})), R(Admin)),
         // last: it deletes the repository
         (Method::DELETE, "/repos/{repo}", r(""), None, R(Admin)),
     ]

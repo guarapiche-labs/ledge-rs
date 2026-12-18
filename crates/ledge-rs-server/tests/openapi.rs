@@ -12,7 +12,7 @@ use base64::Engine;
 use ledge_rs_server::access::Binding;
 use ledge_rs_server::identity::{AuthMode, Authenticator};
 use ledge_rs_server::openapi::{
-    BranchInfo, Change, Commit, Count, GcReport, LogPage, NamedRef, NewKey, PathEntry,
+    BranchInfo, Change, Commit, Count, FsckReport, GcReport, LogPage, NamedRef, NewKey, PathEntry,
     PrincipalInfo, Problem, RepoInfo, ResetResult, ResolvedRef, Settings, TreePage, Uploaded,
     Whoami,
 };
@@ -300,6 +300,14 @@ async fn responses_match_the_documented_types() {
         .await;
     assert!(hard.commit.is_some());
     let _: GcReport = s.call(M::POST, "/repos/docs/gc", Some(json!({}))).await;
+    let check: FsckReport = s
+        .call(
+            M::POST,
+            "/repos/docs/fsck",
+            Some(json!({"verify_data": "sample", "sample_rate": 0.5})),
+        )
+        .await;
+    assert!(check.problems.is_empty());
     let p: Problem = s.call(M::GET, "/repos/nope", None).await;
     assert_eq!(p.status, 404);
     let p: Problem = s

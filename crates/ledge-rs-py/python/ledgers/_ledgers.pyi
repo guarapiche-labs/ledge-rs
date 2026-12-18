@@ -38,6 +38,21 @@ class ObjectStat(TypedDict):
     metadata: dict[str, str]
     address: str
 
+class FsckProblem(TypedDict):
+    kind: str
+    key: str
+    detail: str
+
+class FsckReport(TypedDict):
+    refs: int
+    commits: int
+    nodes: int
+    staged_records: int
+    data_objects: int
+    data_verified: int
+    rescanned: bool
+    problems: list[FsckProblem]
+
 class GcReport(TypedDict):
     dry_run: bool
     roots: int
@@ -152,6 +167,7 @@ class Repository:
     def uncommitted(self, branch: str) -> list[tuple[str, ChangeKind]]: ...
     def log(self, reference: str, limit: int = 100) -> list[CommitInfo]: ...
     def gc(self, *, grace_seconds: float = 86400.0, dry_run: bool = True) -> GcReport: ...
+    def fsck(self, *, verify_data: Literal["none", "all"] = "none", sample: float | None = None) -> FsckReport: ...
 
 class Catalog:
     """Many repositories under one storage root, or on one ledge-server."""

@@ -102,7 +102,7 @@ Merkle structure makes tampering detectable:
 - check that every entry's `data/…` object exists, and optionally re-hash it against the stored BLAKE3 checksum (expensive; can be sampled);
 - report refs that point at unknown commits, and history rewrites (a ref whose new commit doesn't descend from the previous ref version, using bucket versioning).
 
-Run it as a Kubernetes CronJob with a metric and alert (`ledge_fsck_problems`).
+Run it as a Kubernetes CronJob with a metric and alert (`ledge_fsck_problems`). **Implemented:** [design 0007](0007-fsck.md). History-rewrite detection is deferred there, because `object_store` can't list object versions.
 
 ### Layer 4: tamper-evident attribution (signed commits and an audit log)
 
