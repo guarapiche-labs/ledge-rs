@@ -321,7 +321,7 @@ fn every_route_is_covered() {
     }
     let api: Vec<&String> = routes
         .iter()
-        .filter(|r| !["/healthz", "/readyz"].contains(&r.as_str()))
+        .filter(|r| !["/healthz", "/readyz", "/openapi.json"].contains(&r.as_str()))
         .collect();
     assert!(api.len() >= 25, "parsed too few routes: {api:?}");
     for r in api {

@@ -20,7 +20,19 @@ const MAX_ATTEMPTS: usize = 16;
 pub const CACHE_TTL: Duration = Duration::from_secs(10);
 
 /// What a principal may do in a repository. Each role includes the ones before it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    utoipa::ToSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
     /// Read everything.
@@ -63,7 +75,7 @@ impl std::str::FromStr for Role {
 }
 
 /// Who a binding applies to.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SubjectKind {
     /// An OIDC principal, by name (the configured name claim).
@@ -75,7 +87,7 @@ pub enum SubjectKind {
 }
 
 /// A subject: kind and name.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct Subject {
     /// Kind.
     pub kind: SubjectKind,
@@ -94,7 +106,7 @@ impl Subject {
 }
 
 /// A role granted to a subject at a scope.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct Binding {
     /// Identifier (for revocation).
     pub id: String,

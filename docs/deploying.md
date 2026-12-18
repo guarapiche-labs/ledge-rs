@@ -46,6 +46,8 @@ curl -u "$LEDGE_ACCESS_KEY_ID:$LEDGE_SECRET_ACCESS_KEY" -XPOST localhost:8080/ap
 LEDGE_REPO=http://localhost:8080/sales ledge init
 ```
 
+The API is described by an OpenAPI 3.1 document at `GET /api/v1/openapi.json` (no credentials needed; snapshot: [docs/api/openapi.json](api/openapi.json)). Use it to generate clients or browse the API in any OpenAPI viewer.
+
 ### Access control (RBAC)
 Roles are granted per repository ([ADR 0008](adr/0008-rbac-roles-and-scopes.md)). A principal with no binding can authenticate, but sees no repositories.
 

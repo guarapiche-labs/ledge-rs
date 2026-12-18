@@ -11,6 +11,7 @@ pub mod error;
 pub mod identity;
 pub mod observability;
 pub mod oidc;
+pub mod openapi;
 pub mod principals;
 pub mod ui;
 

@@ -7,7 +7,7 @@ Errors from `ledge-server` are [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457
   "title": "merge-conflict", "status": 409, "detail": "merge conflict on 1 path(s): f", "paths": ["f"] }
 ```
 
-`title` is the stable slug below; clients should branch on it, not on `detail`.
+`title` is the stable slug below; clients should branch on it, not on `detail`. The [OpenAPI document](api/openapi.json) (served at `/api/v1/openapi.json`) describes this as the `Problem` schema, with the slugs as an enum, and references it from every operation.
 
 | Slug | HTTP | Meaning | What to do |
 | --- | --- | --- | --- |

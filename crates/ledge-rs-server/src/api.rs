@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
 use tower_http::trace::TraceLayer;
+use utoipa::{IntoParams, ToSchema};
 
 use crate::access::{Binding, Role, Subject};
 use crate::error::{ApiError, ApiResult};
@@ -91,7 +92,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/repos/{repo}/compare/{spec}", get(compare))
         .route("/repos/{repo}/uploads", post(upload))
         .route("/repos/{repo}/gc", post(gc))
-        .route_layer(middleware::from_fn_with_state(state.clone(), authenticate));
+        .route_layer(middleware::from_fn_with_state(state.clone(), authenticate))
+        // Public, like the probes: the API description (#19).
+        .route("/openapi.json", get(openapi_json));
 
     Router::new()
         .nest("/api/v1", api)
@@ -237,6 +240,15 @@ fn created(v: Value) -> Response {
     (StatusCode::CREATED, Json(v)).into_response()
 }
 
+async fn openapi_json() -> Response {
+    static DOC: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    (
+        [(header::CONTENT_TYPE, "application/json")],
+        DOC.get_or_init(crate::openapi::json).clone(),
+    )
+        .into_response()
+}
+
 // ---- probes ------------------------------------------------------------------
 
 async fn readyz(State(s): State<Arc<AppState>>) -> Response {
@@ -250,7 +262,15 @@ async fn readyz(State(s): State<Arc<AppState>>) -> Response {
     }
 }
 
-async fn whoami(
+#[utoipa::path(
+    get,
+    path = "/api/v1/whoami",
+    tag = "identity",
+    operation_id = "whoami",
+    summary = "The caller and their effective roles",
+    responses((status = 200, description = "The caller", body = crate::openapi::Whoami))
+)]
+pub(crate) async fn whoami(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
 ) -> ApiResult<Json<Value>> {
@@ -287,15 +307,23 @@ fn principal_json(p: &crate::principals::ServicePrincipal) -> Value {
     })
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-struct CreatePrincipal {
+pub(crate) struct CreatePrincipal {
     name: String,
     #[serde(default)]
     admin: bool,
 }
 
-async fn list_principals(
+#[utoipa::path(
+    get,
+    path = "/api/v1/principals",
+    tag = "principals",
+    operation_id = "list_principals",
+    summary = "List service principals (global admins)",
+    responses((status = 200, description = "Principals (secrets are never listed)", body = Vec<crate::openapi::PrincipalInfo>))
+)]
+pub(crate) async fn list_principals(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
 ) -> ApiResult<Json<Value>> {
@@ -306,7 +334,16 @@ async fn list_principals(
     )))
 }
 
-async fn get_principal(
+#[utoipa::path(
+    get,
+    path = "/api/v1/principals/{name}",
+    tag = "principals",
+    operation_id = "get_principal",
+    summary = "One service principal (global admins)",
+    params(("name" = String, Path, description = "Principal name")),
+    responses((status = 200, description = "The principal", body = crate::openapi::PrincipalInfo))
+)]
+pub(crate) async fn get_principal(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path(name): Path<String>,
@@ -317,7 +354,16 @@ async fn get_principal(
     )))
 }
 
-async fn create_principal(
+#[utoipa::path(
+    post,
+    path = "/api/v1/principals",
+    tag = "principals",
+    operation_id = "create_principal",
+    summary = "Create a service principal (global admins)",
+    request_body = CreatePrincipal,
+    responses((status = 201, description = "Created", body = crate::openapi::PrincipalInfo))
+)]
+pub(crate) async fn create_principal(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Json(b): Json<CreatePrincipal>,
@@ -331,7 +377,16 @@ async fn create_principal(
     Ok(created(principal_json(&sp)))
 }
 
-async fn delete_principal(
+#[utoipa::path(
+    delete,
+    path = "/api/v1/principals/{name}",
+    tag = "principals",
+    operation_id = "delete_principal",
+    summary = "Delete a service principal and its keys (global admins)",
+    params(("name" = String, Path, description = "Principal name")),
+    responses((status = 204, description = "Deleted"))
+)]
+pub(crate) async fn delete_principal(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path(name): Path<String>,
@@ -344,7 +399,16 @@ async fn delete_principal(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn create_key(
+#[utoipa::path(
+    post,
+    path = "/api/v1/principals/{name}/keys",
+    tag = "principals",
+    operation_id = "create_key",
+    summary = "Create an access key; the secret is returned once (global admins)",
+    params(("name" = String, Path, description = "Principal name")),
+    responses((status = 201, description = "The new key", body = crate::openapi::NewKey))
+)]
+pub(crate) async fn create_key(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path(name): Path<String>,
@@ -357,7 +421,16 @@ async fn create_key(
     ))
 }
 
-async fn delete_key(
+#[utoipa::path(
+    delete,
+    path = "/api/v1/principals/{name}/keys/{id}",
+    tag = "principals",
+    operation_id = "delete_key",
+    summary = "Revoke an access key (global admins)",
+    params(("name" = String, Path, description = "Principal name"), ("id" = String, Path, description = "Access key id")),
+    responses((status = 204, description = "Revoked"))
+)]
+pub(crate) async fn delete_key(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path((name, id)): Path<(String, String)>,
@@ -372,9 +445,9 @@ async fn delete_key(
 
 // ---- role bindings (global admins) ----------------------------------------------------
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-struct Grant {
+pub(crate) struct Grant {
     subject: Subject,
     role: Role,
     #[serde(default = "global_scope")]
@@ -394,7 +467,15 @@ fn access_of(s: &AppState) -> ApiResult<&crate::access::Access> {
     }
 }
 
-async fn list_access(
+#[utoipa::path(
+    get,
+    path = "/api/v1/access",
+    tag = "access",
+    operation_id = "list_access",
+    summary = "List role bindings (global admins)",
+    responses((status = 200, description = "Bindings", body = Vec<Binding>))
+)]
+pub(crate) async fn list_access(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
 ) -> ApiResult<Json<Vec<Binding>>> {
@@ -402,7 +483,16 @@ async fn list_access(
     Ok(Json(access_of(&s)?.list().await?))
 }
 
-async fn grant_access(
+#[utoipa::path(
+    post,
+    path = "/api/v1/access",
+    tag = "access",
+    operation_id = "grant_access",
+    summary = "Grant a role to a subject at a scope (global admins); idempotent",
+    request_body = Grant,
+    responses((status = 201, description = "The binding (the existing one if identical)", body = Binding))
+)]
+pub(crate) async fn grant_access(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Json(b): Json<Grant>,
@@ -415,7 +505,16 @@ async fn grant_access(
     Ok(created(json!(binding)))
 }
 
-async fn revoke_access(
+#[utoipa::path(
+    delete,
+    path = "/api/v1/access/{id}",
+    tag = "access",
+    operation_id = "revoke_access",
+    summary = "Revoke a role binding (global admins)",
+    params(("id" = String, Path, description = "Binding id")),
+    responses((status = 204, description = "Revoked"))
+)]
+pub(crate) async fn revoke_access(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path(id): Path<String>,
@@ -428,9 +527,9 @@ async fn revoke_access(
 
 // ---- repositories --------------------------------------------------------------
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-struct CreateRepo {
+pub(crate) struct CreateRepo {
     name: String,
     #[serde(default = "default_branch")]
     default_branch: String,
@@ -449,7 +548,15 @@ async fn repo_info(name: &str, r: &Repository) -> ApiResult<Value> {
     }))
 }
 
-async fn list_repos(
+#[utoipa::path(
+    get,
+    path = "/api/v1/repos",
+    tag = "repositories",
+    operation_id = "list_repos",
+    summary = "Repositories the caller can read",
+    responses((status = 200, description = "Repository names, sorted", body = Vec<String>))
+)]
+pub(crate) async fn list_repos(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
 ) -> ApiResult<Json<Value>> {
@@ -462,7 +569,16 @@ async fn list_repos(
     Ok(Json(json!(visible)))
 }
 
-async fn create_repo(
+#[utoipa::path(
+    post,
+    path = "/api/v1/repos",
+    tag = "repositories",
+    operation_id = "create_repo",
+    summary = "Create a repository (needs `admin` on a scope matching the name)",
+    request_body = CreateRepo,
+    responses((status = 201, description = "Created", body = crate::openapi::RepoInfo))
+)]
+pub(crate) async fn create_repo(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Json(b): Json<CreateRepo>,
@@ -478,7 +594,16 @@ async fn create_repo(
     Ok(created(repo_info(&b.name, &r).await?))
 }
 
-async fn get_repo(
+#[utoipa::path(
+    get,
+    path = "/api/v1/repos/{repo}",
+    tag = "repositories",
+    operation_id = "get_repo",
+    summary = "One repository (`reader`)",
+    params(("repo" = String, Path, description = "Repository name")),
+    responses((status = 200, description = "The repository", body = crate::openapi::RepoInfo))
+)]
+pub(crate) async fn get_repo(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path(repo): Path<String>,
@@ -488,7 +613,16 @@ async fn get_repo(
     Ok(Json(repo_info(&repo, &r).await?))
 }
 
-async fn delete_repo(
+#[utoipa::path(
+    delete,
+    path = "/api/v1/repos/{repo}",
+    tag = "repositories",
+    operation_id = "delete_repo",
+    summary = "Delete a repository and all its data (`admin`)",
+    params(("repo" = String, Path, description = "Repository name")),
+    responses((status = 204, description = "Deleted"))
+)]
+pub(crate) async fn delete_repo(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path(repo): Path<String>,
@@ -498,13 +632,22 @@ async fn delete_repo(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-struct Settings {
+pub(crate) struct Settings {
     protected_branches: Vec<String>,
 }
 
-async fn get_settings(
+#[utoipa::path(
+    get,
+    path = "/api/v1/repos/{repo}/settings",
+    tag = "repositories",
+    operation_id = "get_settings",
+    summary = "Repository settings (`reader`)",
+    params(("repo" = String, Path, description = "Repository name")),
+    responses((status = 200, description = "Settings", body = crate::openapi::Settings))
+)]
+pub(crate) async fn get_settings(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path(repo): Path<String>,
@@ -516,7 +659,17 @@ async fn get_settings(
     ))
 }
 
-async fn put_settings(
+#[utoipa::path(
+    put,
+    path = "/api/v1/repos/{repo}/settings",
+    tag = "repositories",
+    operation_id = "put_settings",
+    summary = "Replace repository settings (`admin`)",
+    params(("repo" = String, Path, description = "Repository name")),
+    request_body = Settings,
+    responses((status = 200, description = "The new settings", body = crate::openapi::Settings))
+)]
+pub(crate) async fn put_settings(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path(repo): Path<String>,
@@ -532,14 +685,23 @@ async fn put_settings(
 
 // ---- branches and tags ----------------------------------------------------------
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-struct CreateBranch {
+pub(crate) struct CreateBranch {
     name: String,
     start: Option<String>,
 }
 
-async fn list_branches(
+#[utoipa::path(
+    get,
+    path = "/api/v1/repos/{repo}/branches",
+    tag = "branches",
+    operation_id = "list_branches",
+    summary = "Branches and their heads (`reader`)",
+    params(("repo" = String, Path, description = "Repository name")),
+    responses((status = 200, description = "Branches, sorted", body = Vec<crate::openapi::NamedRef>))
+)]
+pub(crate) async fn list_branches(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path(repo): Path<String>,
@@ -555,7 +717,17 @@ async fn list_branches(
     Ok(Json(json!(out)))
 }
 
-async fn create_branch(
+#[utoipa::path(
+    post,
+    path = "/api/v1/repos/{repo}/branches",
+    tag = "branches",
+    operation_id = "create_branch",
+    summary = "Create a branch (`writer`)",
+    params(("repo" = String, Path, description = "Repository name")),
+    request_body = CreateBranch,
+    responses((status = 201, description = "Created", body = crate::openapi::NamedRef))
+)]
+pub(crate) async fn create_branch(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path(repo): Path<String>,
@@ -568,7 +740,16 @@ async fn create_branch(
     Ok(created(json!({"name": b.name, "commit": c.to_string()})))
 }
 
-async fn get_branch(
+#[utoipa::path(
+    get,
+    path = "/api/v1/repos/{repo}/branches/{branch}",
+    tag = "branches",
+    operation_id = "get_branch",
+    summary = "One branch (`reader`)",
+    params(("repo" = String, Path, description = "Repository name"), ("branch" = String, Path, description = "Branch name")),
+    responses((status = 200, description = "The branch", body = crate::openapi::BranchInfo))
+)]
+pub(crate) async fn get_branch(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path((repo, branch)): Path<(String, String)>,
@@ -583,7 +764,16 @@ async fn get_branch(
     })))
 }
 
-async fn delete_branch(
+#[utoipa::path(
+    delete,
+    path = "/api/v1/repos/{repo}/branches/{branch}",
+    tag = "branches",
+    operation_id = "delete_branch",
+    summary = "Delete a branch and its uncommitted changes (`writer`; `maintainer` if protected)",
+    params(("repo" = String, Path, description = "Repository name"), ("branch" = String, Path, description = "Branch name")),
+    responses((status = 204, description = "Deleted"))
+)]
+pub(crate) async fn delete_branch(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path((repo, branch)): Path<(String, String)>,
@@ -593,15 +783,24 @@ async fn delete_branch(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-struct CreateTag {
+pub(crate) struct CreateTag {
     name: String,
     #[serde(rename = "ref")]
     reference: String,
 }
 
-async fn list_tags(
+#[utoipa::path(
+    get,
+    path = "/api/v1/repos/{repo}/tags",
+    tag = "tags",
+    operation_id = "list_tags",
+    summary = "Tags (`reader`)",
+    params(("repo" = String, Path, description = "Repository name")),
+    responses((status = 200, description = "Tags, sorted", body = Vec<crate::openapi::NamedRef>))
+)]
+pub(crate) async fn list_tags(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path(repo): Path<String>,
@@ -615,7 +814,17 @@ async fn list_tags(
     )))
 }
 
-async fn create_tag(
+#[utoipa::path(
+    post,
+    path = "/api/v1/repos/{repo}/tags",
+    tag = "tags",
+    operation_id = "create_tag",
+    summary = "Create a tag (`writer`)",
+    params(("repo" = String, Path, description = "Repository name")),
+    request_body = CreateTag,
+    responses((status = 201, description = "Created", body = crate::openapi::NamedRef))
+)]
+pub(crate) async fn create_tag(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path(repo): Path<String>,
@@ -631,7 +840,16 @@ async fn create_tag(
     Ok(created(json!({"name": b.name, "commit": c.to_string()})))
 }
 
-async fn delete_tag(
+#[utoipa::path(
+    delete,
+    path = "/api/v1/repos/{repo}/tags/{tag}",
+    tag = "tags",
+    operation_id = "delete_tag",
+    summary = "Delete a tag (`maintainer`)",
+    params(("repo" = String, Path, description = "Repository name"), ("tag" = String, Path, description = "Tag name")),
+    responses((status = 204, description = "Deleted"))
+)]
+pub(crate) async fn delete_tag(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path((repo, tag)): Path<(String, String)>,
@@ -643,7 +861,17 @@ async fn delete_tag(
 
 // ---- objects ---------------------------------------------------------------------
 
-async fn put_object(
+#[utoipa::path(
+    put,
+    path = "/api/v1/repos/{repo}/branches/{branch}/objects/{path}",
+    tag = "branches",
+    operation_id = "put_object",
+    summary = "Write an object on a branch, uncommitted (`writer`; `maintainer` if protected)",
+    params(("repo" = String, Path, description = "Repository name"), ("branch" = String, Path, description = "Branch name"), ("path" = String, Path, description = "Object path (may contain `/`)"), ("content-type" = Option<String>, Header, description = "Stored as the object's content type"), ("x-ledge-meta-*" = Option<String>, Header, description = "User metadata: each `x-ledge-meta-<key>` header becomes metadata `<key>`")),
+    request_body(content = Vec<u8>, content_type = "application/octet-stream", description = "The object bytes (streamed)"),
+    responses((status = 201, description = "Written", body = crate::openapi::PathEntry))
+)]
+pub(crate) async fn put_object(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path((repo, branch, path)): Path<(String, String, String)>,
@@ -658,7 +886,16 @@ async fn put_object(
     Ok(created(json!({"path": path, "entry": e})))
 }
 
-async fn delete_object(
+#[utoipa::path(
+    delete,
+    path = "/api/v1/repos/{repo}/branches/{branch}/objects/{path}",
+    tag = "branches",
+    operation_id = "delete_object",
+    summary = "Delete an object on a branch, uncommitted (`writer`; `maintainer` if protected)",
+    params(("repo" = String, Path, description = "Repository name"), ("branch" = String, Path, description = "Branch name"), ("path" = String, Path, description = "Object path (may contain `/`)")),
+    responses((status = 204, description = "Deleted"))
+)]
+pub(crate) async fn delete_object(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path((repo, branch, path)): Path<(String, String, String)>,
@@ -695,7 +932,16 @@ fn entry_headers(e: &Entry) -> HeaderMap {
     h
 }
 
-async fn get_object(
+#[utoipa::path(
+    get,
+    path = "/api/v1/repos/{repo}/refs/{reference}/objects/{path}",
+    tag = "history",
+    operation_id = "get_object",
+    summary = "Read an object (`reader`)",
+    params(("repo" = String, Path, description = "Repository name"), ("reference" = String, Path, description = "Ref expression: branch, tag, commit id or unique prefix, `main~2`, `main^2`"), ("path" = String, Path, description = "Object path (may contain `/`)")),
+    responses((status = 200, description = "The bytes, with `Content-Type`, `ETag` (checksum) and `x-ledge-meta-*` headers", body = Vec<u8>, content_type = "application/octet-stream"))
+)]
+pub(crate) async fn get_object(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path((repo, reference, path)): Path<(String, String, String)>,
@@ -709,7 +955,16 @@ async fn get_object(
     Ok((entry_headers(&entry), Body::from_stream(stream)).into_response())
 }
 
-async fn stat(
+#[utoipa::path(
+    get,
+    path = "/api/v1/repos/{repo}/refs/{reference}/stat/{path}",
+    tag = "history",
+    operation_id = "stat",
+    summary = "An object's entry, without the bytes (`reader`)",
+    params(("repo" = String, Path, description = "Repository name"), ("reference" = String, Path, description = "Ref expression: branch, tag, commit id or unique prefix, `main~2`, `main^2`"), ("path" = String, Path, description = "Object path (may contain `/`)")),
+    responses((status = 200, description = "The entry", body = crate::openapi::PathEntry))
+)]
+pub(crate) async fn stat(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path((repo, reference, path)): Path<(String, String, String)>,
@@ -725,7 +980,17 @@ async fn stat(
     Ok(Json(json!({"path": path, "entry": e})))
 }
 
-async fn upload(
+#[utoipa::path(
+    post,
+    path = "/api/v1/repos/{repo}/uploads",
+    tag = "branches",
+    operation_id = "upload",
+    summary = "Upload bytes for a later commit with `changes` (`writer`)",
+    params(("repo" = String, Path, description = "Repository name"), ("content-type" = Option<String>, Header, description = "Stored as the object's content type"), ("x-ledge-meta-*" = Option<String>, Header, description = "User metadata: each `x-ledge-meta-<key>` header becomes metadata `<key>`")),
+    request_body(content = Vec<u8>, content_type = "application/octet-stream", description = "The object bytes (streamed)"),
+    responses((status = 201, description = "The entry to reference in `changes`", body = crate::openapi::Uploaded))
+)]
+pub(crate) async fn upload(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path(repo): Path<String>,
@@ -742,15 +1007,26 @@ async fn upload(
 
 // ---- history and inspection ---------------------------------------------------------
 
-#[derive(Deserialize)]
-struct Page {
+/// Pagination.
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct Page {
     limit: Option<usize>,
     after: Option<String>,
     #[serde(default)]
     prefix: String,
 }
 
-async fn rev_parse(
+#[utoipa::path(
+    get,
+    path = "/api/v1/repos/{repo}/refs/{reference}",
+    tag = "history",
+    operation_id = "rev_parse",
+    summary = "Resolve a ref expression to a commit (`reader`)",
+    params(("repo" = String, Path, description = "Repository name"), ("reference" = String, Path, description = "Ref expression: branch, tag, commit id or unique prefix, `main~2`, `main^2`")),
+    responses((status = 200, description = "The commit", body = crate::openapi::ResolvedRef))
+)]
+pub(crate) async fn rev_parse(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path((repo, reference)): Path<(String, String)>,
@@ -760,7 +1036,16 @@ async fn rev_parse(
     Ok(Json(json!({"ref": reference, "commit": c.to_string()})))
 }
 
-async fn show_commit(
+#[utoipa::path(
+    get,
+    path = "/api/v1/repos/{repo}/commits/{id}",
+    tag = "history",
+    operation_id = "show_commit",
+    summary = "One commit (`reader`)",
+    params(("repo" = String, Path, description = "Repository name"), ("id" = String, Path, description = "Commit id, unique prefix or ref expression")),
+    responses((status = 200, description = "The commit", body = crate::openapi::Commit))
+)]
+pub(crate) async fn show_commit(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path((repo, id)): Path<(String, String)>,
@@ -771,7 +1056,16 @@ async fn show_commit(
     Ok(Json(commit_json(id, &r.commit_info(id).await?)))
 }
 
-async fn log(
+#[utoipa::path(
+    get,
+    path = "/api/v1/repos/{repo}/refs/{reference}/log",
+    tag = "history",
+    operation_id = "log",
+    summary = "First-parent history, newest first, paginated (`reader`)",
+    params(("repo" = String, Path, description = "Repository name"), ("reference" = String, Path, description = "Ref expression: branch, tag, commit id or unique prefix, `main~2`, `main^2`"), Page),
+    responses((status = 200, description = "A page of commits", body = crate::openapi::LogPage))
+)]
+pub(crate) async fn log(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path((repo, reference)): Path<(String, String)>,
@@ -804,7 +1098,16 @@ async fn log(
     Ok(Json(json!({"commits": page, "next": next})))
 }
 
-async fn tree(
+#[utoipa::path(
+    get,
+    path = "/api/v1/repos/{repo}/refs/{reference}/tree",
+    tag = "history",
+    operation_id = "tree",
+    summary = "Objects under a prefix, paginated; branches include uncommitted changes (`reader`)",
+    params(("repo" = String, Path, description = "Repository name"), ("reference" = String, Path, description = "Ref expression: branch, tag, commit id or unique prefix, `main~2`, `main^2`"), Page),
+    responses((status = 200, description = "A page of entries", body = crate::openapi::TreePage))
+)]
+pub(crate) async fn tree(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path((repo, reference)): Path<(String, String)>,
@@ -831,7 +1134,16 @@ async fn tree(
     Ok(Json(json!({"entries": entries, "next": next})))
 }
 
-async fn status(
+#[utoipa::path(
+    get,
+    path = "/api/v1/repos/{repo}/branches/{branch}/status",
+    tag = "branches",
+    operation_id = "status",
+    summary = "Uncommitted changes on a branch (`reader`)",
+    params(("repo" = String, Path, description = "Repository name"), ("branch" = String, Path, description = "Branch name")),
+    responses((status = 200, description = "Changes", body = Vec<crate::openapi::Change>))
+)]
+pub(crate) async fn status(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path((repo, branch)): Path<(String, String)>,
@@ -843,7 +1155,16 @@ async fn status(
     )))
 }
 
-async fn compare(
+#[utoipa::path(
+    get,
+    path = "/api/v1/repos/{repo}/compare/{spec}",
+    tag = "history",
+    operation_id = "compare",
+    summary = "Committed differences between two refs (`reader`)",
+    params(("repo" = String, Path, description = "Repository name"), ("spec" = String, Path, description = "`<base>...<head>`: two ref expressions")),
+    responses((status = 200, description = "Changes, sorted by path", body = Vec<crate::openapi::Change>))
+)]
+pub(crate) async fn compare(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path((repo, spec)): Path<(String, String)>,
@@ -860,18 +1181,30 @@ async fn compare(
 
 // ---- operations that create commits -------------------------------------------------
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-struct CommitBody {
+pub(crate) struct CommitBody {
     message: String,
     #[serde(default)]
     metadata: BTreeMap<String, String>,
     author: Option<String>,
     /// Present: commit these entries directly (`commit_changes`), bypassing staging.
+    /// Path -> entry (from `uploads`) to commit directly, bypassing staging; `null` deletes the path.
+    #[schema(value_type = Option<BTreeMap<String, crate::openapi::Entry>>)]
     changes: Option<BTreeMap<String, Option<Entry>>>,
 }
 
-async fn commit(
+#[utoipa::path(
+    post,
+    path = "/api/v1/repos/{repo}/branches/{branch}/commits",
+    tag = "branches",
+    operation_id = "commit",
+    summary = "Commit staged changes, or the given `changes` directly (`writer`; `maintainer` if protected)",
+    params(("repo" = String, Path, description = "Repository name"), ("branch" = String, Path, description = "Branch name")),
+    request_body = CommitBody,
+    responses((status = 201, description = "The new commit", body = crate::openapi::Commit))
+)]
+pub(crate) async fn commit(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path((repo, branch)): Path<(String, String)>,
@@ -889,9 +1222,9 @@ async fn commit(
     Ok(created(commit_json(id, &r.commit_info(id).await?)))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-struct MergeBody {
+pub(crate) struct MergeBody {
     source: String,
     #[serde(default)]
     strategy: Option<String>,
@@ -902,7 +1235,17 @@ struct MergeBody {
     author: Option<String>,
 }
 
-async fn merge(
+#[utoipa::path(
+    post,
+    path = "/api/v1/repos/{repo}/branches/{branch}/merge",
+    tag = "branches",
+    operation_id = "merge",
+    summary = "Merge `source` into this branch (`writer`; `maintainer` if protected)",
+    params(("repo" = String, Path, description = "Repository name"), ("branch" = String, Path, description = "Branch name")),
+    request_body = MergeBody,
+    responses((status = 201, description = "The merge commit", body = crate::openapi::Commit))
+)]
+pub(crate) async fn merge(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path((repo, dest)): Path<(String, String)>,
@@ -925,16 +1268,26 @@ async fn merge(
     Ok(created(commit_json(id, &r.commit_info(id).await?)))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-struct ResetBody {
+pub(crate) struct ResetBody {
     path: Option<String>,
     prefix: Option<String>,
     /// Move the branch to this ref and discard uncommitted changes.
     hard: Option<String>,
 }
 
-async fn reset(
+#[utoipa::path(
+    post,
+    path = "/api/v1/repos/{repo}/branches/{branch}/reset",
+    tag = "branches",
+    operation_id = "reset",
+    summary = "Discard uncommitted changes, or move the branch (`hard`) (`writer`; `maintainer` if protected)",
+    params(("repo" = String, Path, description = "Repository name"), ("branch" = String, Path, description = "Branch name")),
+    request_body = ResetBody,
+    responses((status = 200, description = "Done; `commit` is the new head after a hard reset", body = crate::openapi::ResetResult))
+)]
+pub(crate) async fn reset(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path((repo, branch)): Path<(String, String)>,
@@ -965,15 +1318,25 @@ async fn reset(
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-struct RevertBody {
+pub(crate) struct RevertBody {
     commit: String,
     parent: Option<usize>,
     author: Option<String>,
 }
 
-async fn revert(
+#[utoipa::path(
+    post,
+    path = "/api/v1/repos/{repo}/branches/{branch}/revert",
+    tag = "branches",
+    operation_id = "revert",
+    summary = "Commit the inverse of a commit (`writer`; `maintainer` if protected)",
+    params(("repo" = String, Path, description = "Repository name"), ("branch" = String, Path, description = "Branch name")),
+    request_body = RevertBody,
+    responses((status = 201, description = "The revert commit", body = crate::openapi::Commit))
+)]
+pub(crate) async fn revert(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path((repo, branch)): Path<(String, String)>,
@@ -987,9 +1350,9 @@ async fn revert(
 
 // ---- maintenance ---------------------------------------------------------------
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-struct GcBody {
+pub(crate) struct GcBody {
     #[serde(default = "default_grace")]
     grace_seconds: f64,
     #[serde(default = "default_true")]
@@ -1004,7 +1367,17 @@ fn default_true() -> bool {
     true
 }
 
-async fn gc(
+#[utoipa::path(
+    post,
+    path = "/api/v1/repos/{repo}/gc",
+    tag = "maintenance",
+    operation_id = "gc",
+    summary = "Garbage-collect unreferenced data and staging (`admin`); a dry run by default",
+    params(("repo" = String, Path, description = "Repository name")),
+    request_body = GcBody,
+    responses((status = 200, description = "Report", body = crate::openapi::GcReport))
+)]
+pub(crate) async fn gc(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path(repo): Path<String>,

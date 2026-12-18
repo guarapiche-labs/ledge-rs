@@ -1,0 +1,418 @@
+//! The OpenAPI 3.1 document of the HTTP API (#19), generated from the code
+//! with `utoipa` and served unauthenticated at `GET /api/v1/openapi.json`.
+//!
+//! Handlers build their JSON with `json!`, so the response shapes are
+//! described by the types below. `tests/openapi.rs` deserializes real
+//! responses into them with `deny_unknown_fields`, so the document can't
+//! drift from what the server returns, and compares the document with the
+//! committed snapshot `docs/api/openapi.json`.
+
+#![allow(missing_docs, clippy::doc_markdown)] // field docs become the OpenAPI descriptions
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+use utoipa::openapi::response::{Response, ResponseBuilder};
+use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityRequirement, SecurityScheme};
+use utoipa::openapi::{Content, Ref, RefOr};
+use utoipa::{Modify, OpenApi, ToSchema};
+
+use crate::access::{Binding, Role, Subject, SubjectKind};
+
+/// Error slugs (the problem `title`), documented in `docs/errors.md`.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum ErrorKind {
+    NotFound,
+    ObjectNotFound,
+    AlreadyExists,
+    MergeConflict,
+    DirtyBranch,
+    NoChanges,
+    NothingToMerge,
+    BranchProtected,
+    Forbidden,
+    Unauthenticated,
+    InvalidArgument,
+    BadRequestBody,
+    ConcurrentUpdate,
+    StorageError,
+}
+
+/// An error, as RFC 9457 `application/problem+json`.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Problem {
+    /// `https://github.com/gfvioli/ledge-rs/blob/main/docs/errors.md#<title>`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// Stable machine-readable slug.
+    pub title: ErrorKind,
+    /// HTTP status.
+    pub status: u16,
+    /// Human-readable detail.
+    pub detail: String,
+    /// Conflicting paths (`merge-conflict` only).
+    pub paths: Option<Vec<String>>,
+}
+
+/// An object version: where the bytes are and what they are.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Entry {
+    /// Physical key of the data, relative to the repository's storage namespace.
+    pub address: String,
+    pub size: u64,
+    /// Hex BLAKE3 of the content.
+    pub checksum: String,
+    pub content_type: Option<String>,
+    /// Last modification, Unix ms.
+    pub mtime_ms: i64,
+    #[serde(default)]
+    pub metadata: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Commit {
+    /// Hex BLAKE3 id (64 characters); any unique prefix resolves.
+    pub id: String,
+    /// Parents, destination first for merges.
+    pub parents: Vec<String>,
+    pub tree: String,
+    pub generation: u64,
+    pub message: String,
+    /// The authenticated principal that made the commit.
+    pub committer: String,
+    /// Who authored the change (defaults to the committer).
+    pub author: String,
+    /// Unix ms.
+    pub time_ms: i64,
+    pub metadata: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ChangeKind {
+    Added,
+    Removed,
+    Changed,
+}
+
+/// One path that differs between two refs.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Change {
+    pub path: String,
+    pub change: ChangeKind,
+    /// Entry on the left (base) side; absent when added.
+    pub left: Option<Entry>,
+    /// Entry on the right (head) side; absent when removed.
+    pub right: Option<Entry>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RepoInfo {
+    pub name: String,
+    pub default_branch: String,
+    pub created_ms: i64,
+    /// Branch patterns (`*`, `?`) that accept only merges.
+    pub protected_branches: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    pub protected_branches: Vec<String>,
+}
+
+/// A branch or tag and the commit it points to.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NamedRef {
+    pub name: String,
+    pub commit: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BranchInfo {
+    pub name: String,
+    pub commit: String,
+    pub protected: bool,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ResolvedRef {
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub commit: String,
+}
+
+/// A page of first-parent history, newest first.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LogPage {
+    pub commits: Vec<Commit>,
+    /// Pass as `after` for the next page; absent on the last page.
+    pub next: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PathEntry {
+    pub path: String,
+    pub entry: Entry,
+}
+
+/// A page of entries, sorted by path.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TreePage {
+    pub entries: Vec<PathEntry>,
+    /// Pass as `after` for the next page; absent on the last page.
+    pub next: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Uploaded {
+    pub entry: Entry,
+}
+
+/// `reset` result: the new head after a hard reset; empty otherwise.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ResetResult {
+    pub commit: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GcReport {
+    pub dry_run: bool,
+    pub roots: u64,
+    pub commits: u64,
+    pub live_data: u64,
+    pub data_deleted: u64,
+    pub data_bytes_deleted: u64,
+    pub data_kept_young: u64,
+    pub tokens_deleted: u64,
+    pub records_deleted: u64,
+    pub leaves_scanned: u64,
+    pub rescans: u64,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ScopedRole {
+    /// `*` or a repository-name glob.
+    pub scope: String,
+    pub role: Role,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Whoami {
+    pub name: String,
+    pub admin: bool,
+    /// `oidc`, `service` or `anonymous`.
+    pub kind: String,
+    /// Effective bindings, including implicit ones (admin flag, default role).
+    pub roles: Vec<ScopedRole>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KeyInfo {
+    pub id: String,
+    pub created_ms: i64,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PrincipalInfo {
+    pub name: String,
+    pub admin: bool,
+    pub created_ms: i64,
+    pub keys: Vec<KeyInfo>,
+}
+
+/// A new access key. The secret is shown only here.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewKey {
+    pub access_key_id: String,
+    pub secret: String,
+}
+
+/// The API description.
+#[derive(OpenApi)]
+#[openapi(
+    info(
+        title = "ledge",
+        description = "Git-style version control for data lakes: branches, commits, diffs and merges over object storage. Errors are RFC 9457 problem documents; see docs/errors.md. Authorization: ADR 0008.",
+        license(name = "MIT OR Apache-2.0", identifier = "MIT OR Apache-2.0"),
+    ),
+    paths(
+        crate::api::whoami,
+        crate::api::list_principals, crate::api::create_principal, crate::api::get_principal,
+        crate::api::delete_principal, crate::api::create_key, crate::api::delete_key,
+        crate::api::list_access, crate::api::grant_access, crate::api::revoke_access,
+        crate::api::list_repos, crate::api::create_repo, crate::api::get_repo, crate::api::delete_repo,
+        crate::api::get_settings, crate::api::put_settings,
+        crate::api::list_branches, crate::api::create_branch, crate::api::get_branch, crate::api::delete_branch,
+        crate::api::put_object, crate::api::delete_object, crate::api::status,
+        crate::api::commit, crate::api::merge, crate::api::reset, crate::api::revert,
+        crate::api::list_tags, crate::api::create_tag, crate::api::delete_tag,
+        crate::api::rev_parse, crate::api::log, crate::api::tree, crate::api::get_object, crate::api::stat,
+        crate::api::show_commit, crate::api::compare, crate::api::upload, crate::api::gc,
+    ),
+    components(schemas(
+        Problem, ErrorKind, Entry, Commit, Change, ChangeKind, RepoInfo, Settings, NamedRef, BranchInfo,
+        ResolvedRef, LogPage, PathEntry, TreePage, Uploaded, ResetResult, GcReport, ScopedRole, Whoami,
+        KeyInfo, PrincipalInfo, NewKey, Binding, Subject, SubjectKind, Role,
+    )),
+    modifiers(&Security, &ErrorResponses),
+    tags(
+        (name = "identity", description = "Who is calling"),
+        (name = "principals", description = "Service principals and access keys (global admins)"),
+        (name = "access", description = "Role bindings (global admins; ADR 0008)"),
+        (name = "repositories", description = "Repositories and their settings"),
+        (name = "branches", description = "Branches, writes, commits, merges"),
+        (name = "tags", description = "Tags"),
+        (name = "history", description = "Reading refs, history, trees and objects"),
+        (name = "maintenance", description = "Garbage collection"),
+    ),
+)]
+pub struct ApiDoc;
+
+/// The document as pretty-printed JSON (what is served and committed).
+///
+/// # Panics
+/// Never in practice: the document is plain data and always serializes.
+#[must_use]
+pub fn json() -> String {
+    ApiDoc::openapi()
+        .to_pretty_json()
+        .expect("the OpenAPI document serializes")
+}
+
+struct Security;
+
+impl Modify for Security {
+    fn modify(&self, api: &mut utoipa::openapi::OpenApi) {
+        let c = api.components.get_or_insert_with(Default::default);
+        c.add_security_scheme(
+            "bearer",
+            SecurityScheme::Http(
+                HttpBuilder::new()
+                    .scheme(HttpAuthScheme::Bearer)
+                    .bearer_format("JWT")
+                    .description(Some("An OIDC token from a trusted issuer"))
+                    .build(),
+            ),
+        );
+        c.add_security_scheme(
+            "accessKey",
+            SecurityScheme::Http(
+                HttpBuilder::new()
+                    .scheme(HttpAuthScheme::Basic)
+                    .description(Some("A service principal's access key id and secret"))
+                    .build(),
+            ),
+        );
+        api.security = Some(vec![
+            SecurityRequirement::new("bearer", Vec::<String>::new()),
+            SecurityRequirement::new("accessKey", Vec::<String>::new()),
+        ]);
+    }
+}
+
+fn problem(description: &str) -> Response {
+    ResponseBuilder::new()
+        .description(description)
+        .content(
+            "application/problem+json",
+            Content::new(Some(RefOr::Ref(Ref::from_schema_name("Problem")))),
+        )
+        .build()
+}
+
+/// Shared error responses, referenced from every operation that lacks its own.
+struct ErrorResponses;
+
+impl Modify for ErrorResponses {
+    fn modify(&self, api: &mut utoipa::openapi::OpenApi) {
+        let common = [
+            (
+                "400",
+                "BadRequest",
+                "`bad-request-body`: the request body stream failed",
+            ),
+            (
+                "401",
+                "Unauthenticated",
+                "`unauthenticated`: missing or invalid credentials",
+            ),
+            (
+                "403",
+                "Forbidden",
+                "`forbidden`: the caller's role is too low (ADR 0008), or `branch-protected`",
+            ),
+            (
+                "404",
+                "NotFound",
+                "`not-found` / `object-not-found`. Also returned for repositories the caller has no role in",
+            ),
+            (
+                "409",
+                "Conflict",
+                "`already-exists`, `merge-conflict` (with `paths`), `dirty-branch`, `no-changes` or `nothing-to-merge`",
+            ),
+            (
+                "422",
+                "InvalidArgument",
+                "`invalid-argument`: malformed name, path, ref or field",
+            ),
+            (
+                "502",
+                "StorageError",
+                "`storage-error`: object storage failed",
+            ),
+            (
+                "503",
+                "ConcurrentUpdate",
+                "`concurrent-update`: lost a race; retry (see `Retry-After`)",
+            ),
+        ];
+        let c = api.components.get_or_insert_with(Default::default);
+        for (_, name, desc) in common {
+            c.responses.insert(name.to_owned(), RefOr::T(problem(desc)));
+        }
+        for item in api.paths.paths.values_mut() {
+            for (is_get, op) in [
+                (true, &mut item.get),
+                (false, &mut item.put),
+                (false, &mut item.post),
+                (false, &mut item.delete),
+            ] {
+                let Some(op) = op else { continue };
+                for (code, name, _) in common {
+                    // reads don't send bodies or conflict
+                    if is_get && (code == "400" || code == "409") {
+                        continue;
+                    }
+                    op.responses
+                        .responses
+                        .entry(code.to_owned())
+                        .or_insert_with(|| {
+                            RefOr::Ref(Ref::new(format!("#/components/responses/{name}")))
+                        });
+                }
+            }
+        }
+    }
+}
