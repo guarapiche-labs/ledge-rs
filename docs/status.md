@@ -1,7 +1,7 @@
 # Project status and plan
 
 **Read this first** when starting a new session, then [AGENTS.md](../AGENTS.md) and [CLEAN_ROOM.md](../CLEAN_ROOM.md).
-Last updated: 2026-12-18 (end of session 2).
+Last updated: 2026-12-18 (end of session 2; RBAC, storage guide, CI fixes, OpenAPI).
 
 **The backlog lives in [GitHub Issues](https://github.com/gfvioli/ledge-rs/issues)** (labels for priority, size and area; milestones for the roadmap). This file holds the narrative: state, decisions, working rules and session logs. See section 4.
 
@@ -13,18 +13,18 @@ ledge-rs is a clean-room, permissively licensed (MIT OR Apache-2.0) reimplementa
 | --- | --- | --- |
 | Core data model | Done, measured | [design 0001](design/0001-core-data-model.md), [findings](verification/2026-12-17-core-prototype.md) |
 | Core features | branches, tags, staging, commit, `commit_changes` (batch), diff, 3-way merge (fail/source-wins/dest-wins), ref expressions (`~N`, `^N`, id prefixes), reset / reset --hard / revert, author vs committer, branch protection, streaming I/O, GC of data and staging tokens | `crates/ledge-rs-core` |
-| Stores | S3 (AWS, RustFS), local directory with CAS (`LocalStore`), in-memory | `location::parse` |
+| Stores | S3 (AWS, RustFS), local directory with CAS (`LocalStore`), in-memory. **No Azure yet** (#81) | `location::parse` |
 | CLI `ledge` | git-style commands, `--json`, embedded or `LEDGE_REPO=https://server/<repo>` | `crates/ledge-rs-cli` |
-| Service `ledge-server` | git-style REST API, RFC 9457 errors, OIDC + service principals with access keys, admin role, metrics, probes | [design 0002](design/0002-service.md), [errors](errors.md) |
+| Service `ledge-server` | git-style REST API, RFC 9457 errors, OIDC + service principals with access keys, **RBAC** (reader/writer/maintainer/admin per repository, `ledge access`), OpenAPI 3.1 at `/api/v1/openapi.json` (#87, in review), metrics, probes | [design 0002](design/0002-service.md), [ADR 0008](adr/0008-rbac-roles-and-scopes.md), [errors](errors.md), [openapi.json](api/openapi.json) |
 | Public APIs | `Repo` trait, with an embedded and an HTTP backend; Rust `ledge-rs-client`; Python `ledgers` (`Repository` and `Catalog`: `in_memory`/`local`/`s3`/`connect`) | conformance suite: `crates/ledge-rs-client/tests/conformance.rs`; demo `examples/python/demo.py` |
 | Web UI | read-only: browse, git-style and row-level diffs, file history, SQL (DataFusion); `/ui` on the server, `ledge ui` locally | [design 0003](design/0003-web-ui.md), `crates/ledge-rs-ui` |
-| Security designs | storage protection and RBAC plan (drafts) | [0004](design/0004-storage-protection.md), [0005](design/0005-rbac.md) |
+| Security | RBAC implemented (ADR 0008); storage-protection guide for AWS ([securing-storage](securing-storage.md)); still to do: fsck #35, Object Lock #36, signed commits #31, OIDC groups #29, UI writes #30 | [0004](design/0004-storage-protection.md), [0005](design/0005-rbac.md) |
 | Packaging | distroless image `ghcr.io/gfvioli/ledge-rs` (amd64+arm64, SBOM, provenance), Helm chart `deploy/helm/ledge`, kind e2e in CI | [deploying](deploying.md), `.github/workflows/k8s.yml` |
 | Clean-room wall | enforced for pi, Claude Code, Antigravity, git hooks and CI | [CLEAN_ROOM.md](../CLEAN_ROOM.md) |
 
 **Milestone 1** (core + Rust/Python APIs): done, except that the demo moved to the integration repos.
 
-**Service plan steps 1–5:** done. The OpenAPI document is still pending.
+**Service plan steps 1–5:** done. The OpenAPI document is in review (#87).
 
 ## 2. Decisions so far
 
@@ -76,12 +76,20 @@ Gian reprioritised at the start: **web UI and a Python demo first**, then **stor
 | PR | What | State |
 | --- | --- | --- |
 | #15 | Multi-repository catalogs and the Python demo | merged |
-| #16 (stacked on #15) | Web UI, plus a build fix | merged into `feat/catalog-demo` by mistake (stacked base); **re-landed as #18** |
-| #17 | Design drafts 0004 (storage protection) and 0005 (RBAC), and the session-2 status | merged |
-| #18 | #16 replayed onto `main`, unchanged | open |
-| (backlog PR) | Backlog moved to GitHub Issues; issue templates; working rules 4 and 8 | open |
+| #16 → #18 | Web UI (+ build fix). #16 merged into its stacked base by mistake; **re-landed as #18** | merged |
+| #17 | Design drafts 0004 (storage protection) and 0005 (RBAC) | merged |
+| #75 | Backlog moved to GitHub Issues; issue templates; working rules 4 and 8 | merged |
+| #76 | RBAC and storage protection move to v0.1 | merged |
+| #77 | Image license label `MIT OR Apache-2.0` (#22) | merged |
+| #78 | [ADR 0008](adr/0008-rbac-roles-and-scopes.md): RBAC roles and scopes (#27) | merged |
+| #79 | **RBAC** (#28) | merged |
+| #82 | [Securing the storage](securing-storage.md) guide (#33) | merged |
+| #85 | CI: cached dependency layer (cargo-chef), `ci` profile, skip docs-only pushes (#83) | open |
+| #86 | CI: ADRs marked Accepted automatically on approval (#84) | open |
+| #87 | **OpenAPI 3.1** document (#19) | open |
+| (this PR) | Status for the end of session 2 | open |
 
-**Backlog migration:** 17 labels (`P1`–`P3`, `size: S/M/L`, `area: …`, `decision`, `epic`), 4 milestones (v0.1–v0.4+), 53 issues (#19–#71) and 3 epics (#72–#74).
+**Backlog migration:** 17 labels (`P1`–`P3`, `size: S/M/L`, `area: …`, `decision`, `epic`), 4 milestones (v0.1–v0.4+), 53 issues (#19–#71) and 3 epics (#72–#74), later turned into GitHub **sub-issues**. New issues filed during the session: #80 (client error prefix), #81 (Azure storage), #83 (CI build time), #84 (ADR automation).
 
 ### What was built
 
@@ -138,6 +146,23 @@ Gian reprioritised at the start: **web UI and a Python demo first**, then **stor
   - merging into protected branches requires maintainer (the hook for pull requests);
   - six steps and four open questions.
 
+**RBAC (#78, #79; [ADR 0008](adr/0008-rbac-roles-and-scopes.md))**
+- **Roles** `reader` < `writer` < `maintainer` < `admin`, bound to users, OIDC groups (claim read in #29) or service principals, at `*` or a repository glob. Highest match wins; no deny rules.
+- **No binding, no access:** unreadable repositories are hidden (filtered lists, 404). `writer` changes unprotected branches; `maintainer` also acts on protected ones; `admin` handles settings, GC and deletion. **Global** admins (admin flag, bootstrap admin, `LEDGE_ADMINS`, or `admin` at `*`) manage principals and bindings and create repositories. A scoped `admin` creates matching repositories.
+- `ledge access list | grant <role> <subject> --scope <glob> | revoke <id>`, `/api/v1/access`, `whoami` shows roles, `LEDGE_DEFAULT_ROLE` (chart `auth.defaultRole`).
+- **Tests:** every route × six callers, and a guard that fails when a route in `api.rs` has no row (it caught `/repos` during development). A mutation test (one check removed) confirmed the matrix catches it.
+- **Web UI:** shows only readable repositories; sessions re-check the principal on every request.
+
+**Storage protection ([securing-storage.md](securing-storage.md), #82)**
+- AWS checklist and policies: deny-all-but-ledge bucket policy, ledge-only KMS key, SCP, IRSA trust, versioning and lifecycle, cross-account replication, a Terraform sketch.
+- Found: **ledge has no Azure support** (#81, P1, v0.1). The Azure setup is described for when it lands.
+- Object Lock is deferred to #36 for validation. Design 0004 was corrected: default retention keeps old versions of mutable keys; it doesn't block overwrites.
+
+**CI and process**
+- **Image builds (#85):** since DataFusion, builds took about 33 min and every `main` run was cancelled by the next merge, so no image was published after #18. Fix: a cargo-chef dependency layer, a `ci` cargo profile (no LTO) for PR and `main` images (tags keep `release`), and no image builds for docs-only pushes. Locally, a warm rebuild went from a full rebuild to **2m15s**.
+- **ADR automation (#86):** approving a PR that changes a *Proposed* ADR marks it *Accepted (date, approver; #PR)* and updates the index; if the PR is merged first, the same commit lands on `main`. Approvers: variable `ADR_APPROVERS` (default `gfvioli`).
+- **OpenAPI (#87):** `utoipa`, 39 operations, problem+json errors with the `errors.md` slugs, security schemes. A snapshot in `docs/api/openapi.json` that tests keep current. Response shapes are documented as types that real responses are tested against (`deny_unknown_fields`).
+
 ### Decisions
 
 - **Demo:** marimo (Jupyter version in the backlog). "Approve" is a notebook button until real pull requests exist.
@@ -146,12 +171,17 @@ Gian reprioritised at the start: **web UI and a Python demo first**, then **stor
   - **read-only** until RBAC and CSRF tokens exist;
   - the server serves it by default (`LEDGE_UI=true`).
 - **SQL engine:** DataFusion. It is heavy to build but light to run, and it is the route to Delta (delta-rs is built on it) and Iceberg (iceberg-rust integrates with it). It stays behind the `sql` feature. See the comparison in the session discussion and the #16 description.
-- **Storage access:** only ledge's identity talks to storage. Attribution is ledge's job, which makes **RBAC and storage protection P1**.
+- **Storage access:** only ledge's identity talks to storage. Attribution is ledge's job, which makes **RBAC and storage protection P1**, and both are in **v0.1** (due **2027-01-31**).
+- **RBAC** (ADR 0008, from Gian's answers): fixed roles; no path-level reads in v0.1; no anonymous access; pull requests after RBAC. Branch-protection patterns stay `admin`-only (otherwise a maintainer could unprotect `main`). The CLI flag is `--scope`, because `--repo` is global.
+- **ADRs** are written as *Proposed* and accepted by approval (automation in #86), never by hand.
+- **Images:** `main` images are built without LTO; tagged releases are fully optimised.
+- **OpenAPI:** documented response types plus a deserialization test, instead of rewriting handlers to typed responses (possible later).
 
 ### Open questions for Gian
 
-- The four RBAC questions at the end of [0005](design/0005-rbac.md), now issue #27.
-- ~~Backlog tracking~~: decided. GitHub Issues + milestones (a Project board is pending, see section 4); `status.md` keeps the narrative.
+- ~~RBAC questions~~: answered (ADR 0008).
+- ~~Backlog tracking~~: decided. GitHub Issues, milestones and the planning board; `status.md` keeps the narrative.
+- Still open: org and going public (#24), publishing and first version (#25), presigned URLs (#26), legal review (#69). Is v0.1 too full for 2027-01-31? (26+ issues, including Azure #81.)
 
 ## 4. Backlog and roadmap: GitHub
 
@@ -165,7 +195,7 @@ Everything planned is an issue. Useful views:
 
 | Milestone | Theme | Highlights |
 | --- | --- | --- |
-| [v0.1 public](https://github.com/gfvioli/ledge-rs/milestone/1) | Ship it, securely | **RBAC #72** (steps #27–#31) and **storage protection #73** (#33–#36, #64, signing #31), OpenAPI #19, OIDC in k8s #20, release process #21, org/public #24, publishing #25, legal review #69, onboard Mack #68 |
+| [v0.1 public](https://github.com/gfvioli/ledge-rs/milestone/1) (due **2027-01-31**) | Ship it, securely | **RBAC #72** (done: #27, #28; next: #29–#31) and **storage protection #73** (done: #33; next: #34–#36, #64, signing #31), **Azure #81**, OpenAPI #19 (in review), CI #83/#84 (in review), OIDC in k8s #20, release process #21, org/public #24, publishing #25, legal review #69, onboard Mack #68 |
 | [v0.2 real-world data](https://github.com/gfvioli/ledge-rs/milestone/2) | Scale | presigned reads #42, compaction #39, retention and node GC #37 #38, pull requests #43, `ledge login` #44, observability #60, UI follow-ups #74 |
 | [v0.3 ecosystem](https://github.com/gfvioli/ledge-rs/milestone/3) | Plug into tools | S3 gateway #53, `object_store` adapter #55, async Python #57, load test #63 |
 | [v0.4+ compatibility and UX](https://github.com/gfvioli/ledge-rs/milestone/4) | Compatibility | lakeFS REST subset #54, hooks #46, Delta/Iceberg #56, finer RBAC scopes #32 |
@@ -174,6 +204,10 @@ The session-1 plan items are now issues: (a) OpenAPI #19, (b) OIDC in Kubernetes
 
 **Decided 2026-12-18:** RBAC and storage protection are part of **v0.1**: the first public release ships with access control and a storage-protection story. Branch- and path-level scopes (#32) stay in v0.4+.
 
-**Next session (suggested):** the decision issues (#24, #25, #27), then RBAC 1 → 2 (#27, #28) and the storage guide #33.
+**Next session (suggested):** merge #85–#87 (check that `main` publishes an image and #77's label check passes); decision issues #24 / #25; then RBAC 3 (#29, OIDC groups), Azure storage (#81), `ledge fsck` (#35), signed commits (#31). Mack can take the good first issues and #20.
 
-**Project board:** ["ledge-rs planning"](https://github.com/users/gfvioli/projects) (created by Gian). GitHub Apps can't access Projects owned by a personal account, so the bot can't add or update items. How issues get onto the board is still open: the project's *Auto-add* workflow, Gian's own `gh` token with the `project` scope, or moving the project to an organization (#24).
+**Project board:** [ledge-rs planning](https://github.com/users/gfvioli/projects/1) (private; views Backlog, Board, Current iteration, Roadmap, My items). Conventions:
+- **Labels are the source of truth.** The board's *Priority* (P1/P2/P3) and *Size* (S/M/L) fields mirror the `P*` and `size: *` labels. *Target date* mirrors the milestone due date (v0.1: **2027-01-31**).
+- **Epics use GitHub sub-issues** (#72 RBAC, #73 storage protection, #74 UI follow-ups), so the board shows *Parent issue* and *Sub-issues progress*. A sub-issue has one parent: #31 sits under #73 and #30 under #72, with cross-links in the epic bodies.
+- **Automation:** the project's workflows auto-add the repo's issues and PRs, set Status on close and merge, and add sub-issues.
+- **Agents:** the bot (GitHub App) can't access personal-account Projects. Board fields are set with Gian's `gh` login (`project` scope), only for board metadata; PRs, issues and labels stay with the bot. When starting an issue: assign it and set *In progress*. When filing one: set Priority, Size and Target date to match.
