@@ -23,9 +23,14 @@ on:
 permissions:
   contents: read
 
+# Pull requests: a new push cancels the running check. main and tags: never
+# cancel a running publish. It is the only run that exports the build cache,
+# and merges often come faster than a cold build (~45 min), so cancelling
+# meant no image was ever published. GitHub keeps one run pending per group
+# and replaces it with newer pushes, so main still ends on the latest commit.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   IMAGE: ghcr.io/${{ github.repository }}
