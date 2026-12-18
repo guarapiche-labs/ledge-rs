@@ -60,8 +60,8 @@ for _ in $(seq 1 30); do curl -sf localhost:18080/readyz >/dev/null && break; sl
 "$LEDGE" merge run-1 main
 test "$("$LEDGE" cat main out/2026/part-0.csv)" = "$(printf 'a,b\n1,2\n')"
 log="$("$LEDGE" log run-1 -n 1)"
-echo "$log" | grep -q "Author: alice@example.com"
-echo "$log" | grep -q "Commit: ci"
+grep -q "Author: alice@example.com" <<<"$log"
+grep -q "Commit: ci" <<<"$log"
 "$LEDGE" --json log -n 5 | python3 -c 'import json,sys; c=json.load(sys.stdin); assert len(c[0]["commit"]["parents"]) == 2, c'
 
 step "garbage collection CronJob (as admin)"
@@ -80,7 +80,10 @@ step "metrics"
 kubectl port-forward svc/ledge 19090:9090 >/dev/null 2>&1 &
 mpf=$!
 sleep 2
-curl -sf localhost:19090/metrics | grep -q 'ledge_http_requests_total'
+# Not `curl | grep -q`: grep exits at the first match, curl then fails writing
+# to the closed pipe (exit 23), and pipefail turns that into a failure.
+curl -sf localhost:19090/metrics -o /tmp/metrics.txt
+grep -q 'ledge_http_requests_total' /tmp/metrics.txt
 kill $mpf
 
 step "PASS"
