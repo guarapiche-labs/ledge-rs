@@ -84,10 +84,10 @@ Gian reprioritised at the start: **web UI and a Python demo first**, then **stor
 | #78 | [ADR 0008](adr/0008-rbac-roles-and-scopes.md): RBAC roles and scopes (#27) | merged |
 | #79 | **RBAC** (#28) | merged |
 | #82 | [Securing the storage](securing-storage.md) guide (#33) | merged |
-| #85 | CI: cached dependency layer (cargo-chef), `ci` profile, skip docs-only pushes (#83) | open |
-| #86 | CI: ADRs marked Accepted automatically on approval (#84) | open |
-| #87 | **OpenAPI 3.1** document (#19) | open |
-| (this PR) | Status for the end of session 2 | open |
+| #85 | CI: cached dependency layer (cargo-chef), `ci` profile, skip docs-only pushes (#83) | merged |
+| #86 | CI: ADRs marked Accepted automatically on approval (#84) | merged |
+| #87 | **OpenAPI 3.1** document (#19) | merged |
+| #88 | Status for the end of session 2 | merged |
 | #90 | Quickstart (`docs/quickstart.md`) and Python dependency management (`demo` extra, `dev` group, `uv.lock`) (#89, #93) | merged |
 | #92 | Storage isolation levels A/B/C (dedicated account, container/bucket, prefix) (#91) | merged |
 | #94 | ADRs vs design notes, written down | merged |
