@@ -246,4 +246,29 @@ fn remote_repository_over_http() {
         .args(["branch"])
         .assert()
         .failure(); // no credentials
+
+    // role bindings (ADR 0008)
+    let granted = out(ledge(&[
+        "--json",
+        "access",
+        "grant",
+        "writer",
+        "service:ci",
+        "--scope",
+        "remote-*",
+    ]));
+    let id = serde_json::from_str::<serde_json::Value>(&granted).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let listed = out(ledge(&["access", "list"]));
+    assert!(
+        listed.contains(&format!("{id}\twriter\tservice:ci\tremote-*")),
+        "{listed}"
+    );
+    let bad = ledge(&["access", "grant", "writer", "robot", "--scope", "x"]).failure();
+    let err = String::from_utf8_lossy(&bad.get_output().stderr).into_owned();
+    assert!(err.contains("subject must be"), "{err}");
+    out(ledge(&["access", "revoke", &id]));
+    assert_eq!(out(ledge(&["access", "list"])), "");
 }

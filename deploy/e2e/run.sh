@@ -41,6 +41,8 @@ CI_SECRET="$(printf '%s' "$key" | python3 -c 'import json,sys; print(json.load(s
 
 step "run-branch workflow as ci"
 "$LEDGE" init
+if LEDGE_ACCESS_KEY_ID="$CI_ID" LEDGE_SECRET_ACCESS_KEY="$CI_SECRET" "$LEDGE" branch; then echo "FAIL: ci has no role yet"; exit 1; fi
+"$LEDGE" access grant maintainer service:ci --scope e2e   # RBAC (ADR 0008): ci merges into protected main
 export LEDGE_ACCESS_KEY_ID="$CI_ID" LEDGE_SECRET_ACCESS_KEY="$CI_SECRET"
 "$LEDGE" branch run-1
 printf 'a,b\n1,2\n' | "$LEDGE" put run-1 - out/2026/part-0.csv --content-type text/csv

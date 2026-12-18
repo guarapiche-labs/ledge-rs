@@ -46,6 +46,10 @@ struct Args {
     /// OIDC principal names that are admins (comma-separated in the env var).
     #[arg(long, env = "LEDGE_ADMINS", value_delimiter = ',')]
     admins: Vec<String>,
+    /// Role every authenticated principal has in every repository (`reader`,
+    /// `writer`, `maintainer`, `admin`). Unset: only explicit bindings (ADR 0008).
+    #[arg(long, env = "LEDGE_DEFAULT_ROLE")]
+    default_role: Option<ledge_rs_server::access::Role>,
     /// Name of the bootstrap admin service principal.
     #[arg(long, env = "LEDGE_BOOTSTRAP_ADMIN_NAME", default_value = "admin")]
     bootstrap_admin_name: String,
@@ -121,11 +125,15 @@ async fn auth_on(
         return Err("auth is on, but there is no OIDC issuer, no bootstrap admin and no service principal: nobody could ever log in".into());
     }
     tracing::info!(oidc_issuers = ?args.oidc_issuers, admins = ?args.admins, "authentication enabled");
-    Ok(AuthMode::Enforced(Arc::new(Authenticator::new(
-        principals,
-        oidc,
-        args.admins.iter().cloned().collect(),
-    ))))
+    let mut auth = Authenticator::new(principals, oidc, args.admins.iter().cloned().collect());
+    auth.access.set_default_role(args.default_role);
+    if let Some(r) = args.default_role {
+        tracing::warn!(
+            role = r.as_str(),
+            "LEDGE_DEFAULT_ROLE: every authenticated principal has this role in every repository"
+        );
+    }
+    Ok(AuthMode::Enforced(Arc::new(auth)))
 }
 
 async fn shutdown_signal() {

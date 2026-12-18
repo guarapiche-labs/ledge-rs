@@ -57,6 +57,9 @@ spec:
             {{- with .Values.auth.admins }}
             - {name: LEDGE_ADMINS, value: {{ join "," . | quote }}}
             {{- end }}
+            {{- with .Values.auth.defaultRole }}
+            - {name: LEDGE_DEFAULT_ROLE, value: {{ . | quote }}}
+            {{- end }}
             {{- with .Values.auth.bootstrapAdmin.existingSecret }}
             - {name: LEDGE_BOOTSTRAP_ADMIN_NAME, value: {{ $.Values.auth.bootstrapAdmin.name | quote }}}
             - name: LEDGE_BOOTSTRAP_ADMIN_KEY_ID

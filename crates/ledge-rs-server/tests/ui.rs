@@ -178,3 +178,76 @@ async fn sessions_gate_the_ui_when_auth_is_on() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
 }
+
+async fn sign_in(c: &Client, base: &str, id: &str, secret: &str) -> String {
+    let res = c
+        .post(format!("{base}/ui/login"))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(format!("access_key_id={id}&secret={secret}&next=%2Fui"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let cookie = res.headers()["set-cookie"].to_str().unwrap();
+    cookie.split(';').next().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn ui_shows_only_readable_repositories() {
+    use ledge_rs_server::access::{Role, Subject, SubjectKind};
+    let (base, state) = start(true).await;
+    let AuthMode::Enforced(auth) = &state.auth else {
+        unreachable!()
+    };
+    auth.principals.create("viewer", false).await.unwrap();
+    let key = auth.principals.create_key("viewer").await.unwrap();
+    let c = http();
+    let session = sign_in(&c, &base, &key.access_key_id, &key.secret).await;
+    let get = |path: &'static str| {
+        let c = c.clone();
+        let base = base.clone();
+        let session = session.clone();
+        async move {
+            let res = c
+                .get(format!("{base}{path}"))
+                .header("cookie", session)
+                .send()
+                .await
+                .unwrap();
+            (res.status(), res.text().await.unwrap())
+        }
+    };
+
+    // no role: the repository is invisible
+    let (st, home) = get("/ui").await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(!home.contains("/ui/r/silver"), "listed without a role");
+    assert_eq!(get("/ui/r/silver").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(
+        get("/ui/r/silver/raw?ref=dev&path=people.csv").await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    // reader: visible (the session picks up new bindings without signing in again)
+    auth.access
+        .grant(
+            Subject {
+                kind: SubjectKind::Service,
+                name: "viewer".into(),
+            },
+            Role::Reader,
+            "silver",
+            "test",
+        )
+        .await
+        .unwrap();
+    assert!(get("/ui").await.1.contains("/ui/r/silver"));
+    assert_eq!(
+        get("/ui/r/silver/compare?base=main&head=dev").await.0,
+        StatusCode::OK
+    );
+
+    // a deleted principal's session stops working at once
+    auth.principals.delete("viewer").await.unwrap();
+    assert_eq!(get("/ui/r/silver").await.0, StatusCode::SEE_OTHER);
+}

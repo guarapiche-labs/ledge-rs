@@ -208,7 +208,8 @@ async fn service_principals_and_admin_gating() {
         .await;
     assert_eq!(
         me,
-        json!({"name": "admin", "admin": true, "kind": "service"})
+        json!({"name": "admin", "admin": true, "kind": "service",
+               "roles": [{"scope": "*", "role": "admin"}]})
     );
 
     // admin creates a non-admin CI identity with a key
@@ -248,18 +249,54 @@ async fn service_principals_and_admin_gating() {
         "secrets are never listed"
     );
 
-    // ci works with data and is recorded as committer...
-    assert_eq!(
-        e.call(
+    // ci has no role anywhere yet: it can't create repositories, and can't see lake1
+    let (st, _) = e
+        .call(
             reqwest::Method::POST,
             "/api/v1/repos",
             Some(&ci),
-            Some(json!({"name": "lake1"}))
+            Some(json!({"name": "lake1"})),
         )
-        .await
-        .0,
-        StatusCode::CREATED
+        .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = e
+        .call(
+            reqwest::Method::POST,
+            "/api/v1/repos",
+            Some(&admin),
+            Some(json!({"name": "lake1"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let (st, _) = e
+        .call(reqwest::Method::GET, "/api/v1/repos/lake1", Some(&ci), None)
+        .await;
+    assert_eq!(
+        st,
+        StatusCode::NOT_FOUND,
+        "unreadable repositories are hidden"
     );
+    let (_, listed) = e
+        .call(reqwest::Method::GET, "/api/v1/repos", Some(&ci), None)
+        .await;
+    assert_eq!(listed, json!([]));
+
+    // the admin grants ci `writer` on lake1
+    let (st, grant) = e
+        .call(
+            reqwest::Method::POST,
+            "/api/v1/access",
+            Some(&admin),
+            Some(json!({"subject": {"kind": "service", "name": "ci"}, "role": "writer", "scope": "lake1"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{grant}");
+    let (_, listed) = e
+        .call(reqwest::Method::GET, "/api/v1/repos", Some(&ci), None)
+        .await;
+    assert_eq!(listed, json!(["lake1"]));
+
+    // ci works with data and is recorded as committer...
     e.call(
         reqwest::Method::POST,
         "/api/v1/repos/lake1/branches",
@@ -301,6 +338,12 @@ async fn service_principals_and_admin_gating() {
             Some(json!({"name": "evil", "admin": true})),
         ),
         (reqwest::Method::POST, "/api/v1/principals/ci/keys", None),
+        (reqwest::Method::GET, "/api/v1/access", None),
+        (
+            reqwest::Method::POST,
+            "/api/v1/access",
+            Some(json!({"subject": {"kind": "service", "name": "ci"}, "role": "admin"})),
+        ),
         (
             reqwest::Method::PUT,
             "/api/v1/repos/lake1/settings",
@@ -364,7 +407,8 @@ async fn oidc_tokens() {
     assert_eq!(st, StatusCode::OK, "{me}");
     assert_eq!(
         me,
-        json!({"name": "alice@example.com", "admin": true, "kind": "oidc"})
+        json!({"name": "alice@example.com", "admin": true, "kind": "oidc",
+               "roles": [{"scope": "*", "role": "admin"}]})
     );
     let bob = bearer(token(
         &e.issuer,

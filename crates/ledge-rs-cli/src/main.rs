@@ -155,6 +155,14 @@ enum Cmd {
         #[command(subcommand)]
         action: Option<ProtectAction>,
     },
+    /// Role bindings on a ledge-server (global admins): who may do what where (ADR 0008).
+    Access {
+        /// Server URL; defaults to `--repo` without its last segment.
+        #[arg(long, env = "LEDGE_SERVER")]
+        server: Option<String>,
+        #[command(subcommand)]
+        action: AccessAction,
+    },
     /// Serve the web UI for `--repo`: one repository, or a catalog of them
     /// (a directory or bucket prefix with `repos/<name>/`, as ledge-server uses).
     Ui {
@@ -171,6 +179,24 @@ enum Cmd {
         #[arg(long)]
         delete: bool,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum AccessAction {
+    /// List bindings.
+    List,
+    /// Grant a role: `ledge access grant writer service:ci --scope 'bronze-*'`.
+    Grant {
+        /// `reader`, `writer`, `maintainer` or `admin`.
+        role: String,
+        /// `user:<name>`, `group:<name>` or `service:<name>`.
+        subject: String,
+        /// Repository name or glob (default: every repository).
+        #[arg(long, default_value = "*")]
+        scope: String,
+    },
+    /// Revoke a binding by id.
+    Revoke { id: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -416,10 +442,80 @@ async fn serve_ui(cli: &Cli, listen: std::net::SocketAddr) -> Result<(), Failure
     Ok(())
 }
 
+async fn access(cli: &Cli, server: Option<&str>, action: &AccessAction) -> Result<(), Failure> {
+    let base = match server {
+        Some(s) => s.trim_end_matches('/').to_owned(),
+        None if cli.repo.starts_with("http://") || cli.repo.starts_with("https://") => cli
+            .repo
+            .trim_end_matches('/')
+            .rsplit_once('/')
+            .map(|(b, _)| b.to_owned())
+            .ok_or_else(|| format!("expected <server URL>/<repository>, got {}", cli.repo))?,
+        None => {
+            return Err(
+                "`ledge access` needs a ledge-server: pass --server or LEDGE_SERVER"
+                    .to_owned()
+                    .into(),
+            );
+        }
+    };
+    let client = Client::new(&base, Credentials::from_env())?;
+    match action {
+        AccessAction::List => {
+            let v = client.list_access().await?;
+            if cli.json {
+                println!("{v}");
+            } else {
+                for b in v.as_array().into_iter().flatten() {
+                    println!(
+                        "{}\t{}\t{}:{}\t{}",
+                        b["id"].as_str().unwrap_or(""),
+                        b["role"].as_str().unwrap_or(""),
+                        b["subject"]["kind"].as_str().unwrap_or(""),
+                        b["subject"]["name"].as_str().unwrap_or(""),
+                        b["scope"].as_str().unwrap_or(""),
+                    );
+                }
+            }
+        }
+        AccessAction::Grant {
+            role,
+            subject,
+            scope,
+        } => {
+            let (kind, name) = subject
+                .split_once(':')
+                .filter(|(k, n)| ["user", "group", "service"].contains(k) && !n.is_empty())
+                .ok_or_else(|| {
+                    format!("subject must be user:<name>, group:<name> or service:<name>, got {subject:?}")
+                })?;
+            let b = client.grant_access(kind, name, role, scope).await?;
+            if cli.json {
+                println!("{b}");
+            } else {
+                println!(
+                    "granted {role} on {scope} to {subject} ({})",
+                    b["id"].as_str().unwrap_or("")
+                );
+            }
+        }
+        AccessAction::Revoke { id } => {
+            client.revoke_access(id).await?;
+            if !cli.json {
+                println!("revoked {id}");
+            }
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_lines)] // one arm per subcommand
 async fn run(cli: Cli) -> Result<(), Failure> {
     if let Cmd::Ui { listen } = &cli.cmd {
         return serve_ui(&cli, *listen).await;
+    }
+    if let Cmd::Access { server, action } = &cli.cmd {
+        return access(&cli, server.as_deref(), action).await;
     }
     if let Cmd::Init { default_branch } = &cli.cmd {
         let r = open_repo(&cli, Some(default_branch)).await?;
@@ -441,7 +537,7 @@ async fn run(cli: Cli) -> Result<(), Failure> {
     let author = cli.author.clone();
     let json_out = cli.json;
     match cli.cmd {
-        Cmd::Init { .. } | Cmd::Ui { .. } => unreachable!("handled above"),
+        Cmd::Init { .. } | Cmd::Ui { .. } | Cmd::Access { .. } => unreachable!("handled above"),
         Cmd::Branch(BranchArgs { name: None, .. }) => {
             let branches = r.branches().await?;
             if json_out {

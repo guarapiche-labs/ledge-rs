@@ -29,6 +29,13 @@ const PREVIEW_ROWS: usize = 20;
 
 // ---- helpers -------------------------------------------------------------------
 
+/// The repositories as the current viewer may see them.
+fn src(ui: &Ui, who: &Who) -> Arc<dyn crate::RepoSource> {
+    who.as_ref()
+        .and_then(|Extension(v)| v.source.clone())
+        .unwrap_or_else(|| ui.source.clone())
+}
+
 /// Percent-encode a query-string value.
 fn enc(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -370,10 +377,10 @@ fn last_change_html(ui: &Ui, repo: &str, l: &LastChange) -> Markup {
 // ---- repositories ------------------------------------------------------------------
 
 pub(crate) async fn home(State(ui): St, who: Who) -> UiResult<Markup> {
-    let names = ui.source.repos().await?;
+    let names = src(&ui, &who).repos().await?;
     let mut rows = Vec::new();
     for name in &names {
-        let r = ui.source.repo(name).await?;
+        let r = src(&ui, &who).repo(name).await?;
         let branches = r.branches().await?.len();
         let head = r.log(r.default_branch(), 1).await?.into_iter().next();
         rows.push((name, r.default_branch().to_owned(), branches, head));
@@ -410,7 +417,7 @@ pub(crate) async fn home(State(ui): St, who: Who) -> UiResult<Markup> {
 }
 
 pub(crate) async fn repo(State(ui): St, who: Who, Path(name): Path<String>) -> UiResult<Markup> {
-    let r = ui.source.repo(&name).await?;
+    let r = src(&ui, &who).repo(&name).await?;
     let default = r.default_branch().to_owned();
     let protected = r.protected_branches().await?;
     let mut branches = Vec::new();
@@ -504,7 +511,7 @@ pub(crate) async fn tree(
     Path(name): Path<String>,
     Query(q): Query<RefPath>,
 ) -> UiResult<Markup> {
-    let r = ui.source.repo(&name).await?;
+    let r = src(&ui, &who).repo(&name).await?;
     let reference = q.reference.unwrap_or_else(|| r.default_branch().to_owned());
     let prefix = if q.path.is_empty() || q.path.ends_with('/') {
         q.path.clone()
@@ -606,7 +613,7 @@ pub(crate) async fn blob(
     Path(name): Path<String>,
     Query(q): Query<RefPath>,
 ) -> UiResult<Markup> {
-    let r = ui.source.repo(&name).await?;
+    let r = src(&ui, &who).repo(&name).await?;
     let reference = q.reference.unwrap_or_else(|| r.default_branch().to_owned());
     let entry = r
         .stat(&reference, &q.path)
@@ -657,10 +664,11 @@ pub(crate) async fn blob(
 /// Raw bytes, always as a download (never rendered by the browser).
 pub(crate) async fn raw(
     State(ui): St,
+    who: Who,
     Path(name): Path<String>,
     Query(q): Query<RefPath>,
 ) -> UiResult<Response> {
-    let r = ui.source.repo(&name).await?;
+    let r = src(&ui, &who).repo(&name).await?;
     let reference = q.reference.unwrap_or_else(|| r.default_branch().to_owned());
     let bytes = r
         .get(&reference, &q.path)
@@ -706,7 +714,7 @@ pub(crate) async fn log(
     Path(name): Path<String>,
     Query(q): Query<LogQuery>,
 ) -> UiResult<Markup> {
-    let r = ui.source.repo(&name).await?;
+    let r = src(&ui, &who).repo(&name).await?;
     let reference = q.reference.unwrap_or_else(|| r.default_branch().to_owned());
     let limit = q.limit.unwrap_or(100).min(1000);
     let commits = r.log(&reference, limit).await?;
@@ -736,7 +744,7 @@ pub(crate) async fn history(
     Query(q): Query<RefPath>,
 ) -> UiResult<Markup> {
     const DEPTH: usize = 200;
-    let r = ui.source.repo(&name).await?;
+    let r = src(&ui, &who).repo(&name).await?;
     let reference = q.reference.unwrap_or_else(|| r.default_branch().to_owned());
     let commits = r.log(&reference, DEPTH).await?;
     // (commit, entry at that commit), newest first, keeping only commits where it changed.
@@ -813,7 +821,7 @@ pub(crate) async fn commit(
     who: Who,
     Path((name, id)): Path<(String, String)>,
 ) -> UiResult<Markup> {
-    let r = ui.source.repo(&name).await?;
+    let r = src(&ui, &who).repo(&name).await?;
     let cid = r.resolve(&id).await?;
     let c = r.commit_info(cid).await?;
     let full = cid.to_string();
@@ -864,7 +872,7 @@ pub(crate) async fn compare(
     Path(name): Path<String>,
     Query(q): Query<CompareQuery>,
 ) -> UiResult<Markup> {
-    let r = ui.source.repo(&name).await?;
+    let r = src(&ui, &who).repo(&name).await?;
     let branches = r.branches().await?;
     let base = q.base.unwrap_or_else(|| r.default_branch().to_owned());
     let head = q.head.unwrap_or_else(|| {
@@ -1066,7 +1074,7 @@ pub(crate) async fn sql(
     Path(name): Path<String>,
     Query(q): Query<SqlQuery>,
 ) -> UiResult<Markup> {
-    let r = ui.source.repo(&name).await?;
+    let r = src(&ui, &who).repo(&name).await?;
     let reference = q.reference.unwrap_or_else(|| r.default_branch().to_owned());
     let tables: Vec<(String, String, Entry)> = r
         .list(&reference, "")

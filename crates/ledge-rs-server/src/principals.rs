@@ -165,6 +165,12 @@ impl PrincipalStore {
         }
     }
 
+    /// The `_ledge-server` namespace (shared with role bindings).
+    #[must_use]
+    pub fn namespace(&self) -> Store {
+        self.store.clone()
+    }
+
     fn principal_key(name: &str) -> String {
         format!("principals/{name}.json")
     }

@@ -45,12 +45,25 @@ impl RepoSource for ledge_rs_core::Catalog {
 }
 
 /// The signed-in user, inserted into request extensions by the host.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Viewer {
     /// Display name.
     pub name: String,
     /// Sign-out URL, if the host has sessions.
     pub logout: Option<String>,
+    /// Repositories as this user may see them (authorization applied by the
+    /// host). `None`: the router's own source.
+    pub source: Option<Arc<dyn RepoSource>>,
+}
+
+impl std::fmt::Debug for Viewer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Viewer")
+            .field("name", &self.name)
+            .field("logout", &self.logout)
+            .field("scoped", &self.source.is_some())
+            .finish()
+    }
 }
 
 /// Shared state of the UI handlers.

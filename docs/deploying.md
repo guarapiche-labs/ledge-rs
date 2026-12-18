@@ -46,6 +46,29 @@ curl -u "$LEDGE_ACCESS_KEY_ID:$LEDGE_SECRET_ACCESS_KEY" -XPOST localhost:8080/ap
 LEDGE_REPO=http://localhost:8080/sales ledge init
 ```
 
+### Access control (RBAC)
+Roles are granted per repository ([ADR 0008](adr/0008-rbac-roles-and-scopes.md)). A principal with no binding can authenticate, but sees no repositories.
+
+| Role | Can |
+| --- | --- |
+| `reader` | read everything, use the web UI |
+| `writer` | change **unprotected** branches; create branches and tags |
+| `maintainer` | also merge into, reset, revert and delete **protected** branches; delete tags |
+| `admin` | repository settings, GC, deletion. At scope `*`: principals, bindings, creating repositories |
+
+Admins (the bootstrap admin, `admin: true` principals, `LEDGE_ADMINS`) grant roles to users, OIDC groups or service principals, for one repository or a glob:
+
+```sh
+export LEDGE_SERVER=https://ledge.example.com LEDGE_ACCESS_KEY_ID=… LEDGE_SECRET_ACCESS_KEY=…
+ledge access grant writer service:ci --scope 'bronze-*'        # pipelines write bronze
+ledge access grant maintainer group:data-eng --scope silver     # reviewers merge silver (groups: #29)
+ledge access grant reader user:alice@example.com                # read everything
+ledge access list
+ledge access revoke <id>
+```
+
+Changes apply at once on the pod that served them, and within 10 s on the others. `LEDGE_DEFAULT_ROLE` (chart: `auth.defaultRole`) gives every authenticated principal a role everywhere, e.g. `reader`.
+
 ### Web UI
 The UI is served at `/ui` (design note [0003](design/0003-web-ui.md)). It is read-only: browse, diff, and SQL over tabular files. Sign in with an access key or an OIDC token.
 

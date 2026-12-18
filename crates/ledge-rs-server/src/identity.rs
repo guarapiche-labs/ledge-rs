@@ -18,6 +18,7 @@ use axum::middleware::Next;
 use axum::response::Response;
 use base64::Engine;
 
+use crate::access::Access;
 use crate::api::AppState;
 use crate::error::ApiError;
 use crate::oidc::Oidc;
@@ -37,6 +38,8 @@ pub struct Principal {
     pub admin: bool,
     /// `oidc`, `service` or `anonymous`.
     pub kind: &'static str,
+    /// OIDC groups (empty for service principals; see #29).
+    pub groups: Vec<String>,
 }
 
 impl Principal {
@@ -47,6 +50,7 @@ impl Principal {
             name: "anonymous".into(),
             admin: true,
             kind: "anonymous",
+            groups: Vec::new(),
         }
     }
 }
@@ -60,6 +64,8 @@ pub struct Authenticator {
     pub oidc: Option<Oidc>,
     /// OIDC principal names that are admins.
     pub admins: HashSet<String>,
+    /// Role bindings (ADR 0008).
+    pub access: Access,
     cache: Mutex<KeyCache>,
 }
 
@@ -68,6 +74,7 @@ impl Authenticator {
     #[must_use]
     pub fn new(principals: PrincipalStore, oidc: Option<Oidc>, admins: HashSet<String>) -> Self {
         Self {
+            access: Access::new(principals.namespace()),
             principals,
             oidc,
             admins,
@@ -111,6 +118,7 @@ impl Authenticator {
             name: sp.name,
             admin: sp.admin,
             kind: "service",
+            groups: Vec::new(),
         };
         let mut cache = self.cache();
         if cache.len() > 10_000 {
@@ -132,6 +140,7 @@ impl Authenticator {
             admin: self.admins.contains(&name),
             name,
             kind: "oidc",
+            groups: Vec::new(),
         })
     }
 

@@ -30,6 +30,9 @@ auth:
     nameClaim: email
   # OIDC principal names that are admins.
   admins: []
+  # Role every authenticated principal has in every repository
+  # (reader, writer, maintainer, admin). Empty: only explicit bindings (ADR 0008).
+  defaultRole: ""
   bootstrapAdmin:
     # Secret holding the first admin's access key (create it yourself):
     #   kubectl create secret generic ledge-admin --from-literal=key-id=LK... --from-literal=secret=...

@@ -260,7 +260,37 @@ impl Client {
         resp.json().await.map_err(|e| transport(&e))
     }
 
-    /// Who the server thinks we are: `{name, admin, kind}`.
+    /// Role bindings (global admins only): a JSON array of
+    /// `{id, subject: {kind, name}, role, scope, created_by, created_ms}`.
+    pub async fn list_access(&self) -> Result<Value> {
+        self.json(Method::GET, self.url(&["access"]), None).await
+    }
+
+    /// Grant `role` to a subject (`kind`: `user`, `group` or `service`) at
+    /// `scope` (`*` or a repository-name glob). Returns the binding.
+    pub async fn grant_access(
+        &self,
+        kind: &str,
+        name: &str,
+        role: &str,
+        scope: &str,
+    ) -> Result<Value> {
+        self.json(
+            Method::POST,
+            self.url(&["access"]),
+            Some(json!({"subject": {"kind": kind, "name": name}, "role": role, "scope": scope})),
+        )
+        .await
+    }
+
+    /// Revoke a binding by id.
+    pub async fn revoke_access(&self, id: &str) -> Result<()> {
+        self.json(Method::DELETE, self.url(&["access", id]), None)
+            .await
+            .map(|_| ())
+    }
+
+    /// Who the server thinks we are: `{name, admin, kind, roles}`.
     pub async fn whoami(&self) -> Result<Value> {
         self.json(Method::GET, self.url(&["whoami"]), None).await
     }

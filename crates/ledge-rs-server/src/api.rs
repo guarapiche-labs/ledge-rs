@@ -25,8 +25,9 @@ use serde_json::{Value, json};
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
 use tower_http::trace::TraceLayer;
 
+use crate::access::{Binding, Role, Subject};
 use crate::error::{ApiError, ApiResult};
-use crate::identity::{AuthMode, Principal, authenticate, require_admin};
+use crate::identity::{AuthMode, Principal, authenticate};
 use ledge_rs_core::Catalog;
 
 /// Shared state of all handlers.
@@ -51,6 +52,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route("/principals/{name}/keys", post(create_key))
         .route("/principals/{name}/keys/{id}", delete(delete_key))
+        .route("/access", get(list_access).post(grant_access))
+        .route("/access/{id}", delete(revoke_access))
         .route("/repos", get(list_repos).post(create_repo))
         .route("/repos/{repo}", get(get_repo).delete(delete_repo))
         .route(
@@ -115,6 +118,65 @@ async fn repo_as(
         .get(name)
         .await?
         .with_identity(p.name.clone(), author))
+}
+
+// ---- authorization (ADR 0008) ---------------------------------------------------
+
+/// The caller's role in `repo` (everything when authentication is off).
+async fn role_in(s: &AppState, p: &Principal, repo: &str) -> ApiResult<Option<Role>> {
+    match &s.auth {
+        AuthMode::None => Ok(Some(Role::Admin)),
+        AuthMode::Enforced(a) => Ok(a.access.role(p, repo).await?),
+    }
+}
+
+/// Require `role` in `repo`. Callers who can't read the repository get the
+/// same 404 as for a missing one, so names don't leak.
+async fn need(s: &AppState, p: &Principal, repo: &str, role: Role) -> ApiResult<()> {
+    match role_in(s, p, repo).await? {
+        Some(r) if r >= role => Ok(()),
+        has => {
+            metrics::counter!("ledge_authz_denied_total", "needed" => role.as_str()).increment(1);
+            tracing::info!(principal = %p.name, repo, needed = role.as_str(), has = has.map(Role::as_str), "access denied");
+            match has {
+                Some(r) => Err(ApiError::forbidden(format!(
+                    "{} is {} in repository {repo}; this needs {}",
+                    p.name,
+                    r.as_str(),
+                    role.as_str()
+                ))),
+                None => Err(Error::NotFound(format!("repository {repo}")).into()),
+            }
+        }
+    }
+}
+
+/// Require the role for changing `branch`: `writer`, or `maintainer` if it is protected.
+async fn need_on_branch(s: &AppState, p: &Principal, repo: &str, branch: &str) -> ApiResult<()> {
+    need(s, p, repo, Role::Reader).await?;
+    let protected = s.catalog.get(repo).await?.is_protected(branch).await?;
+    let role = if protected {
+        Role::Maintainer
+    } else {
+        Role::Writer
+    };
+    need(s, p, repo, role).await
+}
+
+/// Require a global admin (admin flag, `LEDGE_ADMINS`, or `admin` at scope `*`).
+async fn require_global_admin(s: &AppState, p: &Principal) -> ApiResult<()> {
+    let ok = match &s.auth {
+        AuthMode::None => true,
+        AuthMode::Enforced(a) => a.access.is_global_admin(p).await?,
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden(format!(
+            "{} is not a global admin",
+            p.name
+        )))
+    }
 }
 
 fn commit_json(id: CommitId, c: &ledge_rs_core::Commit) -> Value {
@@ -188,8 +250,21 @@ async fn readyz(State(s): State<Arc<AppState>>) -> Response {
     }
 }
 
-async fn whoami(Extension(p): Extension<Principal>) -> Json<Value> {
-    Json(json!({"name": p.name, "admin": p.admin, "kind": p.kind}))
+async fn whoami(
+    State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
+) -> ApiResult<Json<Value>> {
+    let roles = match &s.auth {
+        AuthMode::None => vec![("*".to_owned(), Role::Admin)],
+        AuthMode::Enforced(a) => a.access.bindings_for(&p).await?,
+    };
+    let roles: Vec<Value> = roles
+        .into_iter()
+        .map(|(scope, role)| json!({"scope": scope, "role": role}))
+        .collect();
+    Ok(Json(
+        json!({"name": p.name, "admin": p.admin, "kind": p.kind, "roles": roles}),
+    ))
 }
 
 // ---- principals (admin only) -----------------------------------------------------
@@ -224,7 +299,7 @@ async fn list_principals(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
 ) -> ApiResult<Json<Value>> {
-    require_admin(&p)?;
+    require_global_admin(&s, &p).await?;
     let all = authenticator(&s)?.principals.list().await?;
     Ok(Json(json!(
         all.iter().map(principal_json).collect::<Vec<_>>()
@@ -236,7 +311,7 @@ async fn get_principal(
     Extension(p): Extension<Principal>,
     Path(name): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    require_admin(&p)?;
+    require_global_admin(&s, &p).await?;
     Ok(Json(principal_json(
         &authenticator(&s)?.principals.get(&name).await?,
     )))
@@ -247,7 +322,7 @@ async fn create_principal(
     Extension(p): Extension<Principal>,
     Json(b): Json<CreatePrincipal>,
 ) -> ApiResult<Response> {
-    require_admin(&p)?;
+    require_global_admin(&s, &p).await?;
     let sp = authenticator(&s)?
         .principals
         .create(&b.name, b.admin)
@@ -261,7 +336,7 @@ async fn delete_principal(
     Extension(p): Extension<Principal>,
     Path(name): Path<String>,
 ) -> ApiResult<StatusCode> {
-    require_admin(&p)?;
+    require_global_admin(&s, &p).await?;
     let a = authenticator(&s)?;
     let ids = a.principals.delete(&name).await?;
     a.forget_keys(&ids);
@@ -274,7 +349,7 @@ async fn create_key(
     Extension(p): Extension<Principal>,
     Path(name): Path<String>,
 ) -> ApiResult<Response> {
-    require_admin(&p)?;
+    require_global_admin(&s, &p).await?;
     let k = authenticator(&s)?.principals.create_key(&name).await?;
     tracing::info!(by = %p.name, principal = %name, key = %k.access_key_id, "access key created");
     Ok(created(
@@ -287,11 +362,67 @@ async fn delete_key(
     Extension(p): Extension<Principal>,
     Path((name, id)): Path<(String, String)>,
 ) -> ApiResult<StatusCode> {
-    require_admin(&p)?;
+    require_global_admin(&s, &p).await?;
     let a = authenticator(&s)?;
     a.principals.delete_key(&name, &id).await?;
     a.forget_keys(std::slice::from_ref(&id));
     tracing::info!(by = %p.name, principal = %name, key = %id, "access key revoked");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---- role bindings (global admins) ----------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Grant {
+    subject: Subject,
+    role: Role,
+    #[serde(default = "global_scope")]
+    scope: String,
+}
+
+fn global_scope() -> String {
+    "*".into()
+}
+
+fn access_of(s: &AppState) -> ApiResult<&crate::access::Access> {
+    match &s.auth {
+        AuthMode::Enforced(a) => Ok(&a.access),
+        AuthMode::None => Err(ApiError::invalid(
+            "role bindings require authentication to be enabled",
+        )),
+    }
+}
+
+async fn list_access(
+    State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
+) -> ApiResult<Json<Vec<Binding>>> {
+    require_global_admin(&s, &p).await?;
+    Ok(Json(access_of(&s)?.list().await?))
+}
+
+async fn grant_access(
+    State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
+    Json(b): Json<Grant>,
+) -> ApiResult<Response> {
+    require_global_admin(&s, &p).await?;
+    let binding = access_of(&s)?
+        .grant(b.subject, b.role, &b.scope, &p.name)
+        .await?;
+    tracing::info!(by = %p.name, id = %binding.id, subject = ?binding.subject, role = binding.role.as_str(), scope = %binding.scope, "role granted");
+    Ok(created(json!(binding)))
+}
+
+async fn revoke_access(
+    State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
+    require_global_admin(&s, &p).await?;
+    let b = access_of(&s)?.revoke(&id).await?;
+    tracing::info!(by = %p.name, id = %b.id, subject = ?b.subject, role = b.role.as_str(), scope = %b.scope, "role revoked");
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -318,22 +449,41 @@ async fn repo_info(name: &str, r: &Repository) -> ApiResult<Value> {
     }))
 }
 
-async fn list_repos(State(s): State<Arc<AppState>>) -> ApiResult<Json<Value>> {
-    Ok(Json(json!(s.catalog.list().await?)))
+async fn list_repos(
+    State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
+) -> ApiResult<Json<Value>> {
+    let mut visible = Vec::new();
+    for name in s.catalog.list().await? {
+        if role_in(&s, &p, &name).await?.is_some() {
+            visible.push(name);
+        }
+    }
+    Ok(Json(json!(visible)))
 }
 
 async fn create_repo(
     State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
     Json(b): Json<CreateRepo>,
 ) -> ApiResult<Response> {
+    // `admin` on a scope matching the new name; 403 (not 404): nothing exists yet.
+    if role_in(&s, &p, &b.name).await? != Some(Role::Admin) {
+        return Err(ApiError::forbidden(format!(
+            "{} may not create repository {}: needs admin on a matching scope",
+            p.name, b.name
+        )));
+    }
     let r = s.catalog.create(&b.name, &b.default_branch).await?;
     Ok(created(repo_info(&b.name, &r).await?))
 }
 
 async fn get_repo(
     State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
     Path(repo): Path<String>,
 ) -> ApiResult<Json<Value>> {
+    need(&s, &p, &repo, Role::Reader).await?;
     let r = s.catalog.get(&repo).await?;
     Ok(Json(repo_info(&repo, &r).await?))
 }
@@ -343,7 +493,7 @@ async fn delete_repo(
     Extension(p): Extension<Principal>,
     Path(repo): Path<String>,
 ) -> ApiResult<StatusCode> {
-    require_admin(&p)?;
+    need(&s, &p, &repo, Role::Admin).await?;
     s.catalog.delete(&repo).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -356,8 +506,10 @@ struct Settings {
 
 async fn get_settings(
     State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
     Path(repo): Path<String>,
 ) -> ApiResult<Json<Value>> {
+    need(&s, &p, &repo, Role::Reader).await?;
     let r = s.catalog.get(&repo).await?;
     Ok(Json(
         json!({"protected_branches": r.protected_branches().await?}),
@@ -370,7 +522,7 @@ async fn put_settings(
     Path(repo): Path<String>,
     Json(b): Json<Settings>,
 ) -> ApiResult<Json<Value>> {
-    require_admin(&p)?;
+    need(&s, &p, &repo, Role::Admin).await?;
     let r = s.catalog.get(&repo).await?;
     r.set_protected_branches(b.protected_branches).await?;
     Ok(Json(
@@ -389,8 +541,10 @@ struct CreateBranch {
 
 async fn list_branches(
     State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
     Path(repo): Path<String>,
 ) -> ApiResult<Json<Value>> {
+    need(&s, &p, &repo, Role::Reader).await?;
     let r = s.catalog.get(&repo).await?;
     let mut out = Vec::new();
     for name in r.branches().await? {
@@ -407,6 +561,7 @@ async fn create_branch(
     Path(repo): Path<String>,
     Json(b): Json<CreateBranch>,
 ) -> ApiResult<Response> {
+    need(&s, &p, &repo, Role::Writer).await?;
     let r = repo_as(&s, &repo, &p, None).await?;
     let start = b.start.unwrap_or_else(|| r.config().default_branch.clone());
     let c = r.create_branch(&b.name, &start).await?;
@@ -415,8 +570,10 @@ async fn create_branch(
 
 async fn get_branch(
     State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
     Path((repo, branch)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
+    need(&s, &p, &repo, Role::Reader).await?;
     let r = s.catalog.get(&repo).await?;
     let st = r.branch_state(&branch).await?;
     Ok(Json(json!({
@@ -428,8 +585,10 @@ async fn get_branch(
 
 async fn delete_branch(
     State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
     Path((repo, branch)): Path<(String, String)>,
 ) -> ApiResult<StatusCode> {
+    need_on_branch(&s, &p, &repo, &branch).await?;
     s.catalog.get(&repo).await?.delete_branch(&branch).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -444,8 +603,10 @@ struct CreateTag {
 
 async fn list_tags(
     State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
     Path(repo): Path<String>,
 ) -> ApiResult<Json<Value>> {
+    need(&s, &p, &repo, Role::Reader).await?;
     let tags = s.catalog.get(&repo).await?.tags().await?;
     Ok(Json(json!(
         tags.into_iter()
@@ -456,9 +617,11 @@ async fn list_tags(
 
 async fn create_tag(
     State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
     Path(repo): Path<String>,
     Json(b): Json<CreateTag>,
 ) -> ApiResult<Response> {
+    need(&s, &p, &repo, Role::Writer).await?;
     let c = s
         .catalog
         .get(&repo)
@@ -470,8 +633,10 @@ async fn create_tag(
 
 async fn delete_tag(
     State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
     Path((repo, tag)): Path<(String, String)>,
 ) -> ApiResult<StatusCode> {
+    need(&s, &p, &repo, Role::Maintainer).await?;
     s.catalog.get(&repo).await?.delete_tag(&tag).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -485,6 +650,7 @@ async fn put_object(
     headers: HeaderMap,
     body: Body,
 ) -> ApiResult<Response> {
+    need_on_branch(&s, &p, &repo, &branch).await?;
     let r = repo_as(&s, &repo, &p, None).await?;
     let e = r
         .put_stream(&branch, &path, body_stream(body), &object_options(&headers))
@@ -497,6 +663,7 @@ async fn delete_object(
     Extension(p): Extension<Principal>,
     Path((repo, branch, path)): Path<(String, String, String)>,
 ) -> ApiResult<StatusCode> {
+    need_on_branch(&s, &p, &repo, &branch).await?;
     repo_as(&s, &repo, &p, None)
         .await?
         .delete(&branch, &path)
@@ -530,8 +697,10 @@ fn entry_headers(e: &Entry) -> HeaderMap {
 
 async fn get_object(
     State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
     Path((repo, reference, path)): Path<(String, String, String)>,
 ) -> ApiResult<Response> {
+    need(&s, &p, &repo, Role::Reader).await?;
     let r = s.catalog.get(&repo).await?;
     let (entry, stream) = r
         .read_stream(&reference, &path)
@@ -542,8 +711,10 @@ async fn get_object(
 
 async fn stat(
     State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
     Path((repo, reference, path)): Path<(String, String, String)>,
 ) -> ApiResult<Json<Value>> {
+    need(&s, &p, &repo, Role::Reader).await?;
     let e = s
         .catalog
         .get(&repo)
@@ -556,10 +727,12 @@ async fn stat(
 
 async fn upload(
     State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
     Path(repo): Path<String>,
     headers: HeaderMap,
     body: Body,
 ) -> ApiResult<Response> {
+    need(&s, &p, &repo, Role::Writer).await?;
     let r = s.catalog.get(&repo).await?;
     let e = r
         .upload_stream(body_stream(body), &object_options(&headers))
@@ -579,16 +752,20 @@ struct Page {
 
 async fn rev_parse(
     State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
     Path((repo, reference)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
+    need(&s, &p, &repo, Role::Reader).await?;
     let c = s.catalog.get(&repo).await?.resolve(&reference).await?;
     Ok(Json(json!({"ref": reference, "commit": c.to_string()})))
 }
 
 async fn show_commit(
     State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
     Path((repo, id)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
+    need(&s, &p, &repo, Role::Reader).await?;
     let r = s.catalog.get(&repo).await?;
     let id = r.resolve(&id).await?;
     Ok(Json(commit_json(id, &r.commit_info(id).await?)))
@@ -596,9 +773,11 @@ async fn show_commit(
 
 async fn log(
     State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
     Path((repo, reference)): Path<(String, String)>,
     Query(q): Query<Page>,
 ) -> ApiResult<Json<Value>> {
+    need(&s, &p, &repo, Role::Reader).await?;
     let r = s.catalog.get(&repo).await?;
     let limit = q.limit.unwrap_or(50).clamp(1, 1000);
     // Cursor: continue from the first parent of the last commit returned.
@@ -627,9 +806,11 @@ async fn log(
 
 async fn tree(
     State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
     Path((repo, reference)): Path<(String, String)>,
     Query(q): Query<Page>,
 ) -> ApiResult<Json<Value>> {
+    need(&s, &p, &repo, Role::Reader).await?;
     let r = s.catalog.get(&repo).await?;
     let limit = q.limit.unwrap_or(1000).clamp(1, 10_000);
     let all = r.list(&reference, &q.prefix).await?;
@@ -652,8 +833,10 @@ async fn tree(
 
 async fn status(
     State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
     Path((repo, branch)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
+    need(&s, &p, &repo, Role::Reader).await?;
     let changes = s.catalog.get(&repo).await?.uncommitted(&branch).await?;
     Ok(Json(json!(
         changes.iter().map(change_json).collect::<Vec<_>>()
@@ -662,8 +845,10 @@ async fn status(
 
 async fn compare(
     State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
     Path((repo, spec)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
+    need(&s, &p, &repo, Role::Reader).await?;
     let (base, head) = spec
         .split_once("...")
         .ok_or_else(|| ApiError::invalid("compare spec must be <base>...<head>"))?;
@@ -692,6 +877,7 @@ async fn commit(
     Path((repo, branch)): Path<(String, String)>,
     Json(b): Json<CommitBody>,
 ) -> ApiResult<Response> {
+    need_on_branch(&s, &p, &repo, &branch).await?;
     let r = repo_as(&s, &repo, &p, b.author).await?;
     let id = match b.changes {
         Some(changes) => {
@@ -722,6 +908,7 @@ async fn merge(
     Path((repo, dest)): Path<(String, String)>,
     Json(b): Json<MergeBody>,
 ) -> ApiResult<Response> {
+    need_on_branch(&s, &p, &repo, &dest).await?;
     let strategy = match b.strategy.as_deref().unwrap_or("fail") {
         "fail" => MergeStrategy::Fail,
         "source-wins" => MergeStrategy::SourceWins,
@@ -753,6 +940,7 @@ async fn reset(
     Path((repo, branch)): Path<(String, String)>,
     Json(b): Json<ResetBody>,
 ) -> ApiResult<Json<Value>> {
+    need_on_branch(&s, &p, &repo, &branch).await?;
     let r = repo_as(&s, &repo, &p, None).await?;
     match (b.hard, b.prefix, b.path) {
         (Some(to), None, None) => {
@@ -791,6 +979,7 @@ async fn revert(
     Path((repo, branch)): Path<(String, String)>,
     Json(b): Json<RevertBody>,
 ) -> ApiResult<Response> {
+    need_on_branch(&s, &p, &repo, &branch).await?;
     let r = repo_as(&s, &repo, &p, b.author).await?;
     let id = r.revert(&branch, &b.commit, b.parent).await?;
     Ok(created(commit_json(id, &r.commit_info(id).await?)))
@@ -821,7 +1010,7 @@ async fn gc(
     Path(repo): Path<String>,
     Json(b): Json<GcBody>,
 ) -> ApiResult<Json<Value>> {
-    require_admin(&p)?;
+    need(&s, &p, &repo, Role::Admin).await?;
     let grace = Duration::try_from_secs_f64(b.grace_seconds)
         .map_err(|e| ApiError::invalid(e.to_string()))?;
     let rep = s

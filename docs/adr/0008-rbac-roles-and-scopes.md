@@ -1,6 +1,6 @@
 # 0008: Authorization: four fixed roles, bound at global or repository scope
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-18, Gian; #78). Implemented in #28.
 - **Date:** 2026-12-18
 - **Issue:** [#27](https://github.com/gfvioli/ledge-rs/issues/27) (epic [#72](https://github.com/gfvioli/ledge-rs/issues/72)); plan: [design 0005](../design/0005-rbac.md)
 
@@ -62,7 +62,7 @@ A binding grants a role to a **subject** at a **scope**:
 ### Management
 
 - **API:** `GET/POST /api/v1/access` (list, grant) and `DELETE /api/v1/access/{id}` (revoke), global admins only.
-- **CLI:** `ledge access list | grant <role> <subject> [--repo <pattern>] | revoke <id>`.
+- **CLI:** `ledge access list | grant <role> <subject> [--scope <pattern>] | revoke <id>` (subjects: `user:<name>`, `group:<name>`, `service:<name>`).
 - `whoami` returns the caller's effective roles.
 
 ## Alternatives considered

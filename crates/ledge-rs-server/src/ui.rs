@@ -23,8 +23,9 @@ use ledge_rs_ui::{RepoSource, Viewer};
 use maud::html;
 use serde::Deserialize;
 
+use crate::access::Role;
 use crate::api::AppState;
-use crate::identity::AuthMode;
+use crate::identity::{AuthMode, Principal};
 
 const COOKIE: &str = "ledge_session";
 const BASE: &str = "/ui";
@@ -62,6 +63,44 @@ impl UiConfig {
 
 struct Source(Arc<AppState>);
 
+/// The repositories one signed-in principal may read (ADR 0008).
+struct ScopedSource {
+    state: Arc<AppState>,
+    principal: Principal,
+}
+
+impl ScopedSource {
+    async fn can_read(&self, repo: &str) -> ledge_rs_core::Result<bool> {
+        match &self.state.auth {
+            AuthMode::None => Ok(true),
+            AuthMode::Enforced(a) => Ok(a
+                .access
+                .role(&self.principal, repo)
+                .await?
+                .is_some_and(|r| r >= Role::Reader)),
+        }
+    }
+}
+
+#[async_trait]
+impl RepoSource for ScopedSource {
+    async fn repos(&self) -> ledge_rs_core::Result<Vec<String>> {
+        let mut out = Vec::new();
+        for name in self.state.catalog.list().await? {
+            if self.can_read(&name).await? {
+                out.push(name);
+            }
+        }
+        Ok(out)
+    }
+    async fn repo(&self, name: &str) -> ledge_rs_core::Result<Arc<dyn Repo>> {
+        if !self.can_read(name).await? {
+            return Err(ledge_rs_core::Error::NotFound(format!("repository {name}")));
+        }
+        Ok(Arc::new(self.state.catalog.get(name).await?))
+    }
+}
+
 #[async_trait]
 impl RepoSource for Source {
     async fn repos(&self) -> ledge_rs_core::Result<Vec<String>> {
@@ -95,18 +134,19 @@ impl Sessions {
             .to_string()
     }
 
-    fn issue(&self, name: &str, admin: bool) -> String {
+    fn issue(&self, p: &Principal) -> String {
         let payload = format!(
-            "{}.{}.{}",
-            b64(name.as_bytes()),
-            u8::from(admin),
+            "{}.{}.{}.{}",
+            b64(p.name.as_bytes()),
+            u8::from(p.admin),
+            p.kind,
             now_ms() + SESSION_TTL.as_millis()
         );
         format!("{payload}.{}", self.mac(&payload))
     }
 
-    /// The user name in a valid, unexpired session cookie.
-    fn verify(&self, headers: &HeaderMap) -> Option<String> {
+    /// The principal in a valid, unexpired session cookie.
+    fn verify(&self, headers: &HeaderMap) -> Option<Principal> {
         let value = headers
             .get_all(header::COOKIE)
             .iter()
@@ -131,7 +171,12 @@ impl Sessions {
         }
         let mut parts = payload.split('.');
         let name = parts.next()?;
-        let _admin = parts.next()?;
+        let admin = parts.next()? == "1";
+        let kind = match parts.next()? {
+            "oidc" => "oidc",
+            "service" => "service",
+            _ => return None,
+        };
         let exp: u128 = parts.next()?.parse().ok()?;
         if exp < now_ms() {
             return None;
@@ -139,7 +184,26 @@ impl Sessions {
         let name = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .decode(name)
             .ok()?;
-        String::from_utf8(name).ok()
+        Some(Principal {
+            name: String::from_utf8(name).ok()?,
+            admin,
+            kind,
+            groups: Vec::new(),
+        })
+    }
+
+    /// Re-check a session's principal against the source of truth: deleted
+    /// service principals lose access at once, and the admin flag is current.
+    async fn refresh(&self, mut p: Principal) -> Option<Principal> {
+        let AuthMode::Enforced(a) = &self.state.auth else {
+            return Some(p);
+        };
+        if p.kind == "service" {
+            p.admin = a.principals.get(&p.name).await.ok()?.admin;
+        } else {
+            p.admin = a.admins.contains(&p.name);
+        }
+        Some(p)
     }
 
     fn cookie(&self, value: &str, max_age: u64) -> String {
@@ -182,6 +246,7 @@ async fn anonymous(mut req: Request, next: Next) -> Response {
     req.extensions_mut().insert(Viewer {
         name: "anonymous (auth off)".into(),
         logout: None,
+        source: None,
     });
     next.run(req).await
 }
@@ -191,10 +256,18 @@ async fn require_session(State(s): State<Sessions>, mut req: Request, next: Next
     if req.uri().path() == "/style.css" {
         return next.run(req).await;
     }
-    if let Some(name) = s.verify(req.headers()) {
+    let principal = match s.verify(req.headers()) {
+        Some(p) => s.refresh(p).await,
+        None => None,
+    };
+    if let Some(principal) = principal {
         req.extensions_mut().insert(Viewer {
-            name,
+            name: principal.name.clone(),
             logout: Some(format!("{BASE}/logout")),
+            source: Some(Arc::new(ScopedSource {
+                state: s.state.clone(),
+                principal,
+            })),
         });
         next.run(req).await
     } else {
@@ -291,7 +364,7 @@ async fn login(State(s): State<Sessions>, Form(f): Form<LoginForm>) -> Response 
     match auth.authenticate(Some(&header)).await {
         Ok(p) => {
             tracing::info!(principal = %p.name, "ui sign-in");
-            let cookie = s.cookie(&s.issue(&p.name, p.admin), SESSION_TTL.as_secs());
+            let cookie = s.cookie(&s.issue(&p), SESSION_TTL.as_secs());
             (
                 StatusCode::SEE_OTHER,
                 [(header::LOCATION, next), (header::SET_COOKIE, cookie)],
