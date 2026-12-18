@@ -165,7 +165,7 @@ Everything planned is an issue. Useful views:
 
 | Milestone | Theme | Highlights |
 | --- | --- | --- |
-| [v0.1 public](https://github.com/gfvioli/ledge-rs/milestone/1) | Ship it, securely | **RBAC #72** (steps #27–#31) and **storage protection #73** (#33–#36, #64, signing #31), OpenAPI #19, OIDC in k8s #20, release process #21, org/public #24, publishing #25, legal review #69, onboard Mack #68 |
+| [v0.1 public](https://github.com/gfvioli/ledge-rs/milestone/1) (due **2027-01-31**) | Ship it, securely | **RBAC #72** (steps #27–#31) and **storage protection #73** (#33–#36, #64, signing #31), OpenAPI #19, OIDC in k8s #20, release process #21, org/public #24, publishing #25, legal review #69, onboard Mack #68 |
 | [v0.2 real-world data](https://github.com/gfvioli/ledge-rs/milestone/2) | Scale | presigned reads #42, compaction #39, retention and node GC #37 #38, pull requests #43, `ledge login` #44, observability #60, UI follow-ups #74 |
 | [v0.3 ecosystem](https://github.com/gfvioli/ledge-rs/milestone/3) | Plug into tools | S3 gateway #53, `object_store` adapter #55, async Python #57, load test #63 |
 | [v0.4+ compatibility and UX](https://github.com/gfvioli/ledge-rs/milestone/4) | Compatibility | lakeFS REST subset #54, hooks #46, Delta/Iceberg #56, finer RBAC scopes #32 |
@@ -176,4 +176,8 @@ The session-1 plan items are now issues: (a) OpenAPI #19, (b) OIDC in Kubernetes
 
 **Next session (suggested):** the decision issues (#24, #25, #27), then RBAC 1 → 2 (#27, #28) and the storage guide #33.
 
-**Project board:** ["ledge-rs planning"](https://github.com/users/gfvioli/projects) (created by Gian). GitHub Apps can't access Projects owned by a personal account, so the bot can't add or update items. How issues get onto the board is still open: the project's *Auto-add* workflow, Gian's own `gh` token with the `project` scope, or moving the project to an organization (#24).
+**Project board:** [ledge-rs planning](https://github.com/users/gfvioli/projects/1) (private; views Backlog, Board, Current iteration, Roadmap, My items). Conventions:
+- **Labels are the source of truth.** The board's *Priority* (P1/P2/P3) and *Size* (S/M/L) fields mirror the `P*` and `size: *` labels. *Target date* mirrors the milestone due date (v0.1: **2027-01-31**).
+- **Epics use GitHub sub-issues** (#72 RBAC, #73 storage protection, #74 UI follow-ups), so the board shows *Parent issue* and *Sub-issues progress*. A sub-issue has one parent: #31 sits under #73 and #30 under #72, with cross-links in the epic bodies.
+- **Automation:** the project's workflows auto-add the repo's issues and PRs, set Status on close and merge, and add sub-issues.
+- **Agents:** the bot (GitHub App) can't access personal-account Projects. Board fields are set with Gian's `gh` login (`project` scope) and only for board metadata; PRs, issues and labels stay with the bot. After labelling new issues, sync their board fields the same way.
