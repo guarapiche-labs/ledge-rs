@@ -149,6 +149,11 @@ struct Inner {
     /// Protected-branch patterns, refreshed from `repo.json` at most every
     /// `SETTINGS_TTL` so changes made elsewhere take effect quickly.
     protection: std::sync::Mutex<Option<(std::time::Instant, Vec<String>)>>,
+    /// One async lock per branch: operations in this process that move the
+    /// same branch ref (commit, merge, reset, revert) queue up in order
+    /// instead of racing each other's compare-and-swap (#135). Other
+    /// processes still race, and the CAS keeps that safe.
+    branch_locks: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 const SETTINGS_TTL: std::time::Duration = std::time::Duration::from_secs(10);
@@ -376,6 +381,7 @@ impl Repository {
                 opts,
                 commits: std::sync::Mutex::default(),
                 protection: std::sync::Mutex::default(),
+                branch_locks: std::sync::Mutex::default(),
             }),
             identity,
         }
@@ -550,6 +556,24 @@ impl Repository {
         }
         cache.insert(id, c.clone());
         Ok(c)
+    }
+
+    /// Wait for this process's turn to move `branch` (see `Inner::branch_locks`).
+    /// The guard is held for the whole operation, retries included.
+    async fn lock_branch(&self, branch: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = {
+            let mut locks = self
+                .inner
+                .branch_locks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if locks.len() > 1024 {
+                // forget locks nobody holds or waits for
+                locks.retain(|_, l| Arc::strong_count(l) > 1);
+            }
+            locks.entry(branch.to_owned()).or_default().clone()
+        };
+        lock.lock_owned().await
     }
 
     /// First-parent history from `reference`, newest first.
@@ -850,6 +874,7 @@ impl Repository {
         metadata: BTreeMap<String, String>,
     ) -> Result<CommitId> {
         self.ensure_unprotected(branch).await?;
+        let _turn = self.lock_branch(branch).await;
         for (path, entry) in &changes {
             validate_path(path)?;
             if let Some(e) = entry {
@@ -1156,6 +1181,7 @@ impl Repository {
         metadata: BTreeMap<String, String>,
     ) -> Result<CommitId> {
         self.ensure_unprotected(branch).await?;
+        let _turn = self.lock_branch(branch).await;
         // 1. seal (retrying is safe: sealing never drops a token)
         let (mut state, mut version) = 'seal: {
             for attempt in 0..MERGE_ATTEMPTS {
@@ -1279,6 +1305,7 @@ impl Repository {
     /// uncommitted changes (git `reset --hard`). Returns that commit.
     pub async fn reset_hard(&self, branch: &str, to: &str) -> Result<CommitId> {
         self.ensure_unprotected(branch).await?;
+        let _turn = self.lock_branch(branch).await;
         let target = self.resolve(to).await?;
         for _ in 0..MAX_ATTEMPTS {
             let (s, v) = self.branch(branch).await?;
@@ -1306,6 +1333,7 @@ impl Repository {
         parent: Option<usize>,
     ) -> Result<CommitId> {
         self.ensure_unprotected(branch).await?;
+        let _turn = self.lock_branch(branch).await;
         let id = self.resolve(reference).await?;
         let c = self.commit_info(id).await?;
         let parent_id = match (c.parents.len(), parent) {
@@ -1420,6 +1448,7 @@ impl Repository {
     /// "Merge"). Retries automatically if `dest` moves while merging.
     pub async fn merge(&self, source: &str, dest: &str, opts: &MergeOptions) -> Result<CommitId> {
         let src = self.resolve(source).await?;
+        let _turn = self.lock_branch(dest).await;
         for attempt in 0..MERGE_ATTEMPTS {
             if attempt > 0 {
                 backoff(attempt).await;

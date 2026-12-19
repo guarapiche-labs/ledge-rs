@@ -387,3 +387,54 @@ async fn commit_changes_is_atomic_and_keeps_staged_writes() {
     assert_eq!(read(&r, "main", "staged.txt").await.as_deref(), Some("s"));
     assert_eq!(r.uncommitted("main").await.unwrap().len(), 1);
 }
+
+/// Many pipeline runs merging into one branch at once (#135): within one
+/// process they queue instead of racing the compare-and-swap, so none fails;
+/// a second handle (another replica) still races safely through the CAS.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn concurrent_merges_into_one_branch_all_land() {
+    let store = Store::new(Arc::new(InMemory::new()), "merges")
+        .with_latency(Duration::from_micros(200), Duration::from_millis(4));
+    let r = Repository::create_on(store.clone(), "main", SMALL, RepoOptions::default())
+        .await
+        .unwrap();
+    r.set_protected_branches(vec![]).await.unwrap();
+    let r2 = Repository::open_on(store, RepoOptions::default())
+        .await
+        .unwrap();
+    let runs = 48;
+    for i in 0..runs {
+        let br = format!("run-{i}");
+        r.create_branch(&br, "main").await.unwrap();
+        r.put(&br, &format!("runs/{i}.txt"), b(&i.to_string()))
+            .await
+            .unwrap();
+        r.commit(&br, "run", BTreeMap::new()).await.unwrap();
+    }
+    let merges: Vec<_> = (0..runs)
+        .map(|i| {
+            // three quarters through one handle, the rest through "another replica"
+            let r = if i % 4 == 3 { r2.clone() } else { r.clone() };
+            tokio::spawn(async move {
+                r.merge(&format!("run-{i}"), "main", &MergeOptions::default())
+                    .await
+            })
+        })
+        .collect();
+    let mut failed = Vec::new();
+    for (i, m) in merges.into_iter().enumerate() {
+        if let Err(e) = m.await.unwrap() {
+            failed.push((i, e.to_string()));
+        }
+    }
+    assert!(failed.is_empty(), "merges failed: {failed:?}");
+    assert_eq!(r.list("main", "runs/").await.unwrap().len(), runs);
+    let merge_commits = r
+        .log("main", 1000)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|(_, c)| c.parents.len() == 2)
+        .count();
+    assert_eq!(merge_commits, runs);
+}
