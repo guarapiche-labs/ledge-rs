@@ -86,6 +86,11 @@ jobs:
           uv run --no-project --with pyyaml python -c 'import json, yaml; docs = [d for d in yaml.safe_load_all(open("/tmp/mon.yaml")) if d]; kinds = {d["kind"] for d in docs}; assert {"ServiceMonitor", "PrometheusRule"} <= kinds, kinds; cm = next(d for d in docs if d["kind"] == "ConfigMap" and d["metadata"]["name"].endswith("-dashboard")); assert json.loads(cm["data"]["ledge.json"])["uid"] == "ledge-overview"'
           # misconfigurations must be refused
           ! helm template t deploy/helm/ledge 2>/dev/null
+          # values.schema.json (#61): misspelled keys and invalid choices fail at install time
+          ! helm template t deploy/helm/ledge --set storage=s3://b/x --set auth.bootstrapAdmin.existingSecret=adm \
+            --set auth.mdoe=none 2>/dev/null
+          ! helm template t deploy/helm/ledge --set storage=s3://b/x --set auth.bootstrapAdmin.existingSecret=adm \
+            --set logFormat=xml 2>/dev/null
           ! helm template t deploy/helm/ledge --set storage=s3://b/x 2>/dev/null
           # a private key must never end up in the trusted (public) keys
           ! helm template t deploy/helm/ledge --set storage=s3://b/x \

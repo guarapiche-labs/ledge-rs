@@ -5,8 +5,30 @@ type: application
 version: 0.0.1
 appVersion: "0.0.1"
 home: https://github.com/guarapiche-labs/ledge-rs
+icon: https://raw.githubusercontent.com/guarapiche-labs/ledge-rs/main/docs/assets/logo.svg
 sources:
   - https://github.com/guarapiche-labs/ledge-rs
-keywords: [data-lake, version-control, s3, lakefs-compatible]
+keywords: [data-lake, version-control, git, s3, azure, object-storage, lakefs-compatible]
+maintainers:
+  - name: Gian Violi
+    url: https://github.com/gfvioli
 annotations:
   licenses: MIT OR Apache-2.0
+  # Artifact Hub (https://artifacthub.io/docs/topics/annotations/helm/)
+  artifacthub.io/license: MIT OR Apache-2.0
+  artifacthub.io/category: storage
+  artifacthub.io/prerelease: "true"
+  artifacthub.io/operator: "false"
+  artifacthub.io/links: |
+    - name: Deploying ledge on Kubernetes
+      url: https://github.com/guarapiche-labs/ledge-rs/blob/main/docs/deploying.md
+    - name: Securing the storage
+      url: https://github.com/guarapiche-labs/ledge-rs/blob/main/docs/securing-storage.md
+    - name: Backup and restore
+      url: https://github.com/guarapiche-labs/ledge-rs/blob/main/docs/backup-restore.md
+  artifacthub.io/images: |
+    - name: ledge-rs
+      image: ghcr.io/guarapiche-labs/ledge-rs
+      platforms:
+        - linux/amd64
+        - linux/arm64
