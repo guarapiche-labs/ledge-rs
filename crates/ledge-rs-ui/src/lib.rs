@@ -86,6 +86,7 @@ pub fn router(source: Arc<dyn RepoSource>, base: &str) -> Router {
         .route("/r/{repo}/tree", get(pages::tree))
         .route("/r/{repo}/blob", get(pages::blob))
         .route("/r/{repo}/raw", get(pages::raw))
+        .route("/r/{repo}/goto", get(pages::goto))
         .route("/r/{repo}/log", get(pages::log))
         .route("/r/{repo}/history", get(pages::history))
         .route("/r/{repo}/commit/{id}", get(pages::commit))

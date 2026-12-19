@@ -1,6 +1,6 @@
 # Web UI
 
-- **Status:** Implemented (v0, read-only). Layout v1: accepted as proposed (2026-12-19), with the file-view query and SQL Studio change (2026-12-20); not implemented yet
+- **Status:** Implemented (v0, read-only). Layout v1: accepted as proposed (2026-12-19), with the file-view query and SQL Studio change (2026-12-20); PR 1 (frame) implemented, PRs 2–5 pending
 - **Date:** 2026-12-18 (layout v1: 2026-12-19)
 - **Crates:** `ledge-rs-ui` (new), `ledge-rs-server` (`/ui`, sessions), `ledge-rs-cli` (`ledge ui`)
 
@@ -77,7 +77,7 @@ Current: [branches](mockups/ui-layout/img/current-repo.png) · [files](mockups/u
 ### The proposal
 
 1. **One header instead of the sidebar.** A 48 px app bar holds the brand, a **repository switcher**, a **ref switcher** (branch, tag, commit or any expression such as `main~3`), a "go to file, branch or commit" box, and who you are. Below it, repository **tabs**: Overview · Files · Commits · Compare · SQL · Settings (admins). The ref chosen in the header is carried in every tab's URL (`?ref=`), so there is one picker, not one per page. Without JavaScript, the switchers are `<details>` menus of links, plus a small `GET` form for free-text refs.
-2. **Two page widths.** Reading pages (Overview, Commits, Settings) are capped at 1,240 px and centred. Data pages (Files, file view, Compare, SQL) use the full width.
+2. **Two page widths.** Reading pages (Overview, Commits, Settings) are capped at 1,240 px and centred. Data pages (Files, file view, Compare, SQL) are wider, capped at 1,600 px, and also centred. The tabs line up with the page's column; only the app bar spans the window. *(Changed 2026-12-20 at Gian's request: data pages first used the full width.)*
 3. **Tables size their columns to the content.** Fixed-size cells (ids, sizes, times, chips, buttons) are `nowrap` and take only what they need. One or two flexible columns (path, message) take the rest and truncate with an ellipsis, with the full text on hover. Data tables (previews, results, row diffs) are as wide as their columns, with numbers right-aligned and the column type in the header (`orders i64`).
 4. **Split views on data pages.** A sticky 280 px navigation column next to the content:
    - **Files:** a directory tree (`<details>`, no JavaScript);
@@ -124,7 +124,13 @@ Gian decided this on 2026-12-20 (session 5). It replaces the mock's "Query" butt
 ### Implementation plan
 
 Five PRs, each usable on its own:
-1. the frame (app bar, tabs including **SQL Studio**, ref switcher, widths, density) across every page;
+1. the frame (app bar, tabs including **SQL Studio**, ref switcher, widths, density) across every page. **Done:**
+   - the repository switcher is a menu with the current repository and "All repositories" (listing every repository on each page view would cost one storage request per repository);
+   - the ref switcher lists up to 30 branches and 30 tags, and reloads the current page at the ref picked, or at any expression typed in its field;
+   - the go-to box (`/r/{repo}/goto?ref&q`) lands on an exact branch or tag, then a file, a directory, a branch or tag by prefix, and finally a commit id or ref expression;
+   - tables size their columns to their content, with one flexible column that truncates;
+   - everything below the app bar is centred (reading pages 1,240 px, data pages 1,600 px), and the tabs align with the page;
+   - screenshots: [overview](mockups/ui-layout/img/v1-pr1-overview.png) · [file](mockups/ui-layout/img/v1-pr1-file.png) · [600 px](mockups/ui-layout/img/v1-pr1-narrow.png);
 2. the files tree and the file view **with the inline query** (this carries the shared query box and result components);
 3. Compare as a split view;
 4. SQL Studio as a split view (table list with columns), reusing PR 2's components;

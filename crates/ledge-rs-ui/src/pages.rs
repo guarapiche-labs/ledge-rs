@@ -89,31 +89,53 @@ fn author(c: &Commit) -> &str {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Nav {
     Repos,
-    Branches,
+    Overview,
     Files,
     Commits,
     Compare,
     Sql,
 }
 
+/// How much of the window a page uses (design 0003, layout v1).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Width {
+    /// Reading pages: capped and centred.
+    Read,
+    /// Data pages: wider (1,600 px), also centred.
+    Wide,
+}
+
+/// Entries in the ref switcher's menu, per kind.
+const REF_MENU: usize = 30;
+
 struct Page<'a> {
     ui: &'a Ui,
-    viewer: Option<&'a Viewer>,
+    who: &'a Who,
     repo: Option<&'a str>,
     reference: Option<&'a str>,
+    /// This page under the repository (path and query without `ref`), so
+    /// the ref switcher can reload it at another ref.
+    here: String,
     nav: Nav,
+    width: Width,
     title: String,
     crumbs: Vec<(String, Option<String>)>,
 }
 
 impl<'a> Page<'a> {
     fn new(ui: &'a Ui, who: &'a Who, nav: Nav, title: impl Into<String>) -> Self {
+        let width = match nav {
+            Nav::Files | Nav::Compare | Nav::Sql => Width::Wide,
+            Nav::Repos | Nav::Overview | Nav::Commits => Width::Read,
+        };
         Self {
             ui,
-            viewer: who.as_ref().map(|Extension(v)| v),
+            who,
             repo: None,
             reference: None,
+            here: "/tree".into(),
             nav,
+            width,
             title: title.into(),
             crumbs: Vec::new(),
         }
@@ -122,10 +144,17 @@ impl<'a> Page<'a> {
     fn in_repo(mut self, repo: &'a str, reference: Option<&'a str>) -> Self {
         self.repo = Some(repo);
         self.reference = reference;
-        self.crumbs
-            .push(("Repositories".into(), Some(self.ui.base.clone())));
-        self.crumbs
-            .push((repo.to_owned(), Some(self.ui.repo_url(repo, ""))));
+        self
+    }
+
+    /// The page to reload when another ref is picked (default: Files).
+    fn here(mut self, here: impl Into<String>) -> Self {
+        self.here = here.into();
+        self
+    }
+
+    fn width(mut self, width: Width) -> Self {
+        self.width = width;
         self
     }
 
@@ -134,12 +163,58 @@ impl<'a> Page<'a> {
         self
     }
 
-    fn render(self, body: &Html) -> Html {
+    /// Crumbs for `path` at `reference`: the repository root, then each
+    /// directory (linked to Files), then the last segment.
+    fn path(mut self, repo: &str, reference: &str, path: &str) -> Self {
+        let ui = self.ui;
+        self = self.crumb(repo.to_owned(), Some(ui.tree_url(repo, reference, "")));
+        let parts: Vec<&str> = path
+            .trim_end_matches('/')
+            .split('/')
+            .filter(|p| !p.is_empty())
+            .collect();
+        let mut dir = String::new();
+        for (i, part) in parts.iter().enumerate() {
+            dir.push_str(part);
+            dir.push('/');
+            let href = (i + 1 < parts.len()).then(|| ui.tree_url(repo, reference, &dir));
+            self = self.crumb((*part).to_owned(), href);
+        }
+        self
+    }
+
+    fn viewer(&self) -> Option<&Viewer> {
+        self.who.as_ref().map(|Extension(v)| v)
+    }
+
+    /// `here` at ref `r`.
+    fn at(&self, repo: &str, r: &str) -> String {
+        let sep = if self.here.contains('?') { '&' } else { '?' };
+        self.ui
+            .repo_url(repo, &format!("{}{sep}ref={}", self.here, enc(r)))
+    }
+
+    /// Branches and tags for the ref switcher (empty on error: the menu is a convenience).
+    async fn refs(&self, repo: &str) -> (Vec<String>, Vec<String>) {
+        let Ok(r) = src(self.ui, self.who).repo(repo).await else {
+            return (Vec::new(), Vec::new());
+        };
+        let (b, t) = (r.branches().await, r.tags().await);
+        let mut branches = b.unwrap_or_default();
+        branches.truncate(REF_MENU);
+        let mut tags: Vec<String> = t.unwrap_or_default().into_iter().map(|(n, _)| n).collect();
+        tags.truncate(REF_MENU);
+        (branches, tags)
+    }
+
+    async fn render(self, body: &Html) -> Html {
         let base = &self.ui.base;
-        let item = |nav: Nav, href: String, label: &str, icon: &str| {
-            html! {
-                a.active[self.nav == nav] href=(href) { span.icon { (icon) } (label) }
-            }
+        let (branches, tags) = match self.repo {
+            Some(repo) => self.refs(repo).await,
+            None => (Vec::new(), Vec::new()),
+        };
+        let tab = |nav: Nav, href: String, label: &str| {
+            html! { a.on[self.nav == nav] href=(href) { (label) } }
         };
         html! {
             (DOCTYPE)
@@ -150,54 +225,79 @@ impl<'a> Page<'a> {
                     title { (self.title) " · ledge" }
                     link rel="stylesheet" href={ (base) "/style.css" };
                 }
-                body { div.layout {
-                    nav.sidebar {
-                        a.brand href=(base) {
-                            (LOGO)
-                            div { div.name { "ledge" } div.ver { "v" (ledge_rs_core::VERSION) } }
-                        }
-                        div.nav {
-                            (item(Nav::Repos, base.clone(), "Repositories", "▤"))
+                body {
+                    header.appbar {
+                        a.brand href=(base) title={ "ledge v" (ledge_rs_core::VERSION) } { (LOGO) span { "ledge" } }
+                        details.switch.menu {
+                            summary { span.k { "repo" } (self.repo.unwrap_or("all")) span.caret { "▾" } }
+                            div.pop {
+                                @if let Some(repo) = self.repo {
+                                    a.on href=(self.ui.repo_url(repo, "")) { (repo) }
+                                }
+                                a href=(base) { "All repositories →" }
+                            }
                         }
                         @if let Some(repo) = self.repo {
-                            div.caps { "Repository" }
-                            div.nav {
-                                a href=(self.ui.repo_url(repo, "")) { span.dot {} (repo) }
-                            }
-                            @let r = self.reference.unwrap_or("");
-                            @let q = if r.is_empty() { String::new() } else { format!("?ref={}", enc(r)) };
-                            div.nav {
-                                (item(Nav::Branches, self.ui.repo_url(repo, ""), "Branches", "⑂"))
-                                (item(Nav::Files, self.ui.repo_url(repo, &format!("/tree{q}")), "Files", "▢"))
-                                (item(Nav::Commits, self.ui.repo_url(repo, &format!("/log{q}")), "Commits", "●"))
-                                (item(Nav::Compare, self.ui.repo_url(repo, "/compare"), "Compare", "±"))
-                                (item(Nav::Sql, self.ui.repo_url(repo, &format!("/sql{q}")), "SQL", "⌕"))
-                            }
-                        }
-                        div.foot {
-                            @if let Some(v) = self.viewer {
-                                div { "Signed in as " b { (v.name) } }
-                                @if let Some(out) = &v.logout {
-                                    form method="post" action=(out) { button type="submit" { "Sign out" } }
+                            span.slash { "/" }
+                            @let current = self.reference.unwrap_or("");
+                            details.switch.menu {
+                                summary {
+                                    span.k { @if tags.iter().any(|t| t == current) { "tag" } @else if branches.iter().any(|b| b == current) || current.is_empty() { "branch" } @else { "ref" } }
+                                    span.mono { @if current.is_empty() { "default" } @else { (current) } }
+                                    span.caret { "▾" }
+                                }
+                                div.pop {
+                                    form method="get" action=(self.ui.repo_url(repo, "/goto")) {
+                                        input type="hidden" name="to" value=(self.here);
+                                        input name="ref" placeholder="branch, tag, commit or main~3" value=(current) aria-label="Ref";
+                                    }
+                                    @if !branches.is_empty() { div.cap { "Branches" } }
+                                    @for b in &branches { a.on[b == current] href=(self.at(repo, b)) { (b) } }
+                                    @if !tags.is_empty() { div.cap { "Tags" } }
+                                    @for t in &tags { a.on[t == current] href=(self.at(repo, t)) { (t) } }
                                 }
                             }
                         }
+                        span.grow {}
+                        @if let Some(repo) = self.repo {
+                            form.search method="get" action=(self.ui.repo_url(repo, "/goto")) {
+                                @if let Some(r) = self.reference { input type="hidden" name="ref" value=(r); }
+                                input type="search" name="q" placeholder="Go to file, branch or commit…" aria-label="Go to";
+                            }
+                        }
+                        @if let Some(v) = self.viewer() {
+                            span.who title={ "Signed in as " (v.name) } { (v.name) }
+                            @if let Some(out) = &v.logout {
+                                form.out method="post" action=(out) { button type="submit" { "Sign out" } }
+                            }
+                        }
                     }
-                    main {
-                        div.topbar {
-                            div.crumbs {
+                    @if let Some(repo) = self.repo {
+                        @let r = self.reference.unwrap_or("");
+                        @let q = if r.is_empty() { String::new() } else { format!("?ref={}", enc(r)) };
+                        nav.rtabs { div.col.read[self.width == Width::Read].wide[self.width == Width::Wide] {
+                            (tab(Nav::Overview, self.ui.repo_url(repo, ""), "Overview"))
+                            (tab(Nav::Files, self.ui.repo_url(repo, &format!("/tree{q}")), "Files"))
+                            (tab(Nav::Commits, self.ui.repo_url(repo, &format!("/log{q}")), "Commits"))
+                            (tab(Nav::Compare, self.ui.repo_url(repo, &if r.is_empty() { "/compare".to_owned() } else { format!("/compare?head={}", enc(r)) }), "Compare"))
+                            (tab(Nav::Sql, self.ui.repo_url(repo, &format!("/sql{q}")), "SQL Studio"))
+                        } }
+                    }
+                    main.page.read[self.width == Width::Read].wide[self.width == Width::Wide] {
+                        @if !self.crumbs.is_empty() {
+                            div.path {
                                 @for (i, (label, href)) in self.crumbs.iter().enumerate() {
                                     @if i > 0 { span.sep { "/" } }
                                     @match href {
                                         Some(h) => a href=(h) { (label) },
-                                        None => span.here { (label) },
+                                        None => b { (label) },
                                     }
                                 }
                             }
                         }
                         (body)
                     }
-                } }
+                }
             }
         }
     }
@@ -286,13 +386,13 @@ fn row_diff_table(d: &ledge_rs_tables::RowDiff) -> Result<Html, ledge_rs_tables:
 fn commit_rows(ui: &Ui, repo: &str, commits: &[(CommitId, Commit)]) -> Html {
     html! {
         table.grid {
-            thead { tr { th { "Commit" } th { "Message" } th { "Author" } th { "Committer" } th { "When" } } }
+            thead { tr { th { "Commit" } th.x { "Message" } th { "Author" } th { "Committer" } th { "When" } } }
             tbody {
                 @for (id, c) in commits {
                     @let id = id.to_string();
                     tr {
                         td { a.sha href=(ui.commit_url(repo, &id)) { (short(&id)) } }
-                        td { (c.message) @if c.parents.len() > 1 { " " span.chip.plain { "merge" } } }
+                        td.x title=(c.message) { (c.message) @if c.parents.len() > 1 { " " span.chip.plain { "merge" } } }
                         td.mono { (author(c)) }
                         td.mono.muted { (c.committer) }
                         td.mono.muted title=(c.time_ms) { (ago(c.time_ms)) }
@@ -382,7 +482,7 @@ pub(crate) async fn home(State(ui): St, who: Who) -> UiResult<Html> {
                 div.empty { "No repositories yet. Create one with " code { "ledge" } ", the API or " code { "ledgers.Catalog" } "." }
             } @else {
                 table.grid {
-                    thead { tr { th { "Repository" } th { "Default branch" } th.num { "Branches" } th { "Last commit" } th { "When" } } }
+                    thead { tr { th { "Repository" } th { "Default branch" } th.num { "Branches" } th.x { "Last commit" } th { "When" } } }
                     tbody {
                         @for (name, default, branches, head) in &rows {
                             tr {
@@ -390,7 +490,7 @@ pub(crate) async fn home(State(ui): St, who: Who) -> UiResult<Html> {
                                 td { span.chip.protected { (default) } }
                                 td.num { (branches) }
                                 @if let Some((id, c)) = head {
-                                    td { a.sha href=(ui.commit_url(name, &id.to_string())) { (short(&id.to_string())) } " " (c.message) }
+                                    td.x title=(c.message) { a.sha href=(ui.commit_url(name, &id.to_string())) { (short(&id.to_string())) } " " (c.message) }
                                     td.mono.muted { (ago(c.time_ms)) }
                                 } @else { td {} td {} }
                             }
@@ -401,8 +501,8 @@ pub(crate) async fn home(State(ui): St, who: Who) -> UiResult<Html> {
         }
     };
     Ok(Page::new(&ui, &who, Nav::Repos, "Repositories")
-        .crumb("Repositories", None)
-        .render(&body))
+        .render(&body)
+        .await)
 }
 
 pub(crate) async fn repo(State(ui): St, who: Who, Path(name): Path<String>) -> UiResult<Html> {
@@ -433,7 +533,7 @@ pub(crate) async fn repo(State(ui): St, who: Who, Path(name): Path<String>) -> U
         div.panel {
             div.head { span.title { "Branches" } }
             table.grid {
-                thead { tr { th { "Branch" } th { "Head" } th { "Message" } th { "Author" } th { "When" } th {} } }
+                thead { tr { th { "Branch" } th { "Head" } th.x { "Message" } th { "Author" } th { "When" } th {} } }
                 tbody {
                     @for (b, id, c, dirty, prot) in &branches {
                         @let id = id.to_string();
@@ -443,7 +543,7 @@ pub(crate) async fn repo(State(ui): St, who: Who, Path(name): Path<String>) -> U
                                 @if *dirty > 0 { " " span.chip.changed title="uncommitted changes" { (dirty) " uncommitted" } }
                             }
                             td { a.sha href=(ui.commit_url(&name, &id)) { (short(&id)) } }
-                            td { (c.message) }
+                            td.x title=(c.message) { (c.message) }
                             td.mono.muted { (author(c)) }
                             td.mono.muted { (ago(c.time_ms)) }
                             td { @if *b != default {
@@ -460,15 +560,16 @@ pub(crate) async fn repo(State(ui): St, who: Who, Path(name): Path<String>) -> U
                 table.grid {
                     tbody { @for (t, id) in &tags {
                         @let id = id.to_string();
-                        tr { td { a href=(ui.tree_url(&name, t, "")) { span.chip.plain { (t) } } } td { a.sha href=(ui.commit_url(&name, &id)) { (short(&id)) } } }
+                        tr { td { a href=(ui.tree_url(&name, t, "")) { span.chip.plain { (t) } } } td.x { a.sha href=(ui.commit_url(&name, &id)) { (short(&id)) } } }
                     } }
                 }
             }
         }
     };
-    Ok(Page::new(&ui, &who, Nav::Branches, name.clone())
-        .in_repo(&name, None)
-        .render(&body))
+    Ok(Page::new(&ui, &who, Nav::Overview, name.clone())
+        .in_repo(&name, Some(&default))
+        .render(&body)
+        .await)
 }
 
 // ---- files -------------------------------------------------------------------------
@@ -479,19 +580,6 @@ pub(crate) struct RefPath {
     reference: Option<String>,
     #[serde(default)]
     path: String,
-}
-
-fn ref_bar(ui: &Ui, repo: &str, branches: &[String], current: &str, action: &str) -> Html {
-    html! {
-        form.bar method="get" action=(ui.repo_url(repo, action)) {
-            label for="ref" { "Ref" }
-            select id="ref" name="ref" onchange="this.form.submit()" {
-                @if !branches.iter().any(|b| b == current) { option selected value=(current) { (current) } }
-                @for b in branches { option value=(b) selected[b == current] { (b) } }
-            }
-            noscript { button type="submit" { "Go" } }
-        }
-    }
 }
 
 pub(crate) async fn tree(
@@ -519,7 +607,6 @@ pub(crate) async fn tree(
             None => files.push((path, rest, e)),
         }
     }
-    let branches = r.branches().await?;
     let tabular = entries
         .iter()
         .filter(|(p, _)| sql::format_of(p).is_some())
@@ -527,13 +614,12 @@ pub(crate) async fn tree(
     let body = html! {
         h1 { "Files" }
         p.sub { "at " b.mono { (reference) } @if !prefix.is_empty() { " / " b.mono { (prefix) } } " · " b { (entries.len()) } " objects" }
-        (ref_bar(&ui, &name, &branches, &reference, "/tree"))
         div.panel {
             @if entries.is_empty() {
                 div.empty { "Nothing here yet." }
             } @else {
                 table.grid {
-                    thead { tr { th { "Name" } th.num { "Size" } th { "Written" } th {} } }
+                    thead { tr { th.x { "Name" } th.num { "Size" } th { "Written" } th {} } }
                     tbody {
                         @if !prefix.is_empty() {
                             @let up = prefix.trim_end_matches('/').rsplit_once('/').map_or("", |(p, _)| p);
@@ -566,8 +652,10 @@ pub(crate) async fn tree(
     };
     Ok(Page::new(&ui, &who, Nav::Files, format!("{name}: files"))
         .in_repo(&name, Some(&reference))
-        .crumb(reference.clone(), None)
-        .render(&body))
+        .here(format!("/tree?path={}", enc(&q.path)))
+        .path(&name, &reference, &q.path)
+        .render(&body)
+        .await)
 }
 
 #[cfg_attr(not(feature = "sql"), allow(clippy::unused_async))]
@@ -646,9 +734,84 @@ pub(crate) async fn blob(
     };
     Ok(Page::new(&ui, &who, Nav::Files, q.path.clone())
         .in_repo(&name, Some(&reference))
-        .crumb(reference.clone(), Some(ui.tree_url(&name, &reference, "")))
-        .crumb(q.path.clone(), None)
-        .render(&body))
+        .here(format!("/blob?path={}", enc(&q.path)))
+        .path(&name, &reference, &q.path)
+        .render(&body)
+        .await)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct GotoQuery {
+    #[serde(rename = "ref")]
+    reference: Option<String>,
+    /// What to find: a branch, tag, commit id (prefix), path or ref expression.
+    #[serde(default)]
+    q: String,
+    /// The ref switcher's free-text form: the page to reload at `ref`.
+    to: Option<String>,
+}
+
+/// The header's go-to box and free-text ref switcher: redirect to the best
+/// match for `q` (branch, tag, commit, file, directory, ref expression), or
+/// reload `to` at `ref`.
+pub(crate) async fn goto(
+    State(ui): St,
+    who: Who,
+    Path(name): Path<String>,
+    Query(g): Query<GotoQuery>,
+) -> UiResult<Response> {
+    let r = src(&ui, &who).repo(&name).await?;
+    let reference = g
+        .reference
+        .filter(|s| !s.trim().is_empty())
+        .map_or_else(|| r.default_branch().to_owned(), |s| s.trim().to_owned());
+    let go = |url: String| Ok(axum::response::Redirect::to(&url).into_response());
+    let q = g.q.trim();
+    if q.is_empty() {
+        r.resolve(&reference).await?; // an unknown ref is an error page, not a broken view
+        let to =
+            g.to.filter(|t| t.starts_with('/') && !t.starts_with("//"))
+                .unwrap_or_else(|| "/tree".into());
+        let sep = if to.contains('?') { '&' } else { '?' };
+        return go(ui.repo_url(&name, &format!("{to}{sep}ref={}", enc(&reference))));
+    }
+    let branches = r.branches().await?;
+    let tags: Vec<String> = r.tags().await?.into_iter().map(|(n, _)| n).collect();
+    let pick = |names: &[String]| {
+        names
+            .iter()
+            .find(|n| *n == q)
+            .or_else(|| names.iter().find(|n| n.starts_with(q)))
+            .cloned()
+    };
+    if let Some(b) = branches
+        .iter()
+        .find(|n| *n == q)
+        .cloned()
+        .or_else(|| tags.iter().find(|n| *n == q).cloned())
+    {
+        return go(ui.tree_url(&name, &b, ""));
+    }
+    let path = q.trim_start_matches('/');
+    if r.stat(&reference, path).await?.is_some() {
+        return go(ui.blob_url(&name, &reference, path));
+    }
+    let dir = format!("{}/", path.trim_end_matches('/'));
+    let l = r.list_dir(&reference, &dir, None, 1).await?;
+    if !l.entries.is_empty() || !l.prefixes.is_empty() {
+        return go(ui.tree_url(&name, &reference, &dir));
+    }
+    if let Some(b) = pick(&branches).or_else(|| pick(&tags)) {
+        return go(ui.tree_url(&name, &b, ""));
+    }
+    if let Ok(id) = r.resolve(q).await {
+        return if q.len() >= 4 && q.bytes().all(|b| b.is_ascii_hexdigit()) {
+            go(ui.commit_url(&name, &id.to_string()))
+        } else {
+            go(ui.log_url(&name, q))
+        };
+    }
+    Err(Error::NotFound(format!("nothing named {q:?} at {reference}")).into())
 }
 
 /// Raw bytes, always as a download (never rendered by the browser). The
@@ -710,11 +873,9 @@ pub(crate) async fn log(
     let reference = q.reference.unwrap_or_else(|| r.default_branch().to_owned());
     let limit = q.limit.unwrap_or(100).min(1000);
     let commits = r.log(&reference, limit).await?;
-    let branches = r.branches().await?;
     let body = html! {
         h1 { "Commits" }
         p.sub { "first-parent history of " b.mono { (reference) } }
-        (ref_bar(&ui, &name, &branches, &reference, "/log"))
         div.panel { (commit_rows(&ui, &name, &commits)) }
         @if commits.len() == limit {
             a.btn href={ (ui.log_url(&name, &reference)) "&limit=" (limit * 4) } { "More" }
@@ -723,8 +884,9 @@ pub(crate) async fn log(
     Ok(
         Page::new(&ui, &who, Nav::Commits, format!("{name}: commits"))
             .in_repo(&name, Some(&reference))
-            .crumb(reference.clone(), None)
-            .render(&body),
+            .here("/log")
+            .render(&body)
+            .await,
     )
 }
 
@@ -754,7 +916,7 @@ pub(crate) async fn history(
         div.panel {
             @if versions.is_empty() { div.empty { "No committed versions in this range." } } @else {
                 table.grid {
-                    thead { tr { th { "Commit" } th { "Message" } th { "Author" } th { "Committed" } th.num { "Size" } th {} } }
+                    thead { tr { th { "Commit" } th.x { "Message" } th { "Author" } th { "Committed" } th.num { "Size" } th {} } }
                     tbody {
                         @for (i, (id, c, e)) in versions.iter().enumerate() {
                             @let id = id.to_string();
@@ -763,7 +925,7 @@ pub(crate) async fn history(
                                 .or_else(|| c.parents.first().map(ToString::to_string));
                             tr {
                                 td { a.sha href=(ui.commit_url(&name, &id)) { (short(&id)) } }
-                                td { (c.message) }
+                                td.x title=(c.message) { (c.message) }
                                 td.mono.muted { (author(c)) }
                                 td.mono.muted { (ago(c.time_ms)) }
                                 td.num { @if let Some(e) = e { (size(e.size)) } @else { span.chip.removed { "deleted" } } }
@@ -789,13 +951,15 @@ pub(crate) async fn history(
     Ok(
         Page::new(&ui, &who, Nav::Files, format!("{}: history", q.path))
             .in_repo(&name, Some(&reference))
-            .crumb(reference.clone(), Some(ui.tree_url(&name, &reference, "")))
+            .here(format!("/history?path={}", enc(&q.path)))
+            .path(&name, &reference, &format!("{}/", q.path))
             .crumb(
-                q.path.clone(),
+                q.path.rsplit('/').next().unwrap_or(&q.path).to_owned(),
                 Some(ui.blob_url(&name, &reference, &q.path)),
             )
             .crumb("history", None)
-            .render(&body),
+            .render(&body)
+            .await,
     )
 }
 
@@ -837,8 +1001,9 @@ pub(crate) async fn commit(
     };
     Ok(Page::new(&ui, &who, Nav::Commits, c.message.clone())
         .in_repo(&name, None)
-        .crumb(short(&full).to_owned(), None)
-        .render(&body))
+        .width(Width::Wide)
+        .render(&body)
+        .await)
 }
 
 // ---- compare ------------------------------------------------------------------------
@@ -847,6 +1012,9 @@ pub(crate) async fn commit(
 pub(crate) struct CompareQuery {
     base: Option<String>,
     head: Option<String>,
+    /// The header's ref switcher: the same as `head`.
+    #[serde(rename = "ref")]
+    reference: Option<String>,
 }
 
 pub(crate) async fn compare(
@@ -858,7 +1026,7 @@ pub(crate) async fn compare(
     let r = src(&ui, &who).repo(&name).await?;
     let branches = r.branches().await?;
     let base = q.base.unwrap_or_else(|| r.default_branch().to_owned());
-    let head = q.head.unwrap_or_else(|| {
+    let head = q.head.or(q.reference).unwrap_or_else(|| {
         branches
             .iter()
             .find(|b| **b != base)
@@ -906,8 +1074,9 @@ pub(crate) async fn compare(
     Ok(
         Page::new(&ui, &who, Nav::Compare, format!("{name}: {base}...{head}"))
             .in_repo(&name, Some(&head))
-            .crumb(format!("{base}...{head}"), None)
-            .render(&body),
+            .here(format!("/compare?base={}", enc(&base)))
+            .render(&body)
+            .await,
     )
 }
 
@@ -1159,9 +1328,9 @@ pub(crate) async fn sql(
     };
     Ok(Page::new(&ui, &who, Nav::Sql, format!("{name}: SQL"))
         .in_repo(&name, Some(&reference))
-        .crumb(reference.clone(), None)
-        .crumb("SQL", None)
-        .render(&body))
+        .here(format!("/sql?q={}", enc(&q.q)))
+        .render(&body)
+        .await)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1189,7 +1358,7 @@ fn sql_tables_panel(
             }
             @if tables.is_empty() { div.empty { "No CSV, TSV, Parquet or JSON-lines files at this ref." } } @else {
                 table.grid {
-                    thead { tr { th { "Table" } th { "File" } th.num { "Size" } th { "Written" } th { "Last commit" } } }
+                    thead { tr { th { "Table" } th.x { "File" } th.num { "Size" } th { "Written" } th { "Last commit" } } }
                     tbody { @for (t, p, e) in tables {
                         @let collided = name_counts.get(t.as_str()).copied().unwrap_or(0) > 1;
                         @let q = if collided { sql::exact_path_query(p) } else { format!("SELECT * FROM {t} LIMIT 20") };
@@ -1382,6 +1551,102 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(got, big);
+    }
+
+    async fn demo() -> axum::Router {
+        use ledge_rs_core::Catalog;
+        use object_store::memory::InMemory;
+        let catalog = Catalog::new(Arc::new(InMemory::new()), "");
+        let repo = catalog.create("lake", "main").await.unwrap();
+        repo.set_protected_branches(vec![]).await.unwrap();
+        repo.put("main", "marts/daily/orders.csv", Bytes::from("a\n1\n"))
+            .await
+            .unwrap();
+        repo.commit("main", "load", std::collections::BTreeMap::new())
+            .await
+            .unwrap();
+        repo.create_branch("run-1", "main").await.unwrap();
+        repo.create_tag("v1", "main").await.unwrap();
+        crate::router(Arc::new(catalog), "/ui")
+    }
+
+    async fn get(app: &axum::Router, uri: &str) -> (u16, String, String) {
+        use tower::ServiceExt as _;
+        let resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::get(uri)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status().as_u16();
+        let location = resp
+            .headers()
+            .get(header::LOCATION)
+            .map_or_else(String::new, |v| v.to_str().unwrap().to_owned());
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (
+            status,
+            location,
+            String::from_utf8_lossy(&body).into_owned(),
+        )
+    }
+
+    /// Layout v1 (#97): one app bar with repository and ref switchers, tabs
+    /// (with SQL Studio), path crumbs, and the ref carried by the tabs.
+    #[tokio::test]
+    async fn frame_has_switchers_tabs_and_path() {
+        let app = demo().await;
+        let (status, _, html) =
+            get(&app, "/r/lake/blob?ref=run-1&path=marts/daily/orders.csv").await;
+        assert_eq!(status, 200);
+        assert!(html.contains("class=\"appbar\""));
+        assert!(!html.contains("sidebar"));
+        for tab in ["Overview", "Files", "Commits", "Compare", "SQL Studio"] {
+            assert!(html.contains(&format!(">{tab}</a>")), "{tab}");
+        }
+        // the ref switcher lists branches and tags, and reloads this file at each
+        assert!(html.contains("/ui/r/lake/blob?path=marts/daily/orders.csv&amp;ref=main"));
+        assert!(html.contains("/ui/r/lake/blob?path=marts/daily/orders.csv&amp;ref=v1"));
+        // tabs keep the ref; path crumbs link each directory
+        assert!(html.contains("/ui/r/lake/log?ref=run-1"));
+        assert!(html.contains("/ui/r/lake/tree?ref=run-1&amp;path=marts/daily/"));
+        // reading pages are capped, data pages are wide
+        assert!(html.contains("class=\"page wide\""));
+        let (_, _, html) = get(&app, "/r/lake/log?ref=main").await;
+        assert!(html.contains("class=\"page read\""));
+    }
+
+    #[tokio::test]
+    async fn goto_finds_files_dirs_refs_and_commits() {
+        let app = demo().await;
+        let go = |q: &str| format!("/r/lake/goto?ref=main&q={}", enc(q));
+        let (s, l, _) = get(&app, &go("marts/daily/orders.csv")).await;
+        assert_eq!(
+            (s, l.as_str()),
+            (303, "/ui/r/lake/blob?ref=main&path=marts/daily/orders.csv")
+        );
+        let (_, l, _) = get(&app, &go("marts")).await;
+        assert_eq!(l, "/ui/r/lake/tree?ref=main&path=marts/");
+        let (_, l, _) = get(&app, &go("run")).await;
+        assert_eq!(l, "/ui/r/lake/tree?ref=run-1&path=");
+        let (_, l, _) = get(&app, &go("v1")).await;
+        assert_eq!(l, "/ui/r/lake/tree?ref=v1&path=");
+        let (_, l, _) = get(&app, &go("main~1")).await;
+        assert_eq!(l, "/ui/r/lake/log?ref=main~1");
+        let (s, _, _) = get(&app, &go("nothing-like-this")).await;
+        assert_eq!(s, 404);
+        // the ref switcher's free-text form
+        let (_, l, _) = get(&app, "/r/lake/goto?ref=v1&to=/log").await;
+        assert_eq!(l, "/ui/r/lake/log?ref=v1");
+        let (_, l, _) = get(&app, "/r/lake/goto?ref=v1&to=//evil.example").await;
+        assert_eq!(l, "/ui/r/lake/tree?ref=v1");
+        let (s, _, _) = get(&app, "/r/lake/goto?ref=nope&to=/log").await;
+        assert_eq!(s, 404);
     }
 
     #[cfg(feature = "sql")]
