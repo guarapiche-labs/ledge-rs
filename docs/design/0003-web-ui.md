@@ -1,6 +1,6 @@
 # Web UI
 
-- **Status:** Implemented (v0, read-only). Layout v1: accepted as proposed (2026-12-19), not implemented yet
+- **Status:** Implemented (v0, read-only). Layout v1: accepted as proposed (2026-12-19), with the file-view query and SQL Studio change (2026-12-20); not implemented yet
 - **Date:** 2026-12-18 (layout v1: 2026-12-19)
 - **Crates:** `ledge-rs-ui` (new), `ledge-rs-server` (`/ui`, sessions), `ledge-rs-cli` (`ledge ui`)
 
@@ -110,13 +110,24 @@ Accepted as mocked, so the questions asked with the proposal are settled as foll
 4. **Go-to box:** part of the layout, in the header.
 5. **Anything else:** smaller improvements are left for later, as separate issues.
 
+### Change after acceptance: the query lives in the file view, and SQL becomes SQL Studio (2026-12-20)
+
+Gian decided this on 2026-12-20 (session 5). It replaces the mock's "Query" button and "open in SQL →" link on the file view.
+
+- **File view of a tabular file** (`/blob?ref&path[&q]`): the metadata strip, then an **editable query box prefilled** with `SELECT * FROM <table> LIMIT 20`, then its result. That result *is* the preview: there is no separate preview table and no "edit in SQL" step. Submitting the form reruns the query on the same page. `q` is in the URL, so a query on a file can be shared.
+  - `<table>` is the file's table name, or its quoted exact path when two files map to the same name (as on the SQL page, #147). The query may reference other tables at the same ref too; it uses the same read-only, bounded engine.
+  - The **Versions** column, the ref switcher and the History links **keep `q`**, so the same query reruns on another version of the file. That is a cheap way to compare pipeline runs.
+  - **Clicking a tabular file in the tree opens the file view**, no longer the SQL console.
+  - Non-tabular files, and builds without the `sql` feature, keep the static preview (text, or the first rows read by `ledge-rs-tables`).
+- **The SQL tab is renamed SQL Studio.** It is a free-form playground over the whole repository at the chosen ref: the table list (with columns) on the left is preloaded with every tabular file at the ref, and the user can write any read-only query across them (joins, CTEs, `EXPLAIN`). It opens with a starter query on the first table. Its limits are those in **SQL** above (and the bounded table scan from #147).
+
 ### Implementation plan
 
 Five PRs, each usable on its own:
-1. the frame (app bar, tabs, ref switcher, widths, density) across every page;
-2. the files tree and the file view;
+1. the frame (app bar, tabs including **SQL Studio**, ref switcher, widths, density) across every page;
+2. the files tree and the file view **with the inline query** (this carries the shared query box and result components);
 3. Compare as a split view;
-4. SQL as a split view;
+4. SQL Studio as a split view (table list with columns), reusing PR 2's components;
 5. the overview with ahead/behind.
 
 ## Alternatives considered

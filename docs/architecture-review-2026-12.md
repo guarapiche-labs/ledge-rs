@@ -175,9 +175,12 @@ Two criteria govern what belongs in `v0.1` (target **2027-01-31**):
    - `#146` (streaming `Repo` trait + streaming `/ui` `raw` downloads + CLI streaming)
    - `#148` (process-wide byte-bounded `Catalog` cache)
    - `#118` remainder (`fsspec` ranged `_fetch_range` on top of `#119` + `#126`)
+   - *(Session 5)* design 0003 change: the query lives in the file view, and the SQL tab becomes **SQL Studio** (docs only, so `#97` can start right after `#146`)
+   - *(Session 5)* dependency update superseding `#142` (maud 0.28 port, `rsa` 0.10, ADR 0007 ignore removed)
 3. **Wave 3 — UI & Audit Closure:**
-   - `#147` (UI SQL AST table extraction & collision handling)
-   - `#97` (Web UI layout v1, in its planned PR sequence)
+   - `#147` (UI SQL AST table extraction & collision handling) — done in Wave 1 (`#162`)
+   - `#97` (Web UI layout v1, in its planned PR sequence; PR 1 waits for `#146` because both edit `pages.rs`)
+   - `#154` (`FORMAT = 1` golden fixtures; core tests only)
    - `#31` (revised Design 0012: explicit `Identity` audit context + stdout `ledge::audit` sink) and `#20` (OIDC in `kind` e2e)
 4. **Wave 4 — Public Launch Polish:**
    - `#21`, `#23`, `#61`, `#65`, `#70`, plus closing decision gates `#24`, `#25`, `#69`.
