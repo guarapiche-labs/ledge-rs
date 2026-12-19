@@ -39,6 +39,8 @@ pub struct Catalog {
     committer: String,
     signer: Option<Arc<crate::SigningKey>>,
     trusted: Option<Arc<crate::TrustedKeys>>,
+    /// Node and commit cache shared by every repository of the catalog.
+    nodes: crate::Cache,
     cache: RwLock<HashMap<String, Repository>>,
 }
 
@@ -52,8 +54,24 @@ impl Catalog {
             committer: "ledge".into(),
             signer: None,
             trusted: None,
+            nodes: crate::Cache::global(),
             cache: RwLock::default(),
         }
+    }
+
+    /// Cache tree nodes and commits of all repositories in `cache`, one
+    /// byte budget for the whole catalog (#148). The default is the
+    /// process-wide [`Cache::global`](crate::Cache::global).
+    #[must_use]
+    pub fn with_cache(mut self, cache: crate::Cache) -> Self {
+        self.nodes = cache;
+        self
+    }
+
+    /// The node and commit cache in use.
+    #[must_use]
+    pub fn cache(&self) -> &crate::Cache {
+        &self.nodes
     }
 
     /// Default committer of the repository handles (callers usually override
@@ -106,6 +124,7 @@ impl Catalog {
             committer: self.committer.clone(),
             signer: self.signer.clone(),
             trusted: self.trusted.clone(),
+            cache: Some(self.nodes.clone()),
             ..RepoOptions::default()
         }
     }

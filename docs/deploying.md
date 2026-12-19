@@ -164,6 +164,9 @@ ledge-server exports Prometheus metrics on the `metrics` port (9090, `/metrics`)
 | `ledge_http_request_duration_seconds` | same | Histogram |
 | `ledge_authz_denied_total` | `needed` (the role that was missing) | Requests refused by RBAC |
 | `ledge_fsck_problems`, `ledge_fsck_last_run_timestamp_seconds` | `repo` | From the fsck CronJob (above) |
+| `ledge_cache_bytes`, `ledge_cache_max_bytes`, `ledge_cache_entries`, `ledge_cache_hits_total`, `ledge_cache_misses_total` | | The tree-node and commit cache shared by all repositories |
+
+**Memory.** Tree nodes and commits are cached in one budget for all repositories, `LEDGE_CACHE_MIB` (chart: `cacheMiB`, default 128). Entries are weighed by their size in memory, and the least useful ones are evicted first. Keep the budget well below `resources.limits.memory` (512 Mi by default) and raise both together. A low hit ratio (`ledge_cache_hits_total` against `ledge_cache_misses_total`) under steady load means the budget is too small for the working set.
 
 With the Prometheus Operator (e.g. kube-prometheus-stack), the chart ships the rest:
 

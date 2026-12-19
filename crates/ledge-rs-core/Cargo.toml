@@ -26,6 +26,8 @@ ed25519-dalek = { version = "3", features = ["pem"] }
 # PEM bundles of trusted public keys (already in the tree through jsonwebtoken)
 pem = "4"
 futures = "0.3"
+# one byte-bounded cache for nodes and commits across repositories (#148)
+moka = { version = "0.12", features = ["sync"] }
 object_store = "0.14"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

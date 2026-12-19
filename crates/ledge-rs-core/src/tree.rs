@@ -15,13 +15,15 @@
 //! entries rewrites about `k` leaves plus their ancestors; and a diff only
 //! loads leaves that are not shared between the two trees.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use bytes::Bytes;
 use futures::{StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
 
+use crate::cache::Cache;
 use crate::encoding::{Reader, Writer};
 use crate::entry::Entry;
 use crate::error::{Error, Result};
@@ -218,30 +220,31 @@ pub(crate) fn node_key(id: &TreeId) -> String {
 }
 
 /// Reads and writes trees in one repository. Nodes are immutable, so the
-/// in-memory cache never needs invalidation.
+/// cache ([`Cache`]) never needs invalidation.
 #[derive(Debug)]
 pub struct Trees {
     store: Store,
     cfg: TreeConfig,
-    cache: Mutex<NodeCache>,
+    cache: Cache,
+    /// This handle's namespace in `cache` (a new one drops what was cached).
+    ns: AtomicU64,
 }
-
-#[derive(Debug, Default)]
-struct NodeCache {
-    map: HashMap<TreeId, Arc<Node>>,
-    bytes: usize,
-}
-
-const CACHE_BYTES: usize = 256 << 20;
 
 impl Trees {
     /// Tree access over `store` with chunking `cfg`.
     #[must_use]
     pub fn new(store: Store, cfg: TreeConfig) -> Self {
+        Self::with_cache(store, cfg, Cache::global())
+    }
+
+    /// Tree access caching nodes in `cache`.
+    #[must_use]
+    pub fn with_cache(store: Store, cfg: TreeConfig, cache: Cache) -> Self {
         Self {
             store,
             cfg,
-            cache: Mutex::default(),
+            cache,
+            ns: AtomicU64::new(Cache::namespace()),
         }
     }
 
@@ -252,33 +255,18 @@ impl Trees {
     }
 
     fn cached(&self, id: &TreeId) -> Option<Arc<Node>> {
+        self.cache.node(self.ns.load(Ordering::Relaxed), id)
+    }
+
+    fn remember(&self, id: TreeId, node: Arc<Node>) {
         self.cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .map
-            .get(id)
-            .cloned()
+            .put_node(self.ns.load(Ordering::Relaxed), id, node);
     }
 
-    fn remember(&self, id: TreeId, node: Arc<Node>, size: usize) {
-        let mut c = self
-            .cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if c.bytes + size > CACHE_BYTES {
-            c.map.clear();
-            c.bytes = 0;
-        }
-        c.bytes += size;
-        c.map.insert(id, node);
-    }
-
-    /// Drop all cached nodes (experiments use this to measure cold reads).
+    /// Stop seeing cached nodes (experiments use this to measure cold
+    /// reads). The old entries age out of the shared cache.
     pub fn clear_cache(&self) {
-        *self
-            .cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = NodeCache::default();
+        self.ns.store(Cache::namespace(), Ordering::Relaxed);
     }
 
     /// Load one node.
@@ -296,7 +284,7 @@ impl Trees {
             return Err(Error::corrupt(key, "content hash mismatch"));
         }
         let node = Arc::new(Node::decode(&bytes, &key)?);
-        self.remember(id, node.clone(), bytes.len());
+        self.remember(id, node.clone());
         Ok(node)
     }
 
@@ -328,13 +316,12 @@ impl Trees {
     async fn write(&self, node: Node) -> Result<TreeId> {
         let bytes = node.encode();
         let id = TreeId::of(&bytes);
-        if self.cached(&id).is_none() {
-            let size = bytes.len();
+        if !self.cache.has_node(self.ns.load(Ordering::Relaxed), &id) {
             // Create-only: an existing node with this hash has these exact bytes.
             self.store
                 .put_if_absent(&node_key(&id), Bytes::from(bytes))
                 .await?;
-            self.remember(id, Arc::new(node), size);
+            self.remember(id, Arc::new(node));
         }
         Ok(id)
     }

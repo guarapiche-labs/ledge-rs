@@ -16,6 +16,7 @@
 #![forbid(unsafe_code)]
 
 pub mod api;
+pub mod cache;
 pub mod catalog;
 mod encoding;
 pub mod entry;
@@ -34,6 +35,7 @@ pub mod store;
 pub mod tree;
 
 pub use api::{ByteStream, Repo, UploadStream};
+pub use cache::{Cache, CacheStats};
 pub use catalog::Catalog;
 pub use entry::Entry;
 pub use error::{Error, Result};

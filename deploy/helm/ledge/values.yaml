@@ -79,6 +79,10 @@ signing:
   trustedKeysConfigMap: ""
 
 logFormat: json
+# Memory budget (MiB) for cached tree nodes and commits, shared by all
+# repositories (LEDGE_CACHE_MIB). Keep it well below resources.limits.memory;
+# raise both together for large or many repositories.
+cacheMiB: 128
 extraEnv: []
 
 service:

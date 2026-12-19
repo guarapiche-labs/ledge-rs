@@ -96,6 +96,10 @@ struct Args {
     /// after a rotation.
     #[arg(long, env = "LEDGE_TRUSTED_KEYS_FILE")]
     trusted_keys_file: Option<std::path::PathBuf>,
+    /// Memory budget, in MiB, for cached tree nodes and commits, shared by
+    /// all repositories (#148). Keep it well below the pod's memory limit.
+    #[arg(long, env = "LEDGE_CACHE_MIB", default_value_t = 128)]
+    cache_mib: u64,
     /// Log format.
     #[arg(long, env = "LEDGE_LOG_FORMAT", default_value = "text", value_parser = ["text", "json"])]
     log_format: String,
@@ -239,7 +243,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = Arc::new(AppState {
         catalog: Catalog::new(store, prefix)
             .with_committer("ledge-server")
-            .with_signing(signer, trusted),
+            .with_signing(signer, trusted)
+            .with_cache(ledge_rs_core::Cache::new(args.cache_mib << 20)),
         auth,
     });
     state
@@ -248,9 +253,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await
         .map_err(|e| format!("storage {} unreachable: {e}", args.storage))?;
 
+    let cache = state.catalog.cache().clone();
     let metrics_app = Router::new().route(
         "/metrics",
-        get(move || std::future::ready(metrics.render())),
+        get(move || {
+            ledge_rs_server::observability::record_cache(&cache.stats());
+            std::future::ready(metrics.render())
+        }),
     );
     let metrics_listener = tokio::net::TcpListener::bind(args.metrics_listen).await?;
     tokio::spawn(async move {

@@ -52,3 +52,15 @@ pub async fn track(req: Request, next: Next) -> Response {
         .record(start.elapsed().as_secs_f64());
     resp
 }
+
+/// Publish the node and commit cache's numbers (#148), at scrape time:
+/// `ledge_cache_bytes`, `ledge_cache_max_bytes`, `ledge_cache_entries`,
+/// `ledge_cache_hits_total`, `ledge_cache_misses_total`.
+#[allow(clippy::cast_precision_loss)] // byte and entry counts, far below 2^53
+pub fn record_cache(s: &ledge_rs_core::CacheStats) {
+    metrics::gauge!("ledge_cache_bytes").set(s.bytes as f64);
+    metrics::gauge!("ledge_cache_max_bytes").set(s.max_bytes as f64);
+    metrics::gauge!("ledge_cache_entries").set(s.entries as f64);
+    metrics::counter!("ledge_cache_hits_total").absolute(s.hits);
+    metrics::counter!("ledge_cache_misses_total").absolute(s.misses);
+}

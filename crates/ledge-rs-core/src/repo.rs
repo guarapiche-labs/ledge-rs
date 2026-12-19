@@ -110,6 +110,10 @@ pub struct RepoOptions {
     /// Public keys whose commit signatures are trusted, besides the
     /// signer's own (ADR 0009). Configured outside storage.
     pub trusted: Option<Arc<crate::signing::TrustedKeys>>,
+    /// Cache for tree nodes and commits; `None` uses the process-wide
+    /// [`Cache::global`](crate::Cache::global). Share one across
+    /// repositories to bound their total memory (#148).
+    pub cache: Option<crate::Cache>,
     /// Disable the write-validation step of the staging protocol.
     ///
     /// **Unsafe.** Exists only so experiments can show the write loss that
@@ -124,6 +128,7 @@ impl Default for RepoOptions {
             committer: "ledge".into(),
             signer: None,
             trusted: None,
+            cache: None,
             unsafe_skip_write_validation: false,
         }
     }
@@ -156,8 +161,10 @@ struct Inner {
     trees: Trees,
     config: RepoConfig,
     opts: RepoOptions,
-    /// Commits are immutable, so caching never needs invalidation.
-    commits: std::sync::Mutex<HashMap<CommitId, Commit>>,
+    /// Nodes and commits are immutable, so caching never needs invalidation.
+    cache: crate::Cache,
+    /// This repository's namespace in `cache`.
+    ns: u64,
     /// Protected-branch patterns, refreshed from `repo.json` at most every
     /// `SETTINGS_TTL` so changes made elsewhere take effect quickly.
     protection: std::sync::Mutex<Option<(std::time::Instant, Vec<String>)>>,
@@ -362,7 +369,8 @@ impl Repository {
     }
 
     fn from_parts(store: Store, config: RepoConfig, opts: RepoOptions) -> Self {
-        let trees = Trees::new(store.clone(), config.tree);
+        let cache = opts.cache.clone().unwrap_or_else(crate::Cache::global);
+        let trees = Trees::with_cache(store.clone(), config.tree, cache.clone());
         let identity = Arc::new(Identity {
             committer: opts.committer.clone(),
             author: None,
@@ -373,7 +381,8 @@ impl Repository {
                 trees,
                 config,
                 opts,
-                commits: std::sync::Mutex::default(),
+                cache,
+                ns: crate::Cache::namespace(),
                 protection: std::sync::Mutex::default(),
             }),
             identity,
@@ -528,14 +537,8 @@ impl Repository {
 
     /// Read a commit.
     pub async fn commit_info(&self, id: CommitId) -> Result<Commit> {
-        let lock = || {
-            self.inner
-                .commits
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-        };
-        if let Some(c) = lock().get(&id) {
-            return Ok(c.clone());
+        if let Some(c) = self.inner.cache.commit(self.inner.ns, &id) {
+            return Ok((*c).clone());
         }
         let key = commit_key(&id);
         let (bytes, _) = self
@@ -548,11 +551,9 @@ impl Repository {
             return Err(Error::corrupt(key, "content hash mismatch"));
         }
         let c: Commit = from_json(&bytes, &key)?;
-        let mut cache = lock();
-        if cache.len() > 100_000 {
-            cache.clear();
-        }
-        cache.insert(id, c.clone());
+        self.inner
+            .cache
+            .put_commit(self.inner.ns, id, Arc::new(c.clone()));
         Ok(c)
     }
 

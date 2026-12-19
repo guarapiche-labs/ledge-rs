@@ -36,7 +36,7 @@ flowchart LR
     idp -. JWKS .-> p2
 ```
 
-- **Stateless.** All state is in the bucket (design 0001), so pods are interchangeable. Scaling means more replicas; there is no leader election, StatefulSet or database. The only in-memory state is caches of immutable objects.
+- **Stateless.** All state is in the bucket (design 0001), so pods are interchangeable. Scaling means more replicas; there is no leader election, StatefulSet or database. The only in-memory state is caches of immutable objects. Tree nodes and commits of **all** repositories share one byte budget (`LEDGE_CACHE_MIB`, default 128 MiB; #148). Entries are weighed by their decoded size in memory and evicted incrementally (`moka`, TinyLFU admission). Each repository handle reads through its own namespace, so a node cached for one repository never stands in for a node missing from another repository's storage. Hit and size metrics are `ledge_cache_*`.
 - **Embedded and service clients can share a bucket.** Both use the same compare-and-swap protocol, so a batch job can write embedded while users go through the service. Auth applies only to the service path; embedded access is governed by bucket IAM.
 
 ## Repositories and the catalog
