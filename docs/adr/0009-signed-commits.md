@@ -45,7 +45,7 @@ Constraints:
 - Enabling signing on an existing repository is safe: older commits are unsigned ancestors, which the rule allows.
 - Writers that bypass the server must hold the key, or stop writing once history is signed.
 
-## Amendment (2026-12-19, Proposed): Canonical author normalization and client deserialization
+## Amendment (2026-12-19, gfvioli; #163): Canonical author normalization and client deserialization
 
 Because verification re-serializes the decoded `Commit` without `signature` via `serde_json` ([#145](https://github.com/guarapiche-labs/ledge-rs/issues/145), implemented in [#161](https://github.com/guarapiche-labs/ledge-rs/pull/161)):
 
