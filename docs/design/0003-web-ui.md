@@ -1,7 +1,7 @@
 # Web UI
 
-- **Status:** Implemented (v0, read-only)
-- **Date:** 2026-12-18
+- **Status:** Implemented (v0, read-only). Layout v1: accepted as proposed (2026-12-19), not implemented yet
+- **Date:** 2026-12-18 (layout v1: 2026-12-19)
 - **Crates:** `ledge-rs-ui` (new), `ledge-rs-server` (`/ui`, sessions), `ledge-rs-cli` (`ledge ui`)
 
 ## Problem
@@ -57,9 +57,9 @@ Requirements from the project owner: as much Rust as possible, and a look inspir
 
 **Local use.** `ledge --repo <dir|s3://…> ui [--listen 127.0.0.1:8080]` serves either one repository (if the location is one) or a catalog (`repos/<name>/`), with no authentication, on localhost.
 
-## Layout v1 (proposal for #97, for review)
+## Layout v1 (#97)
 
-Status: **proposal**. Nothing below is implemented yet. The mockups are static HTML in [`mockups/ui-layout/`](mockups/ui-layout/) (open `overview.html`, `files.html`, `file.html`, `compare.html` or `sql.html` in a browser), with screenshots at 1440×900 next to the current UI on the same data (the demo lake plus five pipeline runs).
+Status: **accepted as proposed** by Gian on 2026-12-19 (#121), as mocked and with no changes. It is **not implemented yet**; the plan is at the end of this section. Smaller improvements come later, as separate issues. The mockups are static HTML in [`mockups/ui-layout/`](mockups/ui-layout/) (open `overview.html`, `files.html`, `file.html`, `compare.html` or `sql.html` in a browser), with screenshots at 1440×900 next to the current UI on the same data (the demo lake plus five pipeline runs).
 
 ### What's wrong with v0 (from the screenshots)
 
@@ -101,15 +101,16 @@ Proposed: [overview](mockups/ui-layout/img/proposed-overview.png) · [files](moc
 - **Last commit per entry** in directory listings (Files): one path-history lookup per entry (#102). It is bounded by the page size, and a per-path index (#49) would make it O(1).
 - **Go-to box:** prefix matching over branch names, tags, commit ids and paths at the current ref, as a `GET` form that lands on the best match.
 
-### Questions for Gian
+### Decisions
 
-1. Top bar and tabs instead of the left sidebar: yes?
-2. Landing page of a repository: the branches overview (as mocked), or the file tree at the default branch (as on GitHub)?
-3. Diff expansion: are the rules in point 5 right, or should everything start open?
-4. Should the go-to box be part of v0.1, or later?
-5. Is anything else on your list that the screenshots don't show?
+Accepted as mocked, so the questions asked with the proposal are settled as follows:
+1. **Header:** a top bar with repository tabs replaces the left sidebar.
+2. **Landing page of a repository:** the branches overview.
+3. **Diff expansion:** table diffs and the file the user selected start open. Small text diffs start collapsed when a compare has more than a screenful of diffs. File headers are sticky.
+4. **Go-to box:** part of the layout, in the header.
+5. **Anything else:** smaller improvements are left for later, as separate issues.
 
-### Plan once agreed
+### Implementation plan
 
 Five PRs, each usable on its own:
 1. the frame (app bar, tabs, ref switcher, widths, density) across every page;
