@@ -137,19 +137,7 @@ impl crate::integrity::Sealed for Document {
 }
 
 /// `*` and `?` glob over repository names.
-#[must_use]
-pub fn glob(pattern: &str, name: &str) -> bool {
-    fn m(p: &[u8], n: &[u8]) -> bool {
-        match (p.first(), n.first()) {
-            (None, None) => true,
-            (Some(b'*'), _) => m(&p[1..], n) || (!n.is_empty() && m(p, &n[1..])),
-            (Some(b'?'), Some(_)) => m(&p[1..], &n[1..]),
-            (Some(a), Some(b)) if a == b => m(&p[1..], &n[1..]),
-            _ => false,
-        }
-    }
-    m(pattern.as_bytes(), name.as_bytes())
-}
+pub use ledge_rs_core::glob_match as glob;
 
 fn validate_scope(scope: &str) -> Result<(), Error> {
     let ok = !scope.is_empty()
@@ -545,5 +533,8 @@ mod tests {
         assert!(!glob("bronze-*", "silver"));
         assert!(glob("team-?", "team-a"));
         assert!(!glob("team-?", "team-ab"));
+        let adv = format!("{}*z", "*a".repeat(30));
+        assert!(validate_scope(&adv).is_ok());
+        assert!(!glob(&adv, &"a".repeat(63)));
     }
 }

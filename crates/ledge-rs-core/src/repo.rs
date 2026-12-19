@@ -26,6 +26,7 @@ use serde::de::DeserializeOwned;
 
 use crate::entry::Entry;
 use crate::error::{Error, Result};
+use crate::glob::glob_match;
 use crate::id::{CommitId, TreeId};
 use crate::model::{BranchState, Commit, RepoConfig, StagedRecord, TagState};
 use crate::store::{Store, Version};
@@ -163,20 +164,6 @@ struct Inner {
 }
 
 const SETTINGS_TTL: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// Simple glob: `*` matches any run of characters, `?` exactly one.
-fn glob_match(pattern: &str, name: &str) -> bool {
-    fn go(p: &[u8], n: &[u8]) -> bool {
-        match (p.first(), n.first()) {
-            (None, None) => true,
-            (Some(b'*'), _) => go(&p[1..], n) || (!n.is_empty() && go(p, &n[1..])),
-            (Some(b'?'), Some(_)) => go(&p[1..], &n[1..]),
-            (Some(a), Some(b)) if a == b => go(&p[1..], &n[1..]),
-            _ => false,
-        }
-    }
-    go(pattern.as_bytes(), name.as_bytes())
-}
 
 fn now_ms() -> i64 {
     SystemTime::now()

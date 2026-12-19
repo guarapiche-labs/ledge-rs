@@ -10,7 +10,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
-use ledge_rs_core::{Change, Commit, CommitId, Entry, Error, Repo};
+use ledge_rs_core::{Change, Commit, CommitId, Entry, Error, Repo, glob_match as glob};
 use maud::{DOCTYPE, Markup, html};
 use serde::Deserialize;
 
@@ -83,20 +83,6 @@ fn size(n: u64) -> String {
 
 fn author(c: &Commit) -> &str {
     c.author.as_deref().unwrap_or(&c.committer)
-}
-
-/// `*` and `?` glob, as used by protected-branch patterns.
-fn glob(pattern: &str, name: &str) -> bool {
-    fn m(p: &[u8], n: &[u8]) -> bool {
-        match (p.first(), n.first()) {
-            (None, None) => true,
-            (Some(b'*'), _) => m(&p[1..], n) || (!n.is_empty() && m(p, &n[1..])),
-            (Some(b'?'), Some(_)) => m(&p[1..], &n[1..]),
-            (Some(a), Some(b)) if a == b => m(&p[1..], &n[1..]),
-            _ => false,
-        }
-    }
-    m(pattern.as_bytes(), name.as_bytes())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
