@@ -52,7 +52,7 @@ fn s3() -> Arc<dyn ObjectStore> {
 async fn new_repo(name: &str) -> Repository {
     let root = format!(
         "exp/{name}-{}",
-        ulid::Ulid::new().to_string().to_lowercase()
+        ulid::Ulid::generate().to_string().to_lowercase()
     );
     let r = Repository::create_on(
         Store::new(s3(), root),

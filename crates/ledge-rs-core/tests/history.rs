@@ -8,7 +8,7 @@ use bytes::Bytes;
 use ledge_rs_core::{CommitId, MergeOptions, RepoOptions, Repository, TreeConfig};
 use object_store::memory::InMemory;
 use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 
 /// Tiny leaves, so directories span several leaves and share leaves with
 /// their neighbours.

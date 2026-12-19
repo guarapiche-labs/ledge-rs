@@ -26,7 +26,7 @@ use ledge_rs_core::{Entry, Store, TreeConfig, Trees};
 use object_store::memory::InMemory;
 use rand::rngs::StdRng;
 use rand::seq::IndexedRandom;
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 
 const N: usize = 1_000_000;
 
@@ -136,7 +136,7 @@ async fn main() {
             let mut changes: BTreeMap<String, Option<Entry>> = BTreeMap::new();
             match kind {
                 "update random" => {
-                    for key in keys.choose_multiple(&mut rng, k) {
+                    for key in keys.sample(&mut rng, k) {
                         changes.insert(key.clone(), Some(entry(&mut rng)));
                     }
                 }
@@ -156,7 +156,7 @@ async fn main() {
                     }
                 }
                 _ => {
-                    for key in keys.choose_multiple(&mut rng, k) {
+                    for key in keys.sample(&mut rng, k) {
                         changes.insert(key.clone(), None);
                     }
                 }

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use ledge_rs_core::{Entry, Store, TreeConfig, Trees};
 use object_store::memory::InMemory;
 use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 
 fn entry(v: u64) -> Entry {
     Entry {

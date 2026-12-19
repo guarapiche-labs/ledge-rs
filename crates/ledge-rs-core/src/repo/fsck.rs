@@ -452,7 +452,7 @@ impl Repository {
             DataCheck::None => Vec::new(),
             DataCheck::All => present,
             DataCheck::Sample(rate) => {
-                let salt = ulid::Ulid::new().to_string();
+                let salt = ulid::Ulid::generate().to_string();
                 present
                     .into_iter()
                     .filter(|(a, _, _)| sampled(&salt, a, rate))

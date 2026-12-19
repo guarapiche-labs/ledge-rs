@@ -52,7 +52,7 @@ const MERGE_ATTEMPTS: usize = 64;
 /// Sleep for a random duration in `[0, min(2^attempt * 5ms, 500ms)]` (full jitter).
 async fn backoff(attempt: usize) {
     let cap_ms = (5u64 << attempt.min(10)).min(500);
-    let r = u64::try_from(ulid::Ulid::new().random() & u128::from(u64::MAX)).unwrap_or(0);
+    let r = u64::try_from(ulid::Ulid::generate().random() & u128::from(u64::MAX)).unwrap_or(0);
     tokio::time::sleep(std::time::Duration::from_millis(r % (cap_ms + 1))).await;
 }
 
@@ -185,7 +185,7 @@ fn now_ms() -> i64 {
 }
 
 fn new_token() -> String {
-    ulid::Ulid::new().to_string().to_lowercase()
+    ulid::Ulid::generate().to_string().to_lowercase()
 }
 
 fn to_json<T: Serialize>(v: &T) -> Bytes {
@@ -835,7 +835,7 @@ impl Repository {
 
     /// Like [`Repository::upload`], with a content type and user metadata.
     pub async fn upload_with(&self, bytes: Bytes, opts: &ObjectOptions) -> Result<Entry> {
-        let id = ulid::Ulid::new().to_string().to_lowercase();
+        let id = ulid::Ulid::generate().to_string().to_lowercase();
         let shard = &blake3::hash(id.as_bytes()).to_hex()[..2];
         let address = format!("data/{shard}/{id}");
         let entry = Entry {
@@ -911,7 +911,7 @@ impl Repository {
     where
         S: futures::Stream<Item = std::io::Result<Bytes>> + Unpin + Send,
     {
-        let id = ulid::Ulid::new().to_string().to_lowercase();
+        let id = ulid::Ulid::generate().to_string().to_lowercase();
         let shard = &blake3::hash(id.as_bytes()).to_hex()[..2];
         let address = format!("data/{shard}/{id}");
         let (size, hash) = self.inner.store.put_stream(&address, body).await?;

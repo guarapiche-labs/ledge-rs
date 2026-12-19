@@ -11,7 +11,7 @@ use ledge_rs_core::{
 };
 use object_store::memory::InMemory;
 use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 
 /// Tiny leaves, so listings cross many leaves and skipping matters.
 async fn repo_with(cfg: TreeConfig) -> Repository {

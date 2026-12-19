@@ -30,7 +30,10 @@ pub(crate) async fn repo(store: Arc<dyn ObjectStore>, name: &str) -> Repository 
 }
 
 pub(crate) fn unique(name: &str) -> String {
-    format!("it/{name}-{}", ulid::Ulid::new().to_string().to_lowercase())
+    format!(
+        "it/{name}-{}",
+        ulid::Ulid::generate().to_string().to_lowercase()
+    )
 }
 
 /// ADR 0004's guarantees, through ledge's own `Store` (the error mapping

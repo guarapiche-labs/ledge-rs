@@ -1,7 +1,7 @@
 # Automated dependency updates (#62). GitHub's own Dependabot: no app to
 # install, nothing to pay. Kept deliberately quiet because every PR costs CI
 # minutes while the repository is private (#114): monthly, one grouped PR per
-# ecosystem for minor and patch updates, and majors one by one.
+# ecosystem, majors included.
 # `cargo deny` (licenses, advisories) and the clean-room scan gate every PR.
 version: 2
 updates:
@@ -10,8 +10,8 @@ updates:
     schedule: { interval: monthly }
     open-pull-requests-limit: 3
     groups:
-      cargo-minor:
-        update-types: [minor, patch]
+      cargo:
+        patterns: ["*"]   # majors too: one PR per month, one CI run
     commit-message: { prefix: "chore(deps)" }
 
   - package-ecosystem: github-actions
