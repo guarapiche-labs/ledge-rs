@@ -97,6 +97,16 @@ jobs:
       AWS_SECRET_ACCESS_KEY: ledgeci-secret
       AWS_REGION: us-east-1
     steps:
+      # The workspace's debug build, tests and the server binary linked for the
+      # Python tests approach the runner's free disk; when Cargo.lock changes,
+      # the restored cache adds the previous artifacts on top and the final link
+      # dies with SIGBUS (#165). Drop preinstalled SDKs this job never uses
+      # (~20 GB, a few seconds).
+      - name: Free disk space
+        run: |
+          df -h / | tail -1
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h / | tail -1
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
