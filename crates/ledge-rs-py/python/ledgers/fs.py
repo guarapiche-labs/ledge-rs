@@ -189,13 +189,19 @@ class LedgeFileSystem(AbstractFileSystem):
 
     def cat_file(self, path: str, start: int | None = None, end: int | None = None, **kwargs: Any) -> bytes:
         r, ref, key = self._file(path)
+        ranged = (start is not None or end is not None) and (end is None or end >= 0) and (
+            start is None or start >= 0 or end is None
+        )
         try:
-            data = r.get(ref, key)
+            # a range ledge can express is fetched as a range; anything else is sliced
+            data = r.get(ref, key, start, end) if ranged else r.get(ref, key)
         except ledgers.NotFoundError as e:
             raise FileNotFoundError(path) from e
         if data is None:
             raise FileNotFoundError(path)
-        return data[start:end] if (start is not None or end is not None) else data
+        if ranged or (start is None and end is None):
+            return data
+        return data[start:end]
 
     def modified(self, path: str) -> datetime.datetime:
         info = self.info(path)
@@ -297,8 +303,14 @@ class LedgeFileSystem(AbstractFileSystem):
 class LedgeFile(AbstractBufferedFile):
     """A file on a ref (read) or a branch (write, staged on close).
 
-    Reads fetch the whole object once (ledge has no range reads yet) and
-    serve every range from it; writes are buffered and stored on close.
+    Reads of a committed object are **ranged**: only the blocks a reader
+    touches are fetched (fsspec's read-ahead cache), so reading a Parquet
+    footer and a few row groups doesn't download the whole file. They are
+    pinned to the commit the ref pointed to when the file was opened, so
+    every range comes from the same version even if the branch moves.
+    An object that is uncommitted on a branch is fetched whole, once, and
+    every range is served from memory. Writes are buffered and stored on
+    close.
     """
 
     def __init__(
@@ -311,12 +323,33 @@ class LedgeFile(AbstractBufferedFile):
         **kwargs: Any,
     ) -> None:
         self._data: bytes | None = None
-        kwargs.setdefault("cache_type", "all")
+        self._pinned: str | None = None
         super().__init__(
             fs, path, mode=mode, block_size=block_size or "default", cache_options=cache_options, **kwargs
         )
+        if mode == "rb":
+            self._r, ref, self._key = fs._file(self.path)
+            self._pinned = self._pin(ref)
+
+    def _pin(self, ref: str) -> str | None:
+        """The commit to read ranges from, if the opened bytes are committed there."""
+        try:
+            commit = self._r.resolve(ref)
+            st = self._r.stat(commit, self._key)
+        except ledgers.NotFoundError:
+            return None
+        if st is None or st["checksum"] != self.details.get("checksum") or st["size"] != self.size:
+            return None  # uncommitted on the branch, or the branch moved since info()
+        return commit
 
     def _fetch_range(self, start: int, end: int) -> bytes:
+        if self._pinned is not None:
+            if end <= start:
+                return b""
+            data = self._r.get(self._pinned, self._key, start, end)
+            if data is None:
+                raise FileNotFoundError(self.path)
+            return data
         if self._data is None:
             self._data = self.fs.cat_file(self.path)
         return self._data[start:end]

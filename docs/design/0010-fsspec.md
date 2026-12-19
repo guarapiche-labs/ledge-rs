@@ -33,7 +33,8 @@ fsspec caches filesystem instances by their arguments' `repr`, which can't tell 
 | fsspec | ledge |
 | --- | --- |
 | `ls`, `info`, `find`, `glob`, `exists`, `isdir` | `Repository.list(ref, prefix, recursive=False, detail=True)` (new: one call returns sizes and types, no `stat` per file) and `stat` |
-| `open(..., "rb")`, `cat` | `get`: the whole object, once per open file, then every read and seek is served from memory |
+| `open(..., "rb")` | committed objects: ranged `get(commit, path, start, end)` per block (fsspec's read-ahead cache), pinned to the commit the ref pointed to at open; objects uncommitted on a branch: one whole `get`, then reads are served from memory |
+| `cat`, `cat_file(start, end)` | `get`, ranged when the range can be expressed (non-negative bounds, or a negative start alone); otherwise the whole object, sliced |
 | `open(..., "wb")`, `pipe` | buffered, then one `put` on close (objects are written whole) |
 | `rm` (`recursive=True` for directories) | `delete` (recursive deletes are one call, design 0006) |
 | `cp` | metadata-only `copy` within a repository, also from another ref (`source_ref`); across repositories, a read and a write |
@@ -43,7 +44,7 @@ fsspec caches filesystem instances by their arguments' `repr`, which can't tell 
 
 Modes are `rb` and `wb`; appending isn't supported (objects are immutable versions).
 
-**No range reads yet.** The `Repo` API and the HTTP API have no byte ranges, so opening a file fetches all of it, up to the server's object size. That is fine for the files pipelines usually move around, but not for reading a few row groups of a large Parquet file. Ranged reads are a follow-up (#118); `LedgeFile._fetch_range` is the one place that would use them.
+**Ranged, pinned reads (#118).** Opening a file for reading resolves its ref to a commit and checks that the object there is the one `info` returned (same checksum and size). If it is, each block is fetched with a ranged `get` **from that commit id**, so a reader of a Parquet file fetches the footer and the row groups it needs, and every range comes from the same version even if the branch moves while the file is open. If the object is uncommitted on the branch (the commit has another version, or none), the file is fetched whole, once, as before. Uncommitted bytes have no immutable name to pin ranges to.
 
 ### Registration and packaging
 

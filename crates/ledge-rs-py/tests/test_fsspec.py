@@ -171,3 +171,77 @@ def test_example_runs() -> None:
     example = Path(__file__).resolve().parents[3] / "examples" / "python" / "fsspec_example.py"
     out = subprocess.run([sys.executable, str(example)], check=True, capture_output=True, text=True).stdout
     assert "Merge run-1 into main" in out
+
+
+class _Recording:
+    """A Repository proxy that records the byte ranges `get` is asked for."""
+
+    def __init__(self, inner: ledgers.Repository) -> None:
+        self._inner, self.gets = inner, []
+
+    def get(self, ref: str, key: str, start: int | None = None, end: int | None = None) -> bytes | None:
+        self.gets.append((ref, key, start, end))
+        return self._inner.get(ref, key, start, end)
+
+    def __getattr__(self, name: str):
+        return getattr(self._inner, name)
+
+
+def _recording(fs: LedgeFileSystem, monkeypatch: pytest.MonkeyPatch) -> _Recording:
+    real = fs._repo
+    rec: dict[str, _Recording] = {}
+
+    def repo(name: str) -> _Recording:
+        if name not in rec:
+            rec[name] = _Recording(real(name))
+        return rec[name]
+
+    monkeypatch.setattr(fs, "_repo", repo)
+    return rec
+
+
+def test_reads_of_committed_objects_are_ranged_and_pinned(opts: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#118: a footer read fetches about one block, not the whole object."""
+    fs, r = fs_of(opts), opts["repo"]
+    big = bytes(range(256)) * (64 * 1024)  # 16 MiB
+    fs.pipe_file(f"ledge://{r}/main/big.bin", big)
+    fs.commit(f"ledge://{r}/main", "big")
+    rec = _recording(fs, monkeypatch)
+
+    with fs.open(f"ledge://{r}/main/big.bin", "rb", block_size=1 << 20) as f:
+        f.seek(-8, 2)
+        assert f.read() == big[-8:]
+        f.seek(100)
+        assert f.read(10) == big[100:110]
+        # the branch moves while the file is open: reads stay on the opened version
+        fs.pipe_file(f"ledge://{r}/main/big.bin", b"new")
+        fs.commit(f"ledge://{r}/main", "replace")
+        f.seek(5_000_000)
+        assert f.read(4) == big[5_000_000:5_000_004]
+
+    gets = rec[r].gets
+    assert gets and all(s is not None and e is not None for _, _, s, e in gets), gets
+    assert sum(e - s for _, _, s, e in gets) < 4 << 20, gets
+    assert all(ref != "main" for ref, *_ in gets)  # pinned to a commit id
+    assert fs.cat_file(f"ledge://{r}/main/big.bin") == b"new"
+
+
+def test_uncommitted_objects_are_read_whole(opts: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    fs, r = fs_of(opts), opts["repo"]
+    fs.pipe_file(f"ledge://{r}/feature/staged.bin", b"0123456789")
+    rec = _recording(fs, monkeypatch)
+    with fs.open(f"ledge://{r}/feature/staged.bin", "rb") as f:
+        f.seek(3)
+        assert f.read(4) == b"3456"
+    assert rec[r].gets == [("feature", "staged.bin", None, None)]
+
+
+def test_cat_file_ranges(opts: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    fs, r = fs_of(opts), opts["repo"]
+    p = f"ledge://{r}/main/customers.csv"
+    data = b"id,name\n1,Ada\n2,Grace\n"
+    rec = _recording(fs, monkeypatch)
+    for start, end in [(0, 2), (3, None), (-5, None), (None, 4), (5, 100), (30, 40), (2, -3), (-6, -2)]:
+        assert fs.cat_file(p, start, end) == data[start:end], (start, end)
+    fetched_whole = [g for g in rec[r].gets if g[2] is None and g[3] is None]
+    assert len(fetched_whole) == 2  # only the negative-end cases
