@@ -16,3 +16,4 @@ The **Sources** section is required. It is how ledge-rs shows that its behavior 
 | [0008](0008-path-history.md) | Path history: which commits changed a file or directory (`log -- path`) | Implemented |
 | [0009](0009-row-diffs.md) | Row-level diffs of tables in the UI, CLI and Python (`ledge-rs-tables`) | Implemented |
 | [0010](0010-fsspec.md) | `ledge://` paths for Python data tools (fsspec) | Implemented |
+| [0011](0011-zero-copy-import.md) | Zero-copy import: register existing objects as a commit | Draft, for review |
