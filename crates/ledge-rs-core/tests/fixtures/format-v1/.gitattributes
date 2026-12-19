@@ -1,0 +1,2 @@
+# Golden FORMAT = 1 bytes (ADR 0010): never convert line endings or diff as text.
+* -text -diff

@@ -7,7 +7,11 @@
 //! Written from public documentation only; see `CLEAN_ROOM.md` at the
 //! repository root. Design: `docs/design/0001-core-data-model.md`.
 //!
-//! **Status: prototype.** The API and the storage format will change.
+//! **Storage format:** `FORMAT = 1`, frozen from v0.1.0. Later releases keep
+//! reading, verifying and writing `FORMAT = 1` repositories; a golden
+//! repository fixture checks this on every build (ADR 0010,
+//! `docs/adr/0010-storage-format-v1.md`). The Rust API may still change in
+//! `0.x` releases.
 
 #![forbid(unsafe_code)]
 
@@ -16,6 +20,8 @@ pub mod catalog;
 mod encoding;
 pub mod entry;
 pub mod error;
+#[cfg(test)]
+mod format_v1;
 pub mod glob;
 pub mod id;
 pub mod local;

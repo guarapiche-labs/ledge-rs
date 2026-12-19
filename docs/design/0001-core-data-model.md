@@ -196,6 +196,14 @@ Only compare-and-swap takes the lock. It is safe across threads and processes on
 
 Write in this order: empty tree, initial commit, default branch, and `repo.json` **last** (create-only). A crash leaves only unreachable objects, never a half-visible repository. lakeFS uses the same "create dependents first" idea for its KV partitions ([internals](https://docs.lakefs.io/concepts/internals/)).
 
+## Format stability
+
+`FORMAT = 1` is frozen from v0.1.0 ([ADR 0010](../adr/0010-storage-format-v1.md)). The golden repository in `crates/ledge-rs-core/tests/fixtures/format-v1/` (#154) is checked on every build by `crates/ledge-rs-core/src/format_v1.rs`. It holds branches, a tag, a multi-level tree, a merge, signed commits with an author and metadata (including escaped characters), a non-ASCII path, a deletion and uncommitted changes. Two tests run against it:
+- **Behaviour:** every build must open it and get the same refs, listings, log and diff as recorded in `expected.json`. It must also read the same bytes and metadata, report `fsck` clean (data re-hashed), and verify every signature.
+- **Bytes:** every commit, tree node and `repo.json` must re-encode to the exact stored bytes, and every id must equal the hash of those bytes.
+
+A failure means the change would break existing repositories. It needs `format = 2` and an ADR, never a regenerated fixture.
+
 ## Differences from lakeFS (as publicly documented)
 
 | Topic | lakeFS (docs) | ledge-rs |

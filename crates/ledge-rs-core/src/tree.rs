@@ -102,7 +102,7 @@ impl Node {
         w.into_inner()
     }
 
-    fn decode(buf: &[u8], key: &str) -> Result<Self> {
+    pub(crate) fn decode(buf: &[u8], key: &str) -> Result<Self> {
         let mut r = Reader::new(buf, key);
         if r.raw(4)? != MAGIC {
             return Err(Error::corrupt(key, "bad node magic"));

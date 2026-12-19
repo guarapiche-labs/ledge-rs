@@ -51,7 +51,7 @@ The full policy, including what is allowed, what is forbidden and what to do if 
 | `docs/design/` | Design notes, each citing the public sources it was built from |
 | `tools/clean-room/` | The clean-room wall engine and its tests |
 
-## Quick look (prototype)
+## Quick look
 
 **Try it:** [docs/quickstart.md](docs/quickstart.md) builds everything, runs the demo notebook (bronze/silver/gold, branch, row-level diff, approve & merge) and opens the web UI on the result.
 
