@@ -101,9 +101,11 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: ${{ env.IMAGE }}:e2e
-          build-args: CARGO_PROFILE=ci
-          cache-from: type=gha,scope=e2e
-          cache-to: type=gha,scope=e2e,mode=max
+          # PRs: the cheap `e2e` profile. main: `ci`, so the publish job reuses
+          # these amd64 layers (#114).
+          build-args: CARGO_PROFILE=${{ github.event_name == 'push' && 'ci' || 'e2e' }}
+          cache-from: type=gha,scope=e2e-${{ github.event_name == 'push' && 'ci' || 'e2e' }}
+          cache-to: type=gha,scope=e2e-${{ github.event_name == 'push' && 'ci' || 'e2e' }},mode=max
       - uses: helm/kind-action@v1.15.2
         with:
           cluster_name: ledge
@@ -170,7 +172,7 @@ jobs:
           # so only the arm64 half is compiled here (#114).
           cache-from: |
             type=gha,scope=publish-${{ startsWith(github.ref, 'refs/tags/v') && 'release' || 'ci' }}
-            type=gha,scope=e2e
+            type=gha,scope=e2e-ci
           cache-to: type=gha,scope=publish-${{ startsWith(github.ref, 'refs/tags/v') && 'release' || 'ci' }},mode=max
       - name: Verify the license label
         env:

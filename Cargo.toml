@@ -46,6 +46,16 @@ inherits = "release"
 lto = false
 codegen-units = 16
 
+# Pull-request e2e images only need working binaries: light optimisation, no
+# debug info. Measured locally (server + CLI from scratch, -j 4): 6 min /
+# 24 CPU-min vs 10 min / 40 CPU-min for `ci` (#114). Package overrides of
+# `dev` (argon2, rsa at opt-level 3) are inherited.
+[profile.e2e]
+inherits = "dev"
+opt-level = 1
+debug = false
+incremental = false
+
 # RSA key generation in auth tests is very slow without optimisation.
 [profile.dev.package.num-bigint-dig]
 opt-level = 3
