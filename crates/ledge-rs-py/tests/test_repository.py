@@ -102,6 +102,30 @@ def test_ranged_reads(repo: ledgers.Repository) -> None:
         repo.get("no-such-branch", "a.bin", 0, 1)
 
 
+def test_diff_rows(repo: ledgers.Repository) -> None:
+    """Row-level diffs (design 0009), as Arrow for Polars and as Python rows."""
+    repo.put("main", "people.csv", b"id,name\n1,Ada\n2,Grace\n2,Grace\n")
+    repo.put("main", "notes.txt", b"x")
+    repo.commit("main", "v1")
+    repo.put("main", "people.csv", b"id,name\n1,Ada\n2,Grace\n3,Edsger\n")
+    repo.commit("main", "v2")
+    d = repo.diff_rows("main~1", "main", "people.csv")
+    assert d.columns == ["id", "name"]
+    assert d.removed.to_pylist() == [{"id": 2, "name": "Grace"}]  # one of the two duplicates
+    assert d.added.to_pylist() == [{"id": 3, "name": "Edsger"}]
+    assert len(d.added) == 1 and bool(d)
+    assert not repo.diff_rows("main", "main", "people.csv")
+    with pytest.raises(ledgers.InvalidArgumentError):
+        repo.diff_rows("main~1", "main", "notes.txt")
+    with pytest.raises(ledgers.NotFoundError):
+        repo.diff_rows("main~1", "main", "nope.csv")
+
+    pl = pytest.importorskip("polars")
+    added = pl.DataFrame(d.added)  # Arrow PyCapsule stream
+    assert added.to_dicts() == [{"id": 3, "name": "Edsger"}]
+    assert added.schema["id"] == pl.Int64
+
+
 def test_run_branch_pattern(repo: ledgers.Repository) -> None:
     """Milestone 1: a run writes to its own branch; only a successful run is merged, as one commit."""
     before = len(repo.log("main"))

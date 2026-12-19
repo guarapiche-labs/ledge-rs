@@ -167,7 +167,15 @@ enum Cmd {
     /// Show one commit.
     Show { reference: String },
     /// Committed differences between two refs.
-    Diff { left: String, right: String },
+    Diff {
+        left: String,
+        right: String,
+        /// Only these paths (a file, and the directory `<path>/`).
+        paths: Vec<String>,
+        /// Row-level diffs of tabular files (CSV, TSV, Parquet, JSON lines).
+        #[arg(long)]
+        rows: bool,
+    },
     /// Merge a ref into a (clean) branch.
     Merge {
         source: String,
@@ -346,6 +354,77 @@ fn print_changes(json_out: bool, changes: &[Change]) {
             println!("{mark}\t{}", c.path);
         }
     }
+}
+
+/// `true` if `spec` names `path`: the path itself or a directory above it.
+fn matches_path(spec: &str, path: &str) -> bool {
+    let dir = spec.trim_end_matches('/');
+    dir.is_empty() || path == spec || path.strip_prefix(dir).is_some_and(|r| r.starts_with('/'))
+}
+
+/// `diff --rows`: each changed file, and for tables its removed (`-`) and
+/// added (`+`) rows. Files that can't be compared as tables say why.
+async fn print_row_diffs(
+    json_out: bool,
+    r: &dyn Repo,
+    left: &str,
+    right: &str,
+    changes: &[Change],
+) -> Result<(), Failure> {
+    let mut out = Vec::new();
+    for c in changes {
+        let mark = match kind(c) {
+            "added" => 'A',
+            "removed" => 'D',
+            _ => 'M',
+        };
+        let d = ledge_rs_tables::diff_rows(r, left, right, &c.path).await;
+        if json_out {
+            out.push(match d {
+                Ok(d) => json!({
+                    "path": c.path,
+                    "change": kind(c),
+                    "columns": d.schema.fields().iter().map(|f| f.name()).collect::<Vec<_>>(),
+                    "removed": ledge_rs_tables::json_rows(&d.removed).map_err(|e| e.to_string())?,
+                    "added": ledge_rs_tables::json_rows(&d.added).map_err(|e| e.to_string())?,
+                }),
+                Err(e) => json!({"path": c.path, "change": kind(c), "error": e.to_string()}),
+            });
+            continue;
+        }
+        match d {
+            Ok(d) => {
+                println!(
+                    "{mark}\t{}\t-{} +{} rows",
+                    c.path,
+                    d.removed.num_rows(),
+                    d.added.num_rows()
+                );
+                let header: Vec<&str> = d
+                    .schema
+                    .fields()
+                    .iter()
+                    .map(|f| f.name().as_str())
+                    .collect();
+                println!("\t±\t{}", header.join("\t"));
+                for (sign, batch) in [('-', &d.removed), ('+', &d.added)] {
+                    let rows = ledge_rs_tables::display_rows(batch, usize::MAX)
+                        .map_err(|e| e.to_string())?;
+                    for row in rows {
+                        let cells: Vec<&str> =
+                            row.iter().map(|v| v.as_deref().unwrap_or("")).collect();
+                        println!("\t{sign}\t{}", cells.join("\t"));
+                    }
+                }
+            }
+            Err(ledge_rs_tables::Error::NotTabular(_)) => println!("{mark}\t{}", c.path),
+            Err(e) => println!("{mark}\t{}\t(no row diff: {e})", c.path),
+        }
+    }
+    if json_out {
+        println!("{}", serde_json::Value::Array(out));
+    }
+    Ok(())
 }
 
 fn exit_code(e: &Error) -> u8 {
@@ -942,7 +1021,22 @@ async fn run(cli: Cli) -> Result<(), Failure> {
                     .expect("serializable")
             );
         }
-        Cmd::Diff { left, right } => print_changes(json_out, &r.diff(&left, &right).await?),
+        Cmd::Diff {
+            left,
+            right,
+            paths,
+            rows,
+        } => {
+            let mut changes = r.diff(&left, &right).await?;
+            if !paths.is_empty() {
+                changes.retain(|c| paths.iter().any(|p| matches_path(p, &c.path)));
+            }
+            if rows {
+                print_row_diffs(json_out, &*r, &left, &right, &changes).await?;
+            } else {
+                print_changes(json_out, &changes);
+            }
+        }
         Cmd::Merge {
             source,
             dest,

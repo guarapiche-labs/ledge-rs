@@ -801,6 +801,22 @@ impl Repository {
             .collect())
     }
 
+    #[cfg(feature = "tables")]
+    /// Row-level diff of a tabular file (CSV, TSV, Parquet, JSON lines)
+    /// between the commits `left` and `right` point at: the rows only in
+    /// `left` (`removed`) and only in `right` (`added`), as multisets.
+    fn diff_rows(&self, py: Python<'_>, left: &str, right: &str, path: &str) -> PyResult<RowDiff> {
+        let repo = self.inner.clone();
+        let d = py
+            .detach(|| runtime().block_on(ledge_rs_tables::diff_rows(&*repo, left, right, path)))
+            .map_err(tables_to_py)?;
+        Ok(RowDiff {
+            columns: d.schema.fields().iter().map(|f| f.name().clone()).collect(),
+            removed: Rows { batch: d.removed },
+            added: Rows { batch: d.added },
+        })
+    }
+
     /// Uncommitted changes on `branch`: list of `(path, kind)`.
     fn uncommitted(&self, py: Python<'_>, branch: &str) -> PyResult<Vec<(String, &'static str)>> {
         Ok(block(py, self.inner.uncommitted(branch))?
@@ -1154,6 +1170,113 @@ impl Catalog {
     }
 }
 
+#[cfg(feature = "tables")]
+fn tables_to_py(e: ledge_rs_tables::Error) -> PyErr {
+    match e {
+        ledge_rs_tables::Error::Core(e) => to_py(e),
+        ledge_rs_tables::Error::Arrow(e) => LedgeError::new_err(e.to_string()),
+        e => InvalidArgumentError::new_err(e.to_string()),
+    }
+}
+
+#[cfg(feature = "tables")]
+/// The result of `Repository.diff_rows`.
+#[pyclass(module = "ledgers", frozen)]
+struct RowDiff {
+    columns: Vec<String>,
+    removed: Rows,
+    added: Rows,
+}
+
+#[cfg(feature = "tables")]
+#[pymethods]
+impl RowDiff {
+    /// Column names (both sides have the same columns).
+    #[getter]
+    fn columns(&self) -> Vec<String> {
+        self.columns.clone()
+    }
+    /// Rows only in the old version.
+    #[getter]
+    fn removed(&self) -> Rows {
+        self.removed.clone()
+    }
+    /// Rows only in the new version.
+    #[getter]
+    fn added(&self) -> Rows {
+        self.added.clone()
+    }
+    fn __bool__(&self) -> bool {
+        self.removed.batch.num_rows() > 0 || self.added.batch.num_rows() > 0
+    }
+    fn __repr__(&self) -> String {
+        format!(
+            "RowDiff(columns={:?}, removed={}, added={})",
+            self.columns,
+            self.removed.batch.num_rows(),
+            self.added.batch.num_rows()
+        )
+    }
+}
+
+#[cfg(feature = "tables")]
+/// Rows of a table, exported through the Arrow `PyCapsule` interface: pass
+/// it to `polars.DataFrame(...)`, `pyarrow.table(...)` or `DuckDB`, or call
+/// `to_pylist()`.
+#[pyclass(module = "ledgers", frozen)]
+#[derive(Clone)]
+struct Rows {
+    batch: ledge_rs_tables::arrow::array::RecordBatch,
+}
+
+#[cfg(feature = "tables")]
+#[pymethods]
+impl Rows {
+    /// Column names.
+    #[getter]
+    fn columns(&self) -> Vec<String> {
+        self.batch
+            .schema()
+            .fields()
+            .iter()
+            .map(|f| f.name().clone())
+            .collect()
+    }
+    fn __len__(&self) -> usize {
+        self.batch.num_rows()
+    }
+    /// The rows as a list of dicts (JSON types: numbers, strings, booleans, None).
+    fn to_pylist<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let rows = ledge_rs_tables::json_rows(&self.batch).map_err(tables_to_py)?;
+        let text = serde_json::to_string(&rows).map_err(|e| LedgeError::new_err(e.to_string()))?;
+        py.import("json")?.call_method1("loads", (text,))
+    }
+    /// Arrow `PyCapsule` interface: a stream with one record batch.
+    #[pyo3(signature = (requested_schema = None))]
+    fn __arrow_c_stream__<'py>(
+        &self,
+        py: Python<'py>,
+        requested_schema: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, pyo3::types::PyCapsule>> {
+        use ledge_rs_tables::arrow::array::RecordBatchIterator;
+        use ledge_rs_tables::arrow::ffi_stream::FFI_ArrowArrayStream;
+        // A requested schema is a hint; returning ours is allowed.
+        let _ = requested_schema;
+        let reader = RecordBatchIterator::new(vec![Ok(self.batch.clone())], self.batch.schema());
+        let stream = FFI_ArrowArrayStream::new(Box::new(reader));
+        // Consumers move the stream out (leaving `release` null), so dropping
+        // the boxed struct with the capsule is safe either way.
+        pyo3::types::PyCapsule::new_with_value(py, stream, c"arrow_array_stream")
+    }
+    fn __repr__(&self) -> String {
+        format!(
+            "Rows(columns={:?}, len={})",
+            self.columns(),
+            self.batch.num_rows()
+        )
+    }
+}
+
 /// Native extension module.
 #[pymodule]
 #[pyo3(name = "_ledgers")]
@@ -1162,6 +1285,11 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", core::VERSION)?;
     m.add_class::<Repository>()?;
     m.add_class::<Catalog>()?;
+    #[cfg(feature = "tables")]
+    {
+        m.add_class::<RowDiff>()?;
+        m.add_class::<Rows>()?;
+    }
     for (name, ty) in [
         ("LedgeError", py.get_type::<LedgeError>()),
         ("NotFoundError", py.get_type::<NotFoundError>()),

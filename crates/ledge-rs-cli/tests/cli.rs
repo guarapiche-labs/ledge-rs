@@ -108,6 +108,40 @@ fn log_of_a_path() {
     assert_eq!(json[0]["commit"]["message"], "add b");
 }
 
+/// Row-level diffs (design 0009): `ledge diff --rows`.
+#[test]
+fn diff_rows() {
+    let r = Repo::new();
+    r.put("main", "people.csv", "id,name\n1,Ada\n2,Grace\n");
+    r.put("main", "notes.txt", "a");
+    r.ok(&["commit", "main", "-m", "v1"]);
+    r.put("main", "people.csv", "id,name\n1,Ada\n3,Edsger\n");
+    r.put("main", "notes.txt", "b");
+    r.ok(&["commit", "main", "-m", "v2"]);
+    assert_eq!(
+        r.ok(&["diff", "main~1", "main", "--rows"]),
+        "M\tnotes.txt\nM\tpeople.csv\t-1 +1 rows\n\t±\tid\tname\n\t-\t2\tGrace\n\t+\t3\tEdsger\n"
+    );
+    // a path filter, also without --rows
+    assert_eq!(
+        r.ok(&["diff", "main~1", "main", "people.csv"]),
+        "M\tpeople.csv\n"
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(&r.ok(&["--json", "diff", "main~1", "main", "--rows", "people.csv"]))
+            .unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!([{
+            "path": "people.csv",
+            "change": "changed",
+            "columns": ["id", "name"],
+            "removed": [{"id": 2, "name": "Grace"}],
+            "added": [{"id": 3, "name": "Edsger"}],
+        }])
+    );
+}
+
 /// Filesystem operations (design 0006): cp, mv, rm -r, one-level ls.
 #[test]
 fn copy_move_and_recursive_delete() {

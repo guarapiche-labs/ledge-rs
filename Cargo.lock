@@ -172,6 +172,7 @@ dependencies = [
  "chrono-tz",
  "half",
  "hashbrown 0.17.2",
+ "libc",
  "num-complex",
  "num-integer",
  "num-traits",
@@ -324,6 +325,7 @@ version = "60.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3e7574c4175cc731e0d26a8384bc25d455c5e220250988a772c1af843592444b"
 dependencies = [
+ "bitflags",
  "serde_core",
  "serde_json",
 ]
@@ -2492,6 +2494,7 @@ dependencies = [
  "ledge-rs-client",
  "ledge-rs-core",
  "ledge-rs-server",
+ "ledge-rs-tables",
  "ledge-rs-ui",
  "object_store",
  "serde_json",
@@ -2541,11 +2544,14 @@ dependencies = [
 name = "ledge-rs-py"
 version = "0.0.1"
 dependencies = [
+ "arrow",
  "bytes",
  "ledge-rs-client",
  "ledge-rs-core",
+ "ledge-rs-tables",
  "object_store",
  "pyo3",
+ "serde_json",
  "tokio",
 ]
 
@@ -2582,6 +2588,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ledge-rs-tables"
+version = "0.0.1"
+dependencies = [
+ "arrow",
+ "bytes",
+ "ledge-rs-core",
+ "object_store",
+ "parquet",
+ "serde_json",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "ledge-rs-ui"
 version = "0.0.1"
 dependencies = [
@@ -2590,6 +2610,7 @@ dependencies = [
  "bytes",
  "datafusion",
  "ledge-rs-core",
+ "ledge-rs-tables",
  "maud",
  "object_store",
  "serde",

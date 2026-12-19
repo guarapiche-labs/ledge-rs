@@ -35,3 +35,10 @@ __all__ = [
     "Repository",
     "__version__",
 ]
+
+try:  # built with the `tables` feature (the default): Repository.diff_rows
+    from ledgers._ledgers import RowDiff, Rows
+
+    __all__ += ["RowDiff", "Rows"]
+except ImportError:  # pragma: no cover
+    pass

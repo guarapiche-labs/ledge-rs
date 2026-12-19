@@ -15,12 +15,21 @@ publish = false # shipped to PyPI as the `ledge-rs` wheel, not to crates.io
 name = "_ledgers"
 crate-type = ["cdylib"]
 
+[features]
+default = ["tables"]
+## `Repository.diff_rows` (Arrow and Parquet; about +5 MB compressed in the wheel).
+tables = ["dep:ledge-rs-tables", "dep:arrow", "dep:serde_json"]
+
 [dependencies]
+# `ffi`: the Arrow C stream behind `Rows.__arrow_c_stream__` (same arrow as ledge-rs-tables)
+arrow = { version = "60", default-features = false, features = ["ffi"], optional = true }
 bytes = "1"
 ledge-rs-client.workspace = true
 ledge-rs-core = { workspace = true, features = ["s3", "azure"] }
+ledge-rs-tables = { workspace = true, optional = true }
 object_store = { version = "0.14", features = ["aws", "azure"] }
 pyo3.workspace = true
+serde_json = { version = "1", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread"] }
 
 [lints]

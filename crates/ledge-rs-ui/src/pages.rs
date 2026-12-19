@@ -267,23 +267,24 @@ fn data_table(t: &Table, row_class: &str, sign: Option<&str>) -> Markup {
     }
 }
 
-/// Removed rows, then added rows, under one header.
-#[cfg(feature = "sql")]
-fn row_diff_table(d: &sql::RowDiff) -> Markup {
-    let columns = if d.removed.columns.is_empty() {
-        &d.added.columns
-    } else {
-        &d.removed.columns
-    };
-    let rows = d
-        .removed
-        .rows
+/// Removed rows, then added rows (at most [`ROWS`] each), under one header.
+fn row_diff_table(d: &ledge_rs_tables::RowDiff) -> Result<Markup, ledge_rs_tables::Error> {
+    if d.is_empty() {
+        return Ok(
+            html! { div.empty { "Same rows; the bytes differ (order, formatting or metadata)." } },
+        );
+    }
+    let columns: Vec<&String> = d.schema.fields().iter().map(|f| f.name()).collect();
+    let removed = ledge_rs_tables::display_rows(&d.removed, ROWS)?;
+    let added = ledge_rs_tables::display_rows(&d.added, ROWS)?;
+    let more = d.removed.num_rows() > ROWS || d.added.num_rows() > ROWS;
+    let rows = removed
         .iter()
         .map(|r| ("row-del", "−", r))
-        .chain(d.added.rows.iter().map(|r| ("row-add", "+", r)));
-    html! {
+        .chain(added.iter().map(|r| ("row-add", "+", r)));
+    Ok(html! {
         div.scroll { table.grid.data {
-            thead { tr { th.fit { "±" } @for c in columns { th { (c) } } } }
+            thead { tr { th.fit { "±" } @for c in &columns { th { (c) } } } }
             tbody { @for (class, sign, row) in rows {
                 tr class=(class) {
                     td.fit { (sign) }
@@ -291,7 +292,8 @@ fn row_diff_table(d: &sql::RowDiff) -> Markup {
                 }
             } }
         } }
-    }
+        @if more { div.empty { "Showing the first " (ROWS) " rows on each side." } }
+    })
 }
 
 fn commit_rows(ui: &Ui, repo: &str, commits: &[(CommitId, Commit)]) -> Markup {
@@ -953,7 +955,7 @@ async fn render_changes(
         }
         let old = fetch(repo, base, &c.path, c.left.as_ref()).await;
         let new = fetch(repo, Some(head), &c.path, c.right.as_ref()).await;
-        let (content, stats) = file_diff(&c.path, c, old, new).await;
+        let (content, stats) = file_diff(&c.path, c, &old, &new);
         plus += stats.0;
         minus += stats.1;
         panels.push((c, content, stats));
@@ -996,51 +998,20 @@ async fn render_changes(
     }
 }
 
-/// One file's diff: row-level for tables (when the SQL engine is built in),
-/// unified for text, a summary otherwise. Returns (markup, (added, removed)).
-async fn file_diff(path: &str, c: &Change, old: Bytes, new: Bytes) -> (Markup, (usize, usize)) {
-    #[cfg(feature = "sql")]
+/// One file's diff: row-level for tables, unified for text, a summary
+/// otherwise. Returns (markup, (added, removed)).
+fn file_diff(path: &str, c: &Change, old: &Bytes, new: &Bytes) -> (Markup, (usize, usize)) {
     if let Some(f) = sql::format_of(path) {
-        let rows = match (&c.left, &c.right) {
-            (Some(_), Some(_)) => sql::row_diff(f, old.clone(), new.clone(), ROWS).await,
-            (None, Some(_)) => {
-                sql::query(vec![("t".into(), f, new.clone())], "SELECT * FROM t", ROWS)
-                    .await
-                    .map(|added| sql::RowDiff {
-                        added,
-                        ..Default::default()
-                    })
-            }
-            (Some(_), None) => {
-                sql::query(vec![("t".into(), f, old.clone())], "SELECT * FROM t", ROWS)
-                    .await
-                    .map(|removed| sql::RowDiff {
-                        removed,
-                        ..Default::default()
-                    })
-            }
-            (None, None) => Ok(sql::RowDiff::default()),
-        };
-        if let Ok(d) = rows {
-            let stats = (d.added.rows.len(), d.removed.rows.len());
-            let more = d.added.truncated || d.removed.truncated;
-            return (
-                html! {
-                    @if d.added.rows.is_empty() && d.removed.rows.is_empty() {
-                        div.empty { "Same rows; the bytes differ (order, formatting or metadata)." }
-                    } @else {
-                        (row_diff_table(&d))
-                        @if more { div.empty { "Showing the first " (ROWS) " rows on each side." } }
-                    }
-                },
-                stats,
-            );
+        let old_side = c.left.as_ref().map(|_| old.clone());
+        let new_side = c.right.as_ref().map(|_| new.clone());
+        // Not comparable as tables (e.g. changed columns): fall back to text.
+        if let Ok(d) = ledge_rs_tables::diff_bytes(path, f, old_side, new_side)
+            && let Ok(m) = row_diff_table(&d)
+        {
+            return (m, (d.added.num_rows(), d.removed.num_rows()));
         }
-        // Not comparable as tables (e.g. schema change): fall back to text.
     }
-    #[cfg(not(feature = "sql"))]
-    let _ = (path, c);
-    match (diff::as_text(&old), diff::as_text(&new)) {
+    match (diff::as_text(old), diff::as_text(new)) {
         (Some(o), Some(n)) => (diff::unified(o, n), diff::stats(o, n)),
         _ => (
             html! { div.empty { "Binary or large file: " (size(old.len() as u64)) " → " (size(new.len() as u64)) } },

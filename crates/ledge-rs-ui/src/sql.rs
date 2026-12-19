@@ -4,28 +4,7 @@
 //! read-only: DDL, DML (including `COPY ... TO`) and other statements are
 //! rejected, and memory is capped.
 
-use bytes::Bytes;
-
-/// File formats the SQL engine reads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Format {
-    Csv,
-    Tsv,
-    Parquet,
-    Json,
-}
-
-/// Format by file extension.
-pub(crate) fn format_of(path: &str) -> Option<Format> {
-    let ext = path.rsplit_once('.')?.1.to_ascii_lowercase();
-    match ext.as_str() {
-        "csv" => Some(Format::Csv),
-        "tsv" => Some(Format::Tsv),
-        "parquet" | "pq" => Some(Format::Parquet),
-        "json" | "jsonl" | "ndjson" => Some(Format::Json),
-        _ => None,
-    }
-}
+pub(crate) use ledge_rs_tables::{Format, MAX_INPUT, format_of};
 
 /// SQL table name for a path: `sales/2024/q1.parquet` -> `sales_2024_q1`.
 pub(crate) fn table_name(path: &str) -> String {
@@ -60,83 +39,29 @@ pub(crate) struct Table {
     pub(crate) truncated: bool,
 }
 
-/// Rows only in the old version (`removed`) and only in the new one (`added`),
-/// as multisets (duplicate rows count).
-#[derive(Debug, Default)]
-pub(crate) struct RowDiff {
-    pub(crate) removed: Table,
-    pub(crate) added: Table,
-}
-
-/// Largest total input to one query.
-pub(crate) const MAX_INPUT: u64 = 256 * 1024 * 1024;
-
 #[cfg(feature = "sql")]
-pub(crate) use engine::{query, row_diff};
+pub(crate) use engine::query;
 
 #[cfg(feature = "sql")]
 mod engine {
     use std::sync::Arc;
 
     use datafusion::arrow::array::RecordBatch;
-    use datafusion::arrow::csv::reader::Format as CsvFormat;
     use datafusion::arrow::datatypes::SchemaRef;
     use datafusion::arrow::util::display::{ArrayFormatter, FormatOptions};
     use datafusion::datasource::MemTable;
     use datafusion::execution::runtime_env::RuntimeEnvBuilder;
-    use datafusion::parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
     use datafusion::prelude::{SessionConfig, SessionContext};
     use datafusion::sql::sqlparser::dialect::GenericDialect;
 
-    use super::{Bytes, Format, RowDiff, Table};
+    use bytes::Bytes;
+
+    use super::{Format, Table};
 
     type Res<T> = Result<T, String>;
 
     fn err(e: impl std::fmt::Display) -> String {
         e.to_string()
-    }
-
-    fn read(format: Format, bytes: Bytes) -> Res<(SchemaRef, Vec<RecordBatch>)> {
-        match format {
-            Format::Csv | Format::Tsv => {
-                let delim = if format == Format::Tsv { b'\t' } else { b',' };
-                let fmt = CsvFormat::default().with_header(true).with_delimiter(delim);
-                let (schema, _) = fmt
-                    .infer_schema(std::io::Cursor::new(&bytes), Some(10_000))
-                    .map_err(err)?;
-                let schema = Arc::new(schema);
-                let reader = datafusion::arrow::csv::ReaderBuilder::new(schema.clone())
-                    .with_format(fmt)
-                    .build(std::io::Cursor::new(bytes))
-                    .map_err(err)?;
-                let batches = reader.collect::<Result<Vec<_>, _>>().map_err(err)?;
-                Ok((schema, batches))
-            }
-            Format::Parquet => {
-                let b = ParquetRecordBatchReaderBuilder::try_new(bytes).map_err(err)?;
-                let schema = b.schema().clone();
-                let batches = b
-                    .build()
-                    .map_err(err)?
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(err)?;
-                Ok((schema, batches))
-            }
-            Format::Json => {
-                let mut cur = std::io::Cursor::new(&bytes);
-                let (schema, _) = datafusion::arrow::json::reader::infer_json_schema_from_seekable(
-                    &mut cur,
-                    Some(10_000),
-                )
-                .map_err(err)?;
-                let schema = Arc::new(schema);
-                let reader = datafusion::arrow::json::ReaderBuilder::new(schema.clone())
-                    .build(std::io::Cursor::new(bytes))
-                    .map_err(err)?;
-                let batches = reader.collect::<Result<Vec<_>, _>>().map_err(err)?;
-                Ok((schema, batches))
-            }
-        }
     }
 
     fn context() -> Res<SessionContext> {
@@ -151,8 +76,8 @@ mod engine {
     }
 
     fn register(ctx: &SessionContext, name: &str, format: Format, bytes: Bytes) -> Res<()> {
-        let (schema, batches) = read(format, bytes).map_err(|e| format!("{name}: {e}"))?;
-        let table = MemTable::try_new(schema, vec![batches]).map_err(err)?;
+        let t = ledge_rs_tables::read(format, bytes).map_err(|e| format!("{name}: {e}"))?;
+        let table = MemTable::try_new(t.schema, vec![t.batches]).map_err(err)?;
         ctx.register_table(name, Arc::new(table)).map_err(err)?;
         Ok(())
     }
@@ -229,48 +154,12 @@ mod engine {
         }
         run(&ctx, sql, limit).await
     }
-
-    /// Row-level diff of two versions of one table.
-    pub(crate) async fn row_diff(
-        format: Format,
-        old: Bytes,
-        new: Bytes,
-        limit: usize,
-    ) -> Res<RowDiff> {
-        let ctx = context()?;
-        register(&ctx, "old_version", format, old)?;
-        register(&ctx, "new_version", format, new)?;
-        // EXCEPT is a set operation; numbering duplicates makes it a multiset one.
-        let cols = ctx
-            .table("old_version")
-            .await
-            .map_err(err)?
-            .schema()
-            .fields()
-            .iter()
-            .map(|f| format!("\"{}\"", f.name().replace('"', "\"\"")))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let numbered = |t: &str| {
-            format!("SELECT *, row_number() OVER (PARTITION BY {cols}) AS \"__ledge_n\" FROM {t}")
-        };
-        let only_in = |a: &str, b: &str| {
-            format!(
-                "SELECT {cols} FROM ({} EXCEPT {}) ORDER BY {cols}",
-                numbered(a),
-                numbered(b)
-            )
-        };
-        let removed = run(&ctx, &only_in("old_version", "new_version"), limit)
-            .await
-            .map_err(|e| format!("cannot compare rows (did the schema change?): {e}"))?;
-        let added = run(&ctx, &only_in("new_version", "old_version"), limit).await?;
-        Ok(RowDiff { removed, added })
-    }
 }
 
 #[cfg(all(test, feature = "sql"))]
 mod tests {
+    use bytes::Bytes;
+
     use super::*;
 
     fn csv(s: &str) -> (String, Format, Bytes) {
@@ -308,20 +197,6 @@ mod tests {
             assert!(!e.is_empty(), "{q}");
         }
         assert!(!std::path::Path::new("/tmp/ledge-ui-test.csv").exists());
-    }
-
-    #[tokio::test]
-    async fn diffs_rows_as_multisets() {
-        let d = row_diff(
-            Format::Csv,
-            Bytes::from_static(b"id,v\n1,a\n2,b\n2,b\n"),
-            Bytes::from_static(b"id,v\n1,a\n2,b\n3,c\n"),
-            100,
-        )
-        .await
-        .unwrap();
-        assert_eq!(d.removed.rows, [[Some("2".into()), Some("b".into())]]);
-        assert_eq!(d.added.rows, [[Some("3".into()), Some("c".into())]]);
     }
 
     #[test]

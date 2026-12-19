@@ -1,0 +1,32 @@
+[package]
+name = "ledge-rs-tables"
+description = "Tabular files (CSV, TSV, Parquet, JSON lines) in ledge-rs: Arrow reading and row-level diffs"
+readme = "../../README.md"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+# arrow and parquet must stay on the versions DataFusion (ledge-rs-ui's `sql`
+# feature) uses, so the workspace builds one Arrow and the UI can hand these
+# record batches to DataFusion.
+[dependencies]
+arrow = { version = "60", default-features = false, features = ["csv", "json"] }
+bytes = "1"
+ledge-rs-core.workspace = true
+parquet = { version = "60", default-features = false, features = [
+    "arrow", "snap", "brotli", "flate2-zlib-rs", "lz4", "zstd", "simdutf8",
+] }
+serde_json = "1"
+thiserror = "2"
+
+[dev-dependencies]
+parquet = { version = "60", default-features = false, features = ["arrow"] }
+object_store = "0.14"
+tokio = { version = "1", features = ["full"] }
+
+[lints]
+workspace = true

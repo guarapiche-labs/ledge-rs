@@ -24,6 +24,7 @@ datafusion = { version = "56", optional = true, default-features = false, featur
 axum = { version = "0.8", features = ["form", "query"] }
 bytes = "1"
 ledge-rs-core.workspace = true
+ledge-rs-tables.workspace = true
 maud = { version = "0.27", features = ["axum"] }
 serde = { version = "1", features = ["derive"] }
 similar = "2"

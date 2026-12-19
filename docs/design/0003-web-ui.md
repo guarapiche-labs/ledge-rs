@@ -33,7 +33,7 @@ Requirements from the project owner: as much Rust as possible, and a look inspir
 
 **Diffs.**
 - File list from `Repo::diff(base, head)` (tree diff, two-dot).
-- Tabular files (by extension: `.csv`, `.tsv`, `.parquet`, `.json`/`.jsonl`/`.ndjson`) get a **row diff**: rows only in base (`−`) and only in head (`+`), as *multisets*. DataFusion's `EXCEPT ALL` did not preserve duplicates in testing, so each duplicate is numbered with `row_number() OVER (PARTITION BY <all columns>)` and a set `EXCEPT` is run on the numbered rows. If the schemas differ, the diff falls back to text.
+- Tabular files (by extension: `.csv`, `.tsv`, `.parquet`, `.json`/`.jsonl`/`.ndjson`) get a **row diff**: rows only in base (`−`) and only in head (`+`), as *multisets*, computed by `ledge-rs-tables` on Arrow's row format ([design 0009](0009-row-diffs.md); it was a numbered-duplicates `EXCEPT` in DataFusion until #101). If the columns differ, the diff falls back to text.
 - Other text gets a unified diff (`similar`, 3 lines of context, hunk headers, line numbers).
 - Binary files show the size change.
 - Limits: full diffs for the first 50 files, 200 rows per side, files up to 256 MiB.

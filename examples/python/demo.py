@@ -169,23 +169,19 @@ def _(branch, head, mo, staged):
 
 
 @app.cell
-def _(branch, pl, read_csv, silver):
-    # 4. Review: which files changed, then which rows.
+def _(branch, pl, silver):
+    # 4. Review: which files changed, then which rows (ledge computes the row
+    #    diff; Polars reads it as Arrow without a copy through Python).
     files = silver.diff("main", branch)
 
     def row_diff(path: str) -> pl.DataFrame:
-        before = read_csv(silver.get("main", path))
-        after = read_csv(silver.get(branch, path))
-        if before.is_empty():
-            return after.with_columns(pl.lit("+").alias("±"))
-        if after.is_empty():
-            return before.with_columns(pl.lit("-").alias("±"))
+        d = silver.diff_rows("main", branch, path)
         return pl.concat(
             [
-                before.join(after, on=before.columns, how="anti").with_columns(pl.lit("-").alias("±")),
-                after.join(before, on=after.columns, how="anti").with_columns(pl.lit("+").alias("±")),
+                pl.DataFrame(d.removed).with_columns(pl.lit("-").alias("±")),
+                pl.DataFrame(d.added).with_columns(pl.lit("+").alias("±")),
             ]
-        ).select("±", *before.columns)
+        ).select("±", *d.columns)
 
     rows = {path: row_diff(path) for path, _ in files}
     return files, rows
