@@ -25,7 +25,7 @@ axum = { version = "0.8", features = ["form", "query"] }
 bytes = "1"
 ledge-rs-core.workspace = true
 ledge-rs-tables.workspace = true
-maud = { version = "0.27", features = ["axum"] }
+maud = { version = "0.28", features = ["axum"] }
 serde = { version = "1", features = ["derive"] }
 similar = "3"
 
