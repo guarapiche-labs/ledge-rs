@@ -6,3 +6,4 @@ Historical development logs moved out of [`docs/status.md`](../status.md) (#151)
 | --- | --- | --- |
 | 2026-12-18 | [Session 2](2026-12-18-session-2.md) | Multi-repo `Catalog` & Python marimo demo, server-rendered Web UI + DataFusion SQL, storage protection & RBAC (ADR 0008), OpenAPI 3.1, cargo-chef CI caching, ADR auto-accept |
 | 2026-12-18/19 | [Session 3](2026-12-19-session-3.md) | Move to `guarapiche-labs`, first multi-arch GHCR publish, signed commits (ADR 0009), record MACs, Azure `az://`, filesystem ops, `fsck`, path history, row diffs (`ledge-rs-tables`), `fsspec`, ranged reads, monitoring pack, `TCP_NODELAY` & load test |
+| 2026-12-19 | [Session 4](2026-12-19-session-4.md) | First Antigravity + Gemini architectural review, `v0.1`/`v0.2` rebalancing, 3-tier ADR policy & signed GraphQL workflow, ADR 0010 (`FORMAT = 1` contract), `AGENTS.md`/`status.md` split, linear glob matcher, canonical signed-commit client & vectors, UI SQL AST extraction |
