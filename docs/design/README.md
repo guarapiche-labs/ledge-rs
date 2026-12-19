@@ -18,3 +18,4 @@ The **Sources** section is required. It is how ledge-rs shows that its behavior 
 | [0010](0010-fsspec.md) | `ledge://` paths for Python data tools (fsspec) | Implemented |
 | [0011](0011-zero-copy-import.md) | Zero-copy import: register existing objects as a commit | Draft, for review |
 | [0012](0012-audit-log.md) | Audit log: who moved which ref (events, sinks, hash-chained batches) | Draft, for review |
+| [0013](0013-cli-login.md) | `ledge login`: OIDC device flow and token cache for the CLI | Draft, for review |
