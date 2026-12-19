@@ -36,6 +36,7 @@ pub enum ErrorKind {
     InvalidArgument,
     BadRequestBody,
     ConcurrentUpdate,
+    RangeNotSatisfiable,
     StorageError,
 }
 

@@ -405,3 +405,82 @@ async fn deleting_a_repository() {
         StatusCode::CREATED
     );
 }
+
+/// Byte ranges on objects (#118): RFC 9110 single ranges, 206/416, If-Range.
+#[tokio::test]
+async fn ranged_object_reads() {
+    let s = Server::start().await;
+    s.post("/api/v1/repos", json!({"name": "ranges"})).await;
+    s.post("/api/v1/repos/ranges/branches", json!({"name": "dev"}))
+        .await;
+    let data: Vec<u8> = (0..100u8).collect();
+    assert_eq!(
+        s.put_bytes(
+            "/api/v1/repos/ranges/branches/dev/objects/a.bin",
+            data.clone()
+        )
+        .await,
+        StatusCode::CREATED
+    );
+    let url = s.url("/api/v1/repos/ranges/refs/dev/objects/a.bin");
+    let get = |range: &'static str| {
+        let req = s.http.get(&url).header("range", range);
+        async move { req.send().await.unwrap() }
+    };
+    for (range, want, content_range) in [
+        ("bytes=10-19", 10..20, "bytes 10-19/100"),
+        ("bytes=90-", 90..100, "bytes 90-99/100"),
+        ("bytes=-5", 95..100, "bytes 95-99/100"),
+        ("bytes=98-500", 98..100, "bytes 98-99/100"),
+    ] {
+        let resp = get(range).await;
+        assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT, "{range}");
+        assert_eq!(resp.headers()["content-range"], content_range, "{range}");
+        assert_eq!(
+            resp.headers()["content-length"],
+            (want.end - want.start).to_string()
+        );
+        assert_eq!(resp.bytes().await.unwrap().as_ref(), &data[want], "{range}");
+    }
+    // several ranges, other units or malformed: the whole object
+    for range in ["bytes=0-1,5-6", "items=0-1", "bytes=x-y", "bytes=9-3"] {
+        let resp = get(range).await;
+        assert_eq!(resp.status(), StatusCode::OK, "{range}");
+        assert_eq!(resp.headers()["accept-ranges"], "bytes");
+        assert_eq!(resp.bytes().await.unwrap().len(), 100, "{range}");
+    }
+    // past the end
+    for range in ["bytes=100-", "bytes=200-300", "bytes=-0"] {
+        let resp = get(range).await;
+        assert_eq!(resp.status(), StatusCode::RANGE_NOT_SATISFIABLE, "{range}");
+        assert_eq!(resp.headers()["content-range"], "bytes */100");
+        let body: Value = resp.json().await.unwrap();
+        assert_eq!(body["title"], "range-not-satisfiable");
+    }
+    // If-Range: the range only while the ETag still matches
+    let etag = get("bytes=0-0").await.headers()["etag"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let with_if_range = |tag: String| {
+        let req = s
+            .http
+            .get(&url)
+            .header("range", "bytes=0-0")
+            .header("if-range", tag);
+        async move { req.send().await.unwrap().status() }
+    };
+    assert_eq!(with_if_range(etag).await, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(with_if_range("\"stale\"".into()).await, StatusCode::OK);
+    // HEAD advertises ranges; a missing object is still a 404
+    let head = s.http.head(&url).send().await.unwrap();
+    assert_eq!(head.headers()["accept-ranges"], "bytes");
+    let missing = s
+        .http
+        .get(s.url("/api/v1/repos/ranges/refs/dev/objects/nope"))
+        .header("range", "bytes=0-1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+}

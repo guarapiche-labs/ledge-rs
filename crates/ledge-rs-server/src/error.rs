@@ -61,6 +61,9 @@ impl From<Error> for ApiError {
             Error::Io(_) => (StatusCode::BAD_REQUEST, "bad-request-body"),
             Error::Unauthenticated(_) => (StatusCode::UNAUTHORIZED, "unauthenticated"),
             Error::Forbidden(_) => (StatusCode::FORBIDDEN, "forbidden"),
+            Error::RangeNotSatisfiable { .. } => {
+                (StatusCode::RANGE_NOT_SATISFIABLE, "range-not-satisfiable")
+            }
             _ => (StatusCode::BAD_GATEWAY, "storage-error"),
         };
         let paths = match e {

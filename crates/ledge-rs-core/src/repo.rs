@@ -1103,6 +1103,52 @@ impl Repository {
         Ok(Some((entry, stream)))
     }
 
+    /// Entry, resolved range and a stream of the bytes `range` of `path` on
+    /// `reference`, or `None` if there is no such object. A range outside
+    /// the object is [`Error::RangeNotSatisfiable`] (see [`ByteRange::resolve`]).
+    pub async fn read_range(
+        &self,
+        reference: &str,
+        path: &str,
+        range: crate::ByteRange,
+    ) -> Result<
+        Option<(
+            Entry,
+            std::ops::Range<u64>,
+            futures::stream::BoxStream<'static, Result<Bytes>>,
+        )>,
+    > {
+        let Some(entry) = self.stat(reference, path).await? else {
+            return Ok(None);
+        };
+        let r = range.resolve(entry.size)?;
+        let stream = self
+            .inner
+            .store
+            .get_range_stream(&entry.address, r.clone())
+            .await?
+            .ok_or_else(|| Error::NotFound(format!("data for {path} at {}", entry.address)))?;
+        Ok(Some((entry, r, stream)))
+    }
+
+    /// The bytes `range` of `path` on `reference`, or `None` if absent.
+    pub async fn get_range(
+        &self,
+        reference: &str,
+        path: &str,
+        range: crate::ByteRange,
+    ) -> Result<Option<Bytes>> {
+        let Some((_, r, stream)) = self.read_range(reference, path, range).await? else {
+            return Ok(None);
+        };
+        let mut buf = Vec::with_capacity(usize::try_from(r.end - r.start).unwrap_or(0));
+        let mut stream = stream;
+        while let Some(chunk) = stream.try_next().await? {
+            buf.extend_from_slice(&chunk);
+        }
+        Ok(Some(Bytes::from(buf)))
+    }
+
     /// Entries under `prefix` on `reference` (branch: including uncommitted changes).
     pub async fn list(&self, reference: &str, prefix: &str) -> Result<Vec<(String, Entry)>> {
         let (tree, staged) = match self.resolve_full(reference).await? {

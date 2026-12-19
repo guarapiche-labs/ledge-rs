@@ -197,3 +197,66 @@ async fn caller_supplied_entries_cannot_point_at_metadata() {
         .await
         .unwrap();
 }
+
+/// Ranged reads (#118): only the requested bytes are fetched, on the local
+/// store (the CAS) and in memory, staged and committed.
+#[tokio::test]
+async fn ranged_reads_fetch_only_the_range() {
+    use ledge_rs_core::ByteRange::{Bounded, From, Suffix};
+    let dir = tempfile::tempdir().unwrap();
+    let local: Arc<dyn ObjectStore> = Arc::new(LocalStore::new(dir.path()).unwrap());
+    for store in [local, Arc::new(InMemory::new()) as Arc<dyn ObjectStore>] {
+        let r = repo_on(store).await;
+        let (data, stream) = body(3 << 20);
+        r.put_stream("main", "big.bin", stream, &ObjectOptions::default())
+            .await
+            .unwrap();
+        let get = |range| {
+            let r = &r;
+            async move { r.get_range("main", "big.bin", range).await }
+        };
+        // staged
+        assert_eq!(
+            get(Bounded { start: 10, end: 20 }).await.unwrap().unwrap(),
+            data[10..20]
+        );
+        r.commit("main", "big", BTreeMap::new()).await.unwrap();
+        let before = r.store().stats().bytes_read;
+        let tail = get(Suffix(5)).await.unwrap().unwrap();
+        assert_eq!(tail, data[data.len() - 5..]);
+        let read = r.store().stats().bytes_read - before;
+        assert!(
+            read < 1024,
+            "read {read} bytes of metadata and data for a 5-byte range"
+        );
+        assert_eq!(
+            get(From((3 << 20) - 3)).await.unwrap().unwrap(),
+            data[(3 << 20) - 3..]
+        );
+        // the end is clamped; ranges past the end are not satisfiable
+        assert_eq!(
+            get(Bounded {
+                start: (3 << 20) - 2,
+                end: u64::MAX
+            })
+            .await
+            .unwrap()
+            .unwrap(),
+            data[(3 << 20) - 2..]
+        );
+        assert!(matches!(
+            get(From(3 << 20)).await.unwrap_err(),
+            Error::RangeNotSatisfiable { size } if size == 3 << 20
+        ));
+        assert!(matches!(
+            get(Bounded { start: 5, end: 5 }).await.unwrap_err(),
+            Error::Invalid { .. }
+        ));
+        // a missing object is None; a missing ref is an error
+        assert_eq!(r.get_range("main", "nope", From(0)).await.unwrap(), None);
+        assert!(matches!(
+            r.get_range("nope", "big.bin", From(0)).await.unwrap_err(),
+            Error::NotFound(_)
+        ));
+    }
+}

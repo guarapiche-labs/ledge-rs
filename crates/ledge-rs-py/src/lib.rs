@@ -625,14 +625,54 @@ impl Repository {
     }
 
     /// Bytes at `path` on `reference` (a branch includes uncommitted changes), or `None`.
+    ///
+    /// With `start` and/or `end`, only that part is fetched: the result is
+    /// `get(reference, path)[start:end]` without downloading the rest. A
+    /// negative `start` (without `end`) counts from the end of the object.
+    #[pyo3(signature = (reference, path, start = None, end = None))]
     fn get<'py>(
         &self,
         py: Python<'py>,
         reference: &str,
         path: &str,
+        start: Option<i64>,
+        end: Option<i64>,
     ) -> PyResult<Option<Bound<'py, PyBytes>>> {
-        let data = block(py, self.inner.get(reference, path))?;
-        Ok(data.map(|b| PyBytes::new(py, &b)))
+        let range = match (start, end) {
+            (None, None) => {
+                let data = block(py, self.inner.get(reference, path))?;
+                return Ok(data.map(|b| PyBytes::new(py, &b)));
+            }
+            (Some(s), None) if s < 0 => core::ByteRange::Suffix(s.unsigned_abs()),
+            (s, e) => {
+                let s = u64::try_from(s.unwrap_or(0)).map_err(|_| {
+                    pyo3::exceptions::PyValueError::new_err("negative start needs end=None")
+                })?;
+                match e {
+                    None => core::ByteRange::From(s),
+                    Some(e) => {
+                        let e = u64::try_from(e).map_err(|_| {
+                            pyo3::exceptions::PyValueError::new_err("end must not be negative")
+                        })?;
+                        if e <= s {
+                            // like slicing: an empty range is empty, if the object exists
+                            return Ok(block(py, self.inner.stat(reference, path))?
+                                .map(|_| PyBytes::new(py, b"")));
+                        }
+                        core::ByteRange::Bounded { start: s, end: e }
+                    }
+                }
+            }
+        };
+        let repo = self.inner.clone();
+        let got = py
+            .detach(|| runtime().block_on(async { repo.get_range(reference, path, range).await }));
+        match got {
+            Ok(data) => Ok(data.map(|b| PyBytes::new(py, &b))),
+            // like slicing: past the end is empty
+            Err(core::Error::RangeNotSatisfiable { .. }) => Ok(Some(PyBytes::new(py, b""))),
+            Err(e) => Err(to_py(e)),
+        }
     }
 
     /// Paths under `prefix` on `reference`, sorted. With `recursive=False`,

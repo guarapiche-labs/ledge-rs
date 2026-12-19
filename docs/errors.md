@@ -23,5 +23,6 @@ Errors from `ledge-server` are [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457
 | <a id="unauthenticated"></a>`unauthenticated` | 401 | Missing or invalid credentials | Send a valid bearer token or access key |
 | <a id="invalid-argument"></a>`invalid-argument` | 422 | Malformed name, path, ref, entry or request field | Fix the request |
 | <a id="bad-request-body"></a>`bad-request-body` | 400 | The request body stream failed while uploading | Retry the upload |
+| <a id="range-not-satisfiable"></a>`range-not-satisfiable` | 416 + `Content-Range: bytes */<size>` | A `Range` request starts at or past the end of the object (or asks for the last 0 bytes) | Read from a smaller offset |
 | <a id="concurrent-update"></a>`concurrent-update` | 503 + `Retry-After` | The branch kept moving under heavy contention | Retry after `Retry-After` seconds |
 | <a id="storage-error"></a>`storage-error` | 502 | The object store failed | Retry; check storage health |

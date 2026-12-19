@@ -73,6 +73,13 @@ pub enum Error {
     #[error("forbidden: {0}")]
     Forbidden(String),
 
+    /// A byte range starts at or past the end of the object.
+    #[error("range not satisfiable: the object is {size} bytes")]
+    RangeNotSatisfiable {
+        /// The object's size.
+        size: u64,
+    },
+
     /// Any other failure of a remote ledge service (transport or HTTP error).
     #[error("ledge service error ({status}): {detail}")]
     Remote {

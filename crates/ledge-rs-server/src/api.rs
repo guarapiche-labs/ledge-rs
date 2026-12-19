@@ -17,8 +17,8 @@ use axum::routing::{delete, get, post, put};
 use axum::{Extension, Json, Router};
 use futures::TryStreamExt;
 use ledge_rs_core::{
-    Change, CommitId, CopyOptions, DataCheck, Entry, Error, FsckOptions, FsckReport, GcOptions,
-    MergeOptions, MergeStrategy, ObjectOptions, Repository, ResetScope,
+    ByteRange, Change, CommitId, CopyOptions, DataCheck, Entry, Error, FsckOptions, FsckReport,
+    GcOptions, MergeOptions, MergeStrategy, ObjectOptions, Repository, ResetScope,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -1073,22 +1073,106 @@ fn entry_headers(e: &Entry) -> HeaderMap {
     path = "/api/v1/repos/{repo}/refs/{reference}/objects/{path}",
     tag = "history",
     operation_id = "get_object",
-    summary = "Read an object (`reader`)",
-    params(("repo" = String, Path, description = "Repository name"), ("reference" = String, Path, description = "Ref expression: branch, tag, commit id or unique prefix, `main~2`, `main^2`"), ("path" = String, Path, description = "Object path (may contain `/`)")),
-    responses((status = 200, description = "The bytes, with `Content-Type`, `ETag` (checksum) and `x-ledge-meta-*` headers", body = Vec<u8>, content_type = "application/octet-stream"))
+    summary = "Read an object, or a byte range of it (`reader`)",
+    params(
+        ("repo" = String, Path, description = "Repository name"),
+        ("reference" = String, Path, description = "Ref expression: branch, tag, commit id or unique prefix, `main~2`, `main^2`"),
+        ("path" = String, Path, description = "Object path (may contain `/`)"),
+        ("range" = Option<String>, Header, description = "One byte range (RFC 9110): `bytes=a-b`, `bytes=a-` or `bytes=-n`. Several ranges, or a malformed header, are ignored (the whole object is returned)"),
+        ("if-range" = Option<String>, Header, description = "Apply `Range` only if the object's `ETag` still matches"),
+    ),
+    responses(
+        (status = 200, description = "The bytes, with `Content-Type`, `ETag` (checksum), `Accept-Ranges: bytes` and `x-ledge-meta-*` headers", body = Vec<u8>, content_type = "application/octet-stream"),
+        (status = 206, description = "The requested byte range, with `Content-Range`", body = Vec<u8>, content_type = "application/octet-stream"),
+        (status = 416, description = "The range starts at or past the end of the object (`range-not-satisfiable`; `Content-Range: bytes */<size>`)", body = crate::openapi::Problem, content_type = "application/problem+json"),
+    )
 )]
 pub(crate) async fn get_object(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path((repo, reference, path)): Path<(String, String, String)>,
+    headers: HeaderMap,
 ) -> ApiResult<Response> {
     need(&s, &p, &repo, Role::Reader).await?;
     let r = s.catalog.get(&repo).await?;
-    let (entry, stream) = r
-        .read_stream(&reference, &path)
-        .await?
-        .ok_or_else(|| object_not_found(&reference, &path))?;
-    Ok((entry_headers(&entry), Body::from_stream(stream)).into_response())
+    let range = headers.get(header::RANGE).and_then(parse_range);
+    let Some(range) = range else {
+        let (entry, stream) = r
+            .read_stream(&reference, &path)
+            .await?
+            .ok_or_else(|| object_not_found(&reference, &path))?;
+        let mut h = entry_headers(&entry);
+        h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+        return Ok((h, Body::from_stream(stream)).into_response());
+    };
+    // If-Range: serve the range only if the object is still the one the
+    // client saw; otherwise the whole (new) object.
+    if let Some(want) = headers.get(header::IF_RANGE) {
+        let current = r
+            .stat(&reference, &path)
+            .await?
+            .ok_or_else(|| object_not_found(&reference, &path))?;
+        if want.as_bytes() != format!("\"{}\"", current.checksum).as_bytes() {
+            let (entry, stream) = r
+                .read_stream(&reference, &path)
+                .await?
+                .ok_or_else(|| object_not_found(&reference, &path))?;
+            let mut h = entry_headers(&entry);
+            h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+            return Ok((h, Body::from_stream(stream)).into_response());
+        }
+    }
+    let (entry, got, stream) = match r.read_range(&reference, &path, range).await {
+        Ok(Some(x)) => x,
+        Ok(None) => return Err(object_not_found(&reference, &path)),
+        Err(e @ Error::RangeNotSatisfiable { size }) => {
+            let mut resp = ApiError::from(e).into_response();
+            if let Ok(v) = HeaderValue::from_str(&format!("bytes */{size}")) {
+                resp.headers_mut().insert(header::CONTENT_RANGE, v);
+            }
+            return Ok(resp);
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let mut h = entry_headers(&entry);
+    h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    h.insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from(got.end - got.start),
+    );
+    if let Ok(v) = HeaderValue::from_str(&format!(
+        "bytes {}-{}/{}",
+        got.start,
+        got.end - 1,
+        entry.size
+    )) {
+        h.insert(header::CONTENT_RANGE, v);
+    }
+    Ok((StatusCode::PARTIAL_CONTENT, h, Body::from_stream(stream)).into_response())
+}
+
+/// One byte range from a `Range` header (RFC 9110), end exclusive. `None`
+/// for anything else (several ranges, other units, malformed): the server
+/// then returns the whole object, as RFC 9110 allows.
+fn parse_range(v: &HeaderValue) -> Option<ByteRange> {
+    let spec = v.to_str().ok()?.trim().strip_prefix("bytes=")?.trim();
+    if spec.contains(',') {
+        return None;
+    }
+    let (a, b) = spec.split_once('-')?;
+    let (a, b) = (a.trim(), b.trim());
+    match (a.is_empty(), b.is_empty()) {
+        (true, false) => Some(ByteRange::Suffix(b.parse().ok()?)),
+        (false, true) => Some(ByteRange::From(a.parse().ok()?)),
+        (false, false) => {
+            let (start, last): (u64, u64) = (a.parse().ok()?, b.parse().ok()?);
+            (last >= start).then(|| ByteRange::Bounded {
+                start,
+                end: last.saturating_add(1),
+            })
+        }
+        (true, true) => None,
+    }
 }
 
 #[utoipa::path(

@@ -65,6 +65,15 @@ pub trait Repo: Send + Sync + std::fmt::Debug {
     async fn delete(&self, branch: &str, path: &str) -> Result<()>;
     /// Bytes at `reference:path`, or `None`.
     async fn get(&self, reference: &str, path: &str) -> Result<Option<Bytes>>;
+    /// The bytes `range` of `reference:path`, or `None` if there is no
+    /// such object. A range outside the object is
+    /// [`Error::RangeNotSatisfiable`](crate::Error::RangeNotSatisfiable).
+    async fn get_range(
+        &self,
+        reference: &str,
+        path: &str,
+        range: crate::ByteRange,
+    ) -> Result<Option<Bytes>>;
     /// Entry at `reference:path`, or `None`.
     async fn stat(&self, reference: &str, path: &str) -> Result<Option<Entry>>;
     /// Entries under `prefix` (branches include uncommitted changes).
@@ -205,6 +214,14 @@ impl Repo for Repository {
     }
     async fn get(&self, reference: &str, path: &str) -> Result<Option<Bytes>> {
         Repository::get(self, reference, path).await
+    }
+    async fn get_range(
+        &self,
+        reference: &str,
+        path: &str,
+        range: crate::ByteRange,
+    ) -> Result<Option<Bytes>> {
+        Repository::get_range(self, reference, path, range).await
     }
     async fn stat(&self, reference: &str, path: &str) -> Result<Option<Entry>> {
         Repository::stat(self, reference, path).await

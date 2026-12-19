@@ -65,7 +65,7 @@ Base path `/api/v1`. The body is JSON unless it is object content. This is not g
 | `git show <commit>` | `GET /repos/{repo}/commits/{id}` | |
 | `git log` | `GET /repos/{repo}/refs/{ref}/log?limit=&after=` | cursor pagination |
 | `git ls-tree` | `GET /repos/{repo}/refs/{ref}/tree?prefix=&after=&limit=` | branch refs include uncommitted changes |
-| `git cat-file` / `show ref:path` | `GET /repos/{repo}/refs/{ref}/objects/{*path}` | streams bytes; `HEAD` returns stat headers |
+| `git cat-file` / `show ref:path` | `GET /repos/{repo}/refs/{ref}/objects/{*path}` | streams bytes; `HEAD` returns stat headers; one `Range: bytes=…` per request (206 / 416, `If-Range` on the `ETag`; #118) |
 | (stat) | `GET /repos/{repo}/refs/{ref}/stat/{*path}` | JSON entry |
 | `git add` | `PUT /repos/{repo}/branches/{branch}/objects/{*path}` | body = bytes; `Content-Type`; metadata via `x-ledge-meta-*` headers |
 | `git rm` | `DELETE /repos/{repo}/branches/{branch}/objects/{*path}` | |

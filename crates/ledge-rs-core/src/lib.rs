@@ -20,6 +20,7 @@ pub mod id;
 pub mod local;
 pub mod location;
 pub mod model;
+pub mod range;
 pub mod repo;
 pub mod signing;
 pub mod store;
@@ -32,6 +33,7 @@ pub use error::{Error, Result};
 pub use id::{CommitId, TreeId};
 pub use local::LocalStore;
 pub use model::{BranchState, Commit, RepoConfig};
+pub use range::ByteRange;
 pub use repo::{
     CopyOptions, DataCheck, FsckOptions, FsckProblem, FsckReport, GcOptions, GcReport, HistoryPage,
     Listing, MergeOptions, MergeStrategy, ObjectOptions, ProblemKind, RepoOptions, Repository,

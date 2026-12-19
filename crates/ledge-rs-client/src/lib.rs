@@ -24,9 +24,9 @@ use async_trait::async_trait;
 use base64::Engine;
 use bytes::Bytes;
 use ledge_rs_core::{
-    Change, Commit, CommitId, CopyOptions, DataCheck, Entry, Error, FsckOptions, FsckProblem,
-    FsckReport, GcOptions, GcReport, Listing, MergeOptions, MergeStrategy, ObjectOptions,
-    ProblemKind, Repo, ResetScope, Result, SignatureProblem, SignatureReport,
+    ByteRange, Change, Commit, CommitId, CopyOptions, DataCheck, Entry, Error, FsckOptions,
+    FsckProblem, FsckReport, GcOptions, GcReport, Listing, MergeOptions, MergeStrategy,
+    ObjectOptions, ProblemKind, Repo, ResetScope, Result, SignatureProblem, SignatureReport,
 };
 use reqwest::{Method, RequestBuilder, Response, StatusCode, Url};
 use serde_json::{Value, json};
@@ -613,6 +613,57 @@ impl Repo for RemoteRepository {
             };
         }
         Err(problem(resp).await)
+    }
+
+    async fn get_range(
+        &self,
+        reference: &str,
+        path: &str,
+        range: ByteRange,
+    ) -> Result<Option<Bytes>> {
+        let spec = match range {
+            ByteRange::Bounded { start, end } if end <= start => {
+                // the embedded backend's answer (invalid range), without a request
+                return range.resolve(u64::MAX).map(|_| None);
+            }
+            ByteRange::Bounded { start, end } => format!("bytes={start}-{}", end - 1),
+            ByteRange::From(start) => format!("bytes={start}-"),
+            ByteRange::Suffix(n) => format!("bytes=-{n}"),
+        };
+        let url = self.object_url(&["refs", reference, "objects"], path);
+        let mut req = self.client.http.get(url).header("range", spec);
+        if let Some(h) = self.client.creds.header()? {
+            req = req.header("authorization", h);
+        }
+        let resp = req.send().await.map_err(|e| transport(&e))?;
+        match resp.status() {
+            StatusCode::PARTIAL_CONTENT => resp.bytes().await.map(Some).map_err(|e| transport(&e)),
+            StatusCode::OK => {
+                // a server that ignores Range: cut the range out of the whole object
+                let all = resp.bytes().await.map_err(|e| transport(&e))?;
+                let r = range.resolve(all.len() as u64)?;
+                let (a, b) = (
+                    usize::try_from(r.start).unwrap_or(usize::MAX),
+                    usize::try_from(r.end).unwrap_or(usize::MAX),
+                );
+                Ok(Some(all.slice(a..b)))
+            }
+            StatusCode::RANGE_NOT_SATISFIABLE => {
+                let size = resp
+                    .headers()
+                    .get("content-range")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.strip_prefix("bytes */"))
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+                Err(Error::RangeNotSatisfiable { size })
+            }
+            StatusCode::NOT_FOUND => match problem(resp).await {
+                Error::NotFound(d) if d.starts_with("no object at") => Ok(None),
+                other => Err(other),
+            },
+            _ => Err(problem(resp).await),
+        }
     }
 
     async fn stat(&self, reference: &str, path: &str) -> Result<Option<Entry>> {

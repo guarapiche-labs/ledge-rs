@@ -2056,7 +2056,7 @@
         "tags": [
           "history"
         ],
-        "summary": "Read an object (`reader`)",
+        "summary": "Read an object, or a byte range of it (`reader`)",
         "operationId": "get_object",
         "parameters": [
           {
@@ -2085,11 +2085,50 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "range",
+            "in": "header",
+            "description": "One byte range (RFC 9110): `bytes=a-b`, `bytes=a-` or `bytes=-n`. Several ranges, or a malformed header, are ignored (the whole object is returned)",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "if-range",
+            "in": "header",
+            "description": "Apply `Range` only if the object's `ETag` still matches",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "The bytes, with `Content-Type`, `ETag` (checksum) and `x-ledge-meta-*` headers",
+            "description": "The bytes, with `Content-Type`, `ETag` (checksum), `Accept-Ranges: bytes` and `x-ledge-meta-*` headers",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          "206": {
+            "description": "The requested byte range, with `Content-Range`",
             "content": {
               "application/octet-stream": {
                 "schema": {
@@ -2111,6 +2150,16 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "416": {
+            "description": "The range starts at or past the end of the object (`range-not-satisfiable`; `Content-Range: bytes */<size>`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/InvalidArgument"
@@ -3223,6 +3272,7 @@
           "invalid-argument",
           "bad-request-body",
           "concurrent-update",
+          "range-not-satisfiable",
           "storage-error"
         ]
       },

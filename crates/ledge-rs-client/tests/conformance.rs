@@ -96,6 +96,32 @@ async fn suite(r: Arc<dyn Repo>) {
         (Some("text/csv"), Some("2"))
     );
     assert_eq!(r.get("run", "nope").await.unwrap(), None);
+    // ranged reads (#118): the same bytes and errors on both backends
+    {
+        use ledge_rs_core::ByteRange::{Bounded, From, Suffix};
+        let part = |range| {
+            let r = r.clone();
+            async move { r.get_range("run", "data/2026/a.csv", range).await }
+        };
+        assert_eq!(
+            part(Bounded { start: 2, end: 5 }).await.unwrap().as_deref(),
+            Some(&b"y\n1"[..])
+        );
+        assert_eq!(part(From(6)).await.unwrap().as_deref(), Some(&b"2\n"[..]));
+        assert_eq!(
+            part(Suffix(3)).await.unwrap().as_deref(),
+            Some(&b",2\n"[..])
+        );
+        assert!(matches!(
+            part(From(8)).await.unwrap_err(),
+            Error::RangeNotSatisfiable { size: 8 }
+        ));
+        assert!(matches!(
+            part(Bounded { start: 3, end: 3 }).await.unwrap_err(),
+            Error::Invalid { .. }
+        ));
+        assert_eq!(r.get_range("run", "nope", From(0)).await.unwrap(), None);
+    }
     assert_eq!(r.stat("run", "nope").await.unwrap(), None);
     assert!(matches!(
         r.get("no-such-branch", "x").await.unwrap_err(),

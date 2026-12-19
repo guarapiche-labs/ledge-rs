@@ -88,6 +88,20 @@ def test_log_of_a_path(repo: ledgers.Repository) -> None:
     assert repo.log("main", path="nope") == []
 
 
+def test_ranged_reads(repo: ledgers.Repository) -> None:
+    """get(..., start, end) is get(...)[start:end], fetching only the range (#118)."""
+    data = bytes(range(100))
+    repo.put("main", "a.bin", data)
+    repo.commit("main", "a")
+    for start, end in [(10, 20), (90, None), (-5, None), (98, 500), (0, 1), (100, None), (200, 300), (7, 7), (None, 3)]:
+        assert repo.get("main", "a.bin", start, end) == data[start:end], (start, end)
+    assert repo.get("main", "nope", 0, 1) is None
+    with pytest.raises(ValueError):
+        repo.get("main", "a.bin", -5, 10)
+    with pytest.raises(ledgers.NotFoundError):
+        repo.get("no-such-branch", "a.bin", 0, 1)
+
+
 def test_run_branch_pattern(repo: ledgers.Repository) -> None:
     """Milestone 1: a run writes to its own branch; only a successful run is merged, as one commit."""
     before = len(repo.log("main"))

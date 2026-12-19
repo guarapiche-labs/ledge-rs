@@ -329,6 +329,30 @@ impl Store {
         }
     }
 
+    /// A stream of the bytes `range` of `key` (`range` must be non-empty and
+    /// start before the end of the object), or `None` if it doesn't exist.
+    pub async fn get_range_stream(
+        &self,
+        key: &str,
+        range: std::ops::Range<u64>,
+    ) -> Result<Option<BoxStream<'static, Result<Bytes>>>> {
+        self.delay().await;
+        self.counters.gets.fetch_add(1, Ordering::Relaxed);
+        let len = range.end.saturating_sub(range.start);
+        let opts = object_store::GetOptions {
+            range: Some(range.into()),
+            ..Default::default()
+        };
+        match self.inner.get_opts(&self.path(key), opts).await {
+            Ok(r) => {
+                self.counters.bytes_read.fetch_add(len, Ordering::Relaxed);
+                Ok(Some(r.into_stream().map_err(Error::from).boxed()))
+            }
+            Err(object_store::Error::NotFound { .. }) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     /// Write a byte stream to `key` (overwrite), hashing it on the way.
     /// Up to 8 MiB is buffered and written with one PUT; beyond that the
     /// upload switches to multipart (8 MiB parts, 4 in flight), so memory
