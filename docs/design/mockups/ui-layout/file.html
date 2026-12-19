@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<!-- Layout mockup for #97 (static; not the UI). Open in a browser. -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>orders.parquet · ledge (mockup)</title><link rel="stylesheet" href="mock.css"></head>
+<body>
+<header class="appbar">
+  <a class="brand" href="#"><i></i>ledge</a>
+  <span class="switch"><span class="k">repo</span>silver<span class="caret">▾</span></span>
+  <span class="slash">/</span>
+  <span class="switch"><span class="k">branch</span><span class="mono">main</span><span class="caret">▾</span></span>
+  <span class="grow"></span>
+  <span class="search">Go to file, branch or commit…  <span class="faint">/</span></span>
+  <span class="who">alice@example.com · writer</span>
+</header>
+<nav class="tabs"><a href="overview.html" class="">Overview</a><a href="files.html" class="on">Files</a><a href="#" class="">Commits<span class=n>128</span></a><a href="compare.html" class="">Compare</a><a href="sql.html" class="">SQL</a><a href="#" class="">Settings</a></nav>
+
+<main class="page wide">
+  <div class="split">
+    <aside class="side box"><div class="tree">
+<a class="item" href="#"><span class="ic">▸</span>logs/</a>
+<details open><summary class="item"><span class="ic">▾</span>marts/</summary>
+  <details open><summary class="item ind1"><span class="ic">▾</span>daily/</summary>
+    <a class="item ind2 on" href="file.html"><span class="ic">⊞</span>orders.parquet</a>
+    <a class="item ind2" href="#"><span class="ic">⊞</span>returns.parquet</a>
+  </details>
+  <a class="item ind1" href="#"><span class="ic">▸</span>monthly/</a>
+  <a class="item ind1" href="#"><span class="ic">⊞</span>summary.csv</a>
+</details>
+<a class="item" href="#"><span class="ic">⊞</span>customers.csv</a>
+<a class="item" href="#"><span class="ic">⊞</span>regions.csv</a>
+<a class="item" href="#"><span class="ic">≡</span>README.md</a>
+</div></aside>
+    <div>
+      <div class="head"><div class="path"><a href="#">silver</a><span class="sep">/</span><a href="files.html">marts</a><span class="sep">/</span><a href="#">daily</a><span class="sep">/</span><b>orders.parquet</b></div>
+        <div class="actions"><a class="btn" href="sql.html">Query</a><a class="btn" href="#">History</a><a class="btn" href="#">Download</a></div></div>
+      <div class="box"><div class="strip"><span><b>1.3 KiB</b> Parquet</span><span>7 rows × 4 columns</span><span>committed <b>2 h ago</b> in <a class="sha" href="#">7aa0c7894f</a> Merge run-5</span><span class="mono faint">blake3 160d4c0d70…</span></div></div>
+      <div class="split r">
+        <div class="box"><div class="t">Preview <span class="n">first 20 rows</span><span class="r"><a class="muted" href="sql.html">open in SQL →</a></span></div>
+          <table class="data"><thead><tr><th class="fit"></th><th class="fit">day <span class="faint">date</span></th><th class="num fit">orders <span class="faint">i64</span></th><th class="num fit">revenue <span class="faint">f64</span></th><th class="fit">country <span class="faint">str</span></th><th></th></tr></thead><tbody><tr><td class="faint fit">1</td><td>2026-12-01</td><td class="num">50</td><td class="num">502.5</td><td>UK</td><td></td></tr><tr><td class="faint fit">2</td><td>2026-12-02</td><td class="num">51</td><td class="num">503.5</td><td>UK</td><td></td></tr><tr><td class="faint fit">3</td><td>2026-12-03</td><td class="num">52</td><td class="num">504.5</td><td><span class=null>null</span></td><td></td></tr><tr><td class="faint fit">4</td><td>2026-12-04</td><td class="num">53</td><td class="num">505.5</td><td>US</td><td></td></tr><tr><td class="faint fit">5</td><td>2026-12-05</td><td class="num">54</td><td class="num">506.5</td><td>US</td><td></td></tr><tr><td class="faint fit">6</td><td>2026-12-06</td><td class="num">55</td><td class="num">507.5</td><td>DE</td><td></td></tr><tr><td class="faint fit">7</td><td>2026-12-07</td><td class="num">56</td><td class="num">508.5</td><td>FI</td><td></td></tr></tbody></table></div>
+        <aside><div class="box"><div class="t">Versions <span class="n">5</span><span class="r"><a class="muted" href="#">history →</a></span></div><table><tbody><tr><td class="fit"><a class="sha" href="#">7aa0c7894f</a></td><td class="trunc">Merge run-5</td><td class="fit muted">2 h ago</td><td class="fit m"><span class="plus">+7</span> <span class="minus">−7</span></td></tr><tr><td class="fit"><a class="sha" href="#">ca0de2c33f</a></td><td class="trunc">Merge run-4</td><td class="fit muted">3 h ago</td><td class="fit m"><span class="plus">+7</span> <span class="minus">−7</span></td></tr><tr><td class="fit"><a class="sha" href="#">ceac97b29b</a></td><td class="trunc">Merge run-3</td><td class="fit muted">5 h ago</td><td class="fit m"><span class="plus">+7</span> <span class="minus">−7</span></td></tr><tr><td class="fit"><a class="sha" href="#">19aa8e7c01</a></td><td class="trunc">Merge run-2</td><td class="fit muted">1 d ago</td><td class="fit m"><span class="plus">+7</span> <span class="minus">−7</span></td></tr><tr><td class="fit"><a class="sha" href="#">5c0d11a9e3</a></td><td class="trunc">Merge run-1</td><td class="fit muted">2 d ago</td><td class="fit m"><span class="plus">+7</span> <span class="minus"></span></td></tr></tbody></table></div></aside>
+      </div>
+    </div>
+  </div>
+</main>
+</body></html>

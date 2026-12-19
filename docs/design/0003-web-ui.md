@@ -57,6 +57,67 @@ Requirements from the project owner: as much Rust as possible, and a look inspir
 
 **Local use.** `ledge --repo <dir|s3://…> ui [--listen 127.0.0.1:8080]` serves either one repository (if the location is one) or a catalog (`repos/<name>/`), with no authentication, on localhost.
 
+## Layout v1 (proposal for #97, for review)
+
+Status: **proposal**. Nothing below is implemented yet. The mockups are static HTML in [`mockups/ui-layout/`](mockups/ui-layout/) (open `overview.html`, `files.html`, `file.html`, `compare.html` or `sql.html` in a browser), with screenshots at 1440×900 next to the current UI on the same data (the demo lake plus five pipeline runs).
+
+### What's wrong with v0 (from the screenshots)
+
+| | Now | Effect |
+| --- | --- | --- |
+| **Frame** | A 232 px sidebar holds five links. The ref picker is different on every page (a dropdown on Files, free text on SQL, two dropdowns on Compare). | The sidebar costs width and gives no context. Switching tabs loses the ref. |
+| **Width** | Every table is 100% wide and its columns spread evenly. | A 3-column SQL result spans 1,130 px with gaps of 300 px. Meanwhile commit messages and "20s ago" wrap onto two lines (branches page). |
+| **Hierarchy** | Every page is a stack of identical panels with the same uppercase caption. | On Compare, the commit table comes first and the diffs start below the fold. Diff file headers look like table headers. |
+| **Files** | One directory level per page, a "Details" button per file, no tree, no path navigation. | Deep lakes take many clicks; there's no sense of place. |
+| **Density** | Rows are about 40 px, with generous panel padding. | The branches page shows 7 rows on a laptop. |
+| **Small screens** | The sidebar is fixed. | Below about 1,000 px the content gets squeezed. |
+
+Current: [branches](mockups/ui-layout/img/current-repo.png) · [files](mockups/ui-layout/img/current-files.png) · [compare](mockups/ui-layout/img/current-compare.png) · [SQL](mockups/ui-layout/img/current-sql.png)
+
+### The proposal
+
+1. **One header instead of the sidebar.** A 48 px app bar holds the brand, a **repository switcher**, a **ref switcher** (branch, tag, commit or any expression such as `main~3`), a "go to file, branch or commit" box, and who you are. Below it, repository **tabs**: Overview · Files · Commits · Compare · SQL · Settings (admins). The ref chosen in the header is carried in every tab's URL (`?ref=`), so there is one picker, not one per page. Without JavaScript, the switchers are `<details>` menus of links, plus a small `GET` form for free-text refs.
+2. **Two page widths.** Reading pages (Overview, Commits, Settings) are capped at 1,240 px and centred. Data pages (Files, file view, Compare, SQL) use the full width.
+3. **Tables size their columns to the content.** Fixed-size cells (ids, sizes, times, chips, buttons) are `nowrap` and take only what they need. One or two flexible columns (path, message) take the rest and truncate with an ellipsis, with the full text on hover. Data tables (previews, results, row diffs) are as wide as their columns, with numbers right-aligned and the column type in the header (`orders i64`).
+4. **Split views on data pages.** A sticky 280 px navigation column next to the content:
+   - **Files:** a directory tree (`<details>`, no JavaScript);
+   - **Compare:** the changed files as a tree, with `+`/`−` per file and per directory;
+   - **SQL:** the tables at the ref, with their columns.
+
+   Below 1,100 px, the column moves above the content.
+5. **The main thing first.** Each page head is one line: the title or the **path, with every segment a link**, then the metadata, then actions on the right.
+   - **Compare** shows diffs first; the commits fold into a one-line strip. File headers are sticky and collapsible (`<details>`). Table diffs start open, and small text diffs start collapsed when there are many files.
+   - **The file view** shows a metadata strip (size, format, rows × columns, last commit, checksum), a preview with row numbers and types, and a **Versions** column (the file's history, #102).
+6. **Denser.** Rows are 30 px (26 px in data tables), the base font is 13.5 px, and data is in 12.5 px monospace. The branches page fits about 20 rows on a laptop.
+7. **Unchanged:** the palette and typography (rivers-inspired), no JavaScript (links and `GET` forms), and every existing URL (new query parameters only).
+
+Proposed: [overview](mockups/ui-layout/img/proposed-overview.png) · [files](mockups/ui-layout/img/proposed-files.png) · [file](mockups/ui-layout/img/proposed-file.png) · [compare](mockups/ui-layout/img/proposed-compare.png) · [compare at 1,024 px](mockups/ui-layout/img/proposed-compare-laptop.png) · [SQL](mockups/ui-layout/img/proposed-sql.png)
+
+![Proposed compare page](mockups/ui-layout/img/proposed-compare.png)
+
+### New data some pages need
+
+- **Ahead/behind the default branch** per branch (Overview): a merge base plus two first-parent counts per branch. Cheap for tens of branches; capped otherwise.
+- **Last commit per entry** in directory listings (Files): one path-history lookup per entry (#102). It is bounded by the page size, and a per-path index (#49) would make it O(1).
+- **Go-to box:** prefix matching over branch names, tags, commit ids and paths at the current ref, as a `GET` form that lands on the best match.
+
+### Questions for Gian
+
+1. Top bar and tabs instead of the left sidebar: yes?
+2. Landing page of a repository: the branches overview (as mocked), or the file tree at the default branch (as on GitHub)?
+3. Diff expansion: are the rules in point 5 right, or should everything start open?
+4. Should the go-to box be part of v0.1, or later?
+5. Is anything else on your list that the screenshots don't show?
+
+### Plan once agreed
+
+Five PRs, each usable on its own:
+1. the frame (app bar, tabs, ref switcher, widths, density) across every page;
+2. the files tree and the file view;
+3. Compare as a split view;
+4. SQL as a split view;
+5. the overview with ahead/behind.
+
 ## Alternatives considered
 
 - **Leptos with hydration (as in rivers).** Richer interactivity, but it needs a WASM build (cargo-leptos), more CI time and a larger dependency surface. SSR without JavaScript covers browse/diff/query. Leptos can be adopted later if interactive features need it.

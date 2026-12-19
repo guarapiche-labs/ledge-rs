@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<!-- Layout mockup for #97 (static; not the UI). Open in a browser. -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>main~3...main · ledge (mockup)</title><link rel="stylesheet" href="mock.css"></head>
+<body>
+<header class="appbar">
+  <a class="brand" href="#"><i></i>ledge</a>
+  <span class="switch"><span class="k">repo</span>silver<span class="caret">▾</span></span>
+  <span class="slash">/</span>
+  <span class="switch"><span class="k">branch</span><span class="mono">main</span><span class="caret">▾</span></span>
+  <span class="grow"></span>
+  <span class="search">Go to file, branch or commit…  <span class="faint">/</span></span>
+  <span class="who">alice@example.com · writer</span>
+</header>
+<nav class="tabs"><a href="overview.html" class="">Overview</a><a href="files.html" class="">Files</a><a href="#" class="">Commits<span class=n>128</span></a><a href="compare.html" class="on">Compare</a><a href="sql.html" class="">SQL</a><a href="#" class="">Settings</a></nav>
+
+<main class="page wide">
+  <div class="head"><h1>Compare</h1>
+    <span class="switch"><span class="k">base</span><span class="mono">main~3</span><span class="caret">▾</span></span><span class="faint">←</span>
+    <span class="switch"><span class="k">head</span><span class="mono">main</span><span class="caret">▾</span></span>
+    <span class="meta">3 commits · 5 files · <span class="plus">+11</span> <span class="minus">−8</span> rows/lines</span>
+    <div class="actions"><a class="btn" href="#">Swap</a><a class="btn" href="#">Two-dot / three-dot</a></div></div>
+  <details class="box" style="margin-bottom:14px"><summary class="strip" style="cursor:pointer"><b>3 commits</b> <span class="sha">7aa0c7894f</span> Merge run-5 · <span class="sha">ca0de2c33f</span> Merge run-4 · <span class="sha">ceac97b29b</span> Merge run-3 <span class="faint">▾ show</span></summary></details>
+  <div class="split">
+    <aside class="side box"><div class="t" style="border-radius:0">Changed files <span class="n">5</span></div><div class="tree">
+<a class="item" href="#f1"><span class="ic">▾</span>logs/<span class="stat"><span class="plus">+3</span></span></a>
+<a class="item ind1" href="#f1"><span class="chip add">A</span>run-3.txt<span class="stat plus">+1</span></a>
+<a class="item ind1" href="#f1"><span class="chip add">A</span>run-4.txt<span class="stat plus">+1</span></a>
+<a class="item ind1" href="#f1"><span class="chip add">A</span>run-5.txt<span class="stat plus">+1</span></a>
+<a class="item" href="#f4"><span class="ic">▾</span>marts/<span class="stat"><span class="plus">+8</span> <span class="minus">−8</span></span></a>
+<a class="item ind1 on" href="#f4"><span class="chip mod">M</span>daily/orders.parquet<span class="stat"><span class="plus">+7</span> <span class="minus">−7</span></span></a>
+<a class="item ind1" href="#f5"><span class="chip mod">M</span>summary.csv<span class="stat"><span class="plus">+1</span> <span class="minus">−1</span></span></a>
+</div></aside>
+    <div>
+      <details class="file" id="f4" open><summary><span class="chip mod">changed</span><span class="p">marts/daily/orders.parquet</span><span class="faint">rows (multiset)</span>
+        <span class="r"><span class="plus">+7</span><span class="minus">−7</span><a class="btn" href="#">Query both</a><a class="btn" href="file.html">View</a></span></summary>
+        <table class="data"><thead><tr><th class="fit">±</th><th class="fit">day</th><th class="num fit">orders</th><th class="num fit">revenue</th><th></th></tr></thead><tbody><tr class="del"><td class="sign">−</td><td>2026-12-01</td><td class="num">20</td><td class="num">201.0</td><td></td></tr><tr class="del"><td class="sign">−</td><td>2026-12-02</td><td class="num">21</td><td class="num">202.0</td><td></td></tr><tr class="del"><td class="sign">−</td><td>2026-12-03</td><td class="num">22</td><td class="num">203.0</td><td></td></tr><tr class="del"><td class="sign">−</td><td>2026-12-04</td><td class="num">23</td><td class="num">204.0</td><td></td></tr><tr class="del"><td class="sign">−</td><td>2026-12-05</td><td class="num">24</td><td class="num">205.0</td><td></td></tr><tr class="del"><td class="sign">−</td><td>2026-12-06</td><td class="num">25</td><td class="num">206.0</td><td></td></tr><tr class="del"><td class="sign">−</td><td>2026-12-07</td><td class="num">26</td><td class="num">207.0</td><td></td></tr><tr class="add"><td class="sign">+</td><td>2026-12-01</td><td class="num">50</td><td class="num">502.5</td><td></td></tr><tr class="add"><td class="sign">+</td><td>2026-12-02</td><td class="num">51</td><td class="num">503.5</td><td></td></tr><tr class="add"><td class="sign">+</td><td>2026-12-03</td><td class="num">52</td><td class="num">504.5</td><td></td></tr><tr class="add"><td class="sign">+</td><td>2026-12-04</td><td class="num">53</td><td class="num">505.5</td><td></td></tr><tr class="add"><td class="sign">+</td><td>2026-12-05</td><td class="num">54</td><td class="num">506.5</td><td></td></tr><tr class="add"><td class="sign">+</td><td>2026-12-06</td><td class="num">55</td><td class="num">507.5</td><td></td></tr><tr class="add"><td class="sign">+</td><td>2026-12-07</td><td class="num">56</td><td class="num">508.5</td><td></td></tr></tbody></table></details>
+      <details class="file" id="f5" open><summary><span class="chip mod">changed</span><span class="p">marts/summary.csv</span><span class="r"><span class="plus">+1</span><span class="minus">−1</span></span></summary>
+        <table class="data"><thead><tr><th class="fit">±</th><th class="fit">metric</th><th class="num fit">value</th><th></th></tr></thead><tbody><tr class="del"><td class="sign">−</td><td>runs</td><td class="num">2</td><td></td></tr><tr class="add"><td class="sign">+</td><td>runs</td><td class="num">5</td><td></td></tr></tbody></table></details>
+      <details class="file" id="f1"><summary><span class="chip add">added</span><span class="p">logs/run-3.txt</span><span class="faint">collapsed: click to expand</span><span class="r"><span class="plus">+1</span></span></summary>
+        <table class="hunk"><tbody><tr class="hh"><td colspan=3>@@ -0,0 +1,1 @@</td></tr><tr class="add"><td class="ln">1</td><td class="sign">+</td><td>run 3 ok</td></tr></tbody></table></details>
+      <p class="callout">Small text files start collapsed once a compare has more than a screenful of diffs; tables and the file the user clicked start open. File headers stick while scrolling.</p>
+    </div>
+  </div>
+</main>
+</body></html>

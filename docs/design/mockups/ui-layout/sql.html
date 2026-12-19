@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<!-- Layout mockup for #97 (static; not the UI). Open in a browser. -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SQL · ledge (mockup)</title><link rel="stylesheet" href="mock.css"></head>
+<body>
+<header class="appbar">
+  <a class="brand" href="#"><i></i>ledge</a>
+  <span class="switch"><span class="k">repo</span>silver<span class="caret">▾</span></span>
+  <span class="slash">/</span>
+  <span class="switch"><span class="k">branch</span><span class="mono">main</span><span class="caret">▾</span></span>
+  <span class="grow"></span>
+  <span class="search">Go to file, branch or commit…  <span class="faint">/</span></span>
+  <span class="who">alice@example.com · writer</span>
+</header>
+<nav class="tabs"><a href="overview.html" class="">Overview</a><a href="files.html" class="">Files</a><a href="#" class="">Commits<span class=n>128</span></a><a href="compare.html" class="">Compare</a><a href="sql.html" class="on">SQL</a><a href="#" class="">Settings</a></nav>
+
+<main class="page wide">
+  <div class="split">
+    <aside class="side box"><div class="t">Tables at main <span class="n">4</span></div><div class="tree"><details ><summary class="item"><span class="ic">⊞</span><span class="mono">customers</span><span class="stat faint">88 B</span></summary><div class="item ind1 faint mono" style="height:auto;padding-top:2px;padding-bottom:6px;white-space:normal">id i64 · name str · country str<br>customers.csv</div></details><details open><summary class="item"><span class="ic">⊞</span><span class="mono">marts_daily_orders</span><span class="stat faint">1.3 KiB</span></summary><div class="item ind1 faint mono" style="height:auto;padding-top:2px;padding-bottom:6px;white-space:normal">day date · orders i64 · revenue f64<br>marts/daily/orders.parquet</div></details><details ><summary class="item"><span class="ic">⊞</span><span class="mono">marts_summary</span><span class="stat faint">20 B</span></summary><div class="item ind1 faint mono" style="height:auto;padding-top:2px;padding-bottom:6px;white-space:normal">metric str · value i64<br>marts/summary.csv</div></details><details ><summary class="item"><span class="ic">⊞</span><span class="mono">regions</span><span class="stat faint">47 B</span></summary><div class="item ind1 faint mono" style="height:auto;padding-top:2px;padding-bottom:6px;white-space:normal">country str · region str<br>regions.csv</div></details></div></aside>
+    <div>
+      <div class="box"><div class="t">Query <span class="r faint">read-only · 1,000 rows max · Ctrl-Enter runs (progressive: the form works without it)</span></div>
+        <div class="editor"><span class="k">SELECT</span> day, orders, revenue
+<span class="k">FROM</span> marts_daily_orders
+<span class="k">WHERE</span> orders &gt; <span class="f">50</span>
+<span class="k">ORDER BY</span> day</div>
+        <div class="strip"><span class="switch"><span class="k">at</span><span class="mono">main</span><span class="caret">▾</span></span><span class="faint">branch, tag, commit or main~3</span><span class="grow"></span><a class="btn primary" href="#">Run</a></div></div>
+      <div class="box"><div class="t">Result <span class="n">7 rows · 12 ms</span><span class="r"><a class="muted" href="#">CSV</a> · <a class="muted" href="#">copy link</a></span></div>
+        <table class="data"><thead><tr><th class="fit"></th><th class="fit">day</th><th class="num fit">orders</th><th class="num fit">revenue</th><th></th></tr></thead><tbody><tr><td class="faint fit">1</td><td>2026-12-01</td><td class="num">50</td><td class="num">502.5</td><td></td></tr><tr><td class="faint fit">2</td><td>2026-12-02</td><td class="num">51</td><td class="num">503.5</td><td></td></tr><tr><td class="faint fit">3</td><td>2026-12-03</td><td class="num">52</td><td class="num">504.5</td><td></td></tr><tr><td class="faint fit">4</td><td>2026-12-04</td><td class="num">53</td><td class="num">505.5</td><td></td></tr><tr><td class="faint fit">5</td><td>2026-12-05</td><td class="num">54</td><td class="num">506.5</td><td></td></tr><tr><td class="faint fit">6</td><td>2026-12-06</td><td class="num">55</td><td class="num">507.5</td><td></td></tr><tr><td class="faint fit">7</td><td>2026-12-07</td><td class="num">56</td><td class="num">508.5</td><td></td></tr></tbody></table></div>
+    </div>
+  </div>
+</main>
+</body></html>

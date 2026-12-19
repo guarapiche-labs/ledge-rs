@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<!-- Layout mockup for #97 (static; not the UI). Open in a browser. -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>silver · ledge (mockup)</title><link rel="stylesheet" href="mock.css"></head>
+<body>
+<header class="appbar">
+  <a class="brand" href="#"><i></i>ledge</a>
+  <span class="switch"><span class="k">repo</span>silver<span class="caret">▾</span></span>
+  <span class="slash">/</span>
+  <span class="switch"><span class="k">branch</span><span class="mono">main</span><span class="caret">▾</span></span>
+  <span class="grow"></span>
+  <span class="search">Go to file, branch or commit…  <span class="faint">/</span></span>
+  <span class="who">alice@example.com · writer</span>
+</header>
+<nav class="tabs"><a href="overview.html" class="on">Overview</a><a href="files.html" class="">Files</a><a href="#" class="">Commits<span class=n>128</span></a><a href="compare.html" class="">Compare</a><a href="sql.html" class="">SQL</a><a href="#" class="">Settings</a></nav>
+
+<main class="page read">
+  <div class="head"><h1>silver</h1><span class="meta">default branch <b class="mono">main</b> · 7 branches · 1 tag · 9 objects · 3.1 KiB</span>
+    <div class="actions"><a class="btn" href="files.html">Browse files</a><a class="btn" href="sql.html">Query with SQL</a></div></div>
+  <div class="split r">
+    <div>
+      <div class="box"><div class="t">Branches <span class="n">7</span><span class="r"><a class="muted" href="#">all branches →</a></span></div>
+        <table><thead><tr><th>Branch</th><th>Head</th><th>Last commit</th><th>When</th><th>vs main</th><th></th></tr></thead><tbody><tr><td class="m fit"><a href="#">main</a> <span class="chip prot">protected</span></td><td class="fit"><a class="sha" href="#">7aa0c7894f</a></td>
+<td class="trunc" title="reviewer@example.com">Merge run-5</td><td class="fit muted">2 h ago</td><td class="m fit faint"></td>
+<td class="fit"><a class="btn" href="compare.html">Compare</a></td></tr><tr><td class="m fit"><a href="#">feature-long-branch-name-for-testing</a> <span class="chip mod">1 uncommitted</span></td><td class="fit"><a class="sha" href="#">7aa0c7894f</a></td>
+<td class="trunc" title="reviewer@example.com">Merge run-5</td><td class="fit muted">2 h ago</td><td class="m fit faint">0 ↑ 0 ↓</td>
+<td class="fit"><a class="btn" href="compare.html">Compare</a></td></tr><tr><td class="m fit"><a href="#">run-6</a></td><td class="fit"><a class="sha" href="#">0e12f51d65</a></td>
+<td class="trunc" title="airflow@example.com">pipeline run 6: daily orders</td><td class="fit muted">12 min ago</td><td class="m fit faint">1 ↑ 0 ↓</td>
+<td class="fit"><a class="btn" href="compare.html">Compare</a></td></tr><tr><td class="m fit"><a href="#">run-5</a></td><td class="fit"><a class="sha" href="#">0e12f51d65</a></td>
+<td class="trunc" title="airflow@example.com">pipeline run 5: daily orders</td><td class="fit muted">2 h ago</td><td class="m fit faint">merged</td>
+<td class="fit"><a class="btn" href="compare.html">Compare</a></td></tr><tr><td class="m fit"><a href="#">run-4</a></td><td class="fit"><a class="sha" href="#">2a6b36a944</a></td>
+<td class="trunc" title="airflow@example.com">pipeline run 4: daily orders</td><td class="fit muted">3 h ago</td><td class="m fit faint">merged</td>
+<td class="fit"><a class="btn" href="compare.html">Compare</a></td></tr><tr><td class="m fit"><a href="#">run-3</a></td><td class="fit"><a class="sha" href="#">c1750ced9f</a></td>
+<td class="trunc" title="airflow@example.com">pipeline run 3: daily orders</td><td class="fit muted">5 h ago</td><td class="m fit faint">merged</td>
+<td class="fit"><a class="btn" href="compare.html">Compare</a></td></tr></tbody></table></div>
+    </div>
+    <aside>
+      <div class="box"><div class="t">Recent activity on main</div><table><tbody><tr><td class="fit"><a class="sha" href="#">7aa0c7894f</a></td><td class="trunc">Merge run-5</td><td class="fit muted">2 h ago</td></tr><tr><td class="fit"><a class="sha" href="#">0e12f51d65</a></td><td class="trunc">pipeline run 5: daily orders</td><td class="fit muted">2 h ago</td></tr><tr><td class="fit"><a class="sha" href="#">ca0de2c33f</a></td><td class="trunc">Merge run-4</td><td class="fit muted">3 h ago</td></tr><tr><td class="fit"><a class="sha" href="#">2a6b36a944</a></td><td class="trunc">pipeline run 4: daily orders</td><td class="fit muted">3 h ago</td></tr><tr><td class="fit"><a class="sha" href="#">ceac97b29b</a></td><td class="trunc">Merge run-3</td><td class="fit muted">5 h ago</td></tr></tbody></table></div>
+      <div class="box"><div class="t">Tags <span class="n">1</span></div><table><tbody><tr><td class="m fit">v1</td><td><a class="sha" href="#">7aa0c7894f</a></td><td class="fit muted">2 h ago</td></tr></tbody></table></div>
+      <div class="box"><div class="t">Repository</div><dl class="kv"><dt>Protected</dt><dd class="mono">main, release-*</dd><dt>Storage</dt><dd class="mono">s3://lake/repos/silver</dd><dt>Your role</dt><dd>writer</dd></dl></div>
+    </aside>
+  </div>
+</main>
+</body></html>

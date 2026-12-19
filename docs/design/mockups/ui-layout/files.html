@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<!-- Layout mockup for #97 (static; not the UI). Open in a browser. -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>silver: marts · ledge (mockup)</title><link rel="stylesheet" href="mock.css"></head>
+<body>
+<header class="appbar">
+  <a class="brand" href="#"><i></i>ledge</a>
+  <span class="switch"><span class="k">repo</span>silver<span class="caret">▾</span></span>
+  <span class="slash">/</span>
+  <span class="switch"><span class="k">branch</span><span class="mono">main</span><span class="caret">▾</span></span>
+  <span class="grow"></span>
+  <span class="search">Go to file, branch or commit…  <span class="faint">/</span></span>
+  <span class="who">alice@example.com · writer</span>
+</header>
+<nav class="tabs"><a href="overview.html" class="">Overview</a><a href="files.html" class="on">Files</a><a href="#" class="">Commits<span class=n>128</span></a><a href="compare.html" class="">Compare</a><a href="sql.html" class="">SQL</a><a href="#" class="">Settings</a></nav>
+
+<main class="page wide">
+  <div class="split">
+    <aside class="side box"><div class="tree">
+<a class="item" href="#"><span class="ic">▸</span>logs/</a>
+<details open><summary class="item"><span class="ic">▾</span>marts/</summary>
+  <details open><summary class="item ind1"><span class="ic">▾</span>daily/</summary>
+    <a class="item ind2 on" href="file.html"><span class="ic">⊞</span>orders.parquet</a>
+    <a class="item ind2" href="#"><span class="ic">⊞</span>returns.parquet</a>
+  </details>
+  <a class="item ind1" href="#"><span class="ic">▸</span>monthly/</a>
+  <a class="item ind1" href="#"><span class="ic">⊞</span>summary.csv</a>
+</details>
+<a class="item" href="#"><span class="ic">⊞</span>customers.csv</a>
+<a class="item" href="#"><span class="ic">⊞</span>regions.csv</a>
+<a class="item" href="#"><span class="ic">≡</span>README.md</a>
+</div></aside>
+    <div>
+      <div class="head"><div class="path"><a href="#">silver</a><span class="sep">/</span><b>marts</b><span class="sep">/</span></div>
+        <span class="meta">4 entries · last change <a class="sha" href="#">7aa0c7894f</a> 2 h ago</span>
+        <div class="actions"><a class="btn" href="#">History of marts/</a><a class="btn" href="compare.html">Compare</a></div></div>
+      <div class="box"><table><thead><tr><th>Name</th><th class="num">Size</th><th>Last commit</th><th>When</th><th></th></tr></thead><tbody><tr><td class="m"><a href="#">▸ daily/</a></td><td class="num muted">2 files</td><td colspan=3></td><td class="fit"></td></tr><tr><td class="m"><a href="#">▸ monthly/</a></td><td class="num muted">12 files</td><td colspan=3></td><td class="fit"></td></tr><tr><td class="m trunc" style="width:45%" title="summary.csv"><a href="file.html">⊞ summary.csv</a></td><td class="num fit">20 B</td>
+<td class="trunc muted" style="width:55%" title="Merge run-5"><a class="sha" href="#">7aa0c7894f</a> Merge run-5</td><td class="fit muted">2 h ago</td>
+<td class="fit"><a class="btn" href="#" title="History">⟲</a> <a class="btn" href="sql.html" title="Query">SQL</a></td></tr><tr><td class="m trunc" style="width:45%" title="summary_with_a_much_longer_name_for_the_quarterly_board_pack.parquet"><a href="file.html">⊞ summary_with_a_much_longer_name_for_the_quarterly_board_pack.parquet</a></td><td class="num fit">1.3 MiB</td>
+<td class="trunc muted" style="width:55%" title="board pack Q4 (final, re-run after the late invoices arrived)"><a class="sha" href="#">41bd0e1c22</a> board pack Q4 (final, re-run after the late invoices arrived)</td><td class="fit muted">3 d ago</td>
+<td class="fit"><a class="btn" href="#" title="History">⟲</a> <a class="btn" href="sql.html" title="Query">SQL</a></td></tr></tbody></table></div>
+      <p class="callout">Columns size to their content; long names and messages truncate with the full text on hover. The tree on the left is plain HTML (<code>&lt;details&gt;</code>), no JavaScript.</p>
+    </div>
+  </div>
+</main>
+</body></html>
