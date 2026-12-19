@@ -25,6 +25,7 @@ const MAX_DIFFED_FILES: usize = 50;
 /// Rows shown per table preview or row diff.
 const ROWS: usize = 200;
 /// Rows in a file preview.
+#[cfg(feature = "sql")]
 const PREVIEW_ROWS: usize = 20;
 
 // ---- helpers -------------------------------------------------------------------
@@ -569,6 +570,7 @@ pub(crate) async fn tree(
         .render(&body))
 }
 
+#[cfg_attr(not(feature = "sql"), allow(clippy::unused_async))]
 async fn preview(format: Option<Format>, bytes: &Bytes) -> Markup {
     #[cfg(feature = "sql")]
     if let Some(f) = format {
@@ -1008,6 +1010,71 @@ fn file_diff(path: &str, c: &Change, old: &Bytes, new: &Bytes) -> (Markup, (usiz
 
 // ---- SQL ---------------------------------------------------------------------------
 
+/// Maximum tabular files listed in the `/sql` catalog table before truncating.
+const MAX_SQL_TABLES: usize = 500;
+/// Maximum total files and directories visited while building the `/sql` catalog.
+const MAX_SQL_SCANNED: usize = 2_000;
+
+/// Bounded tree walk via `list_dir` so opening `/sql` on a million-file lake
+/// scans at most [`MAX_SQL_SCANNED`] items instead of every leaf in the tree.
+async fn discover_tables(
+    repo: &dyn Repo,
+    reference: &str,
+    max_tables: usize,
+    max_scanned: usize,
+) -> ledge_rs_core::Result<(Vec<(String, String, Entry)>, bool)> {
+    let mut stack = vec![String::new()];
+    let mut tables = Vec::new();
+    let mut scanned = 0usize;
+    let mut truncated = false;
+
+    'walk: while let Some(prefix) = stack.pop() {
+        let mut after: Option<String> = None;
+        let mut subdirs = Vec::new();
+        loop {
+            let page_limit = (max_scanned.saturating_sub(scanned)).clamp(1, 256);
+            let page = repo
+                .list_dir(reference, &prefix, after.as_deref(), page_limit)
+                .await?;
+            for (path, entry) in page.entries {
+                scanned += 1;
+                if sql::format_of(&path).is_some() {
+                    tables.push((sql::table_name(&path), path, entry));
+                    if tables.len() >= max_tables {
+                        if page.next.is_some() || !page.prefixes.is_empty() || !stack.is_empty() {
+                            truncated = true;
+                        }
+                        break 'walk;
+                    }
+                }
+                if scanned >= max_scanned {
+                    truncated = true;
+                    break 'walk;
+                }
+            }
+            for dir in page.prefixes {
+                scanned += 1;
+                subdirs.push(dir);
+                if scanned >= max_scanned {
+                    truncated = true;
+                    break 'walk;
+                }
+            }
+            match page.next {
+                Some(next) => after = Some(next),
+                None => break,
+            }
+        }
+        // Push in reverse so lexicographically earlier directories pop first.
+        for dir in subdirs.into_iter().rev() {
+            stack.push(dir);
+        }
+    }
+
+    tables.sort_by(|a, b| a.1.cmp(&b.1));
+    Ok((tables, truncated))
+}
+
 #[derive(Deserialize)]
 pub(crate) struct SqlQuery {
     #[serde(rename = "ref")]
@@ -1024,30 +1091,45 @@ pub(crate) async fn sql(
 ) -> UiResult<Markup> {
     let r = src(&ui, &who).repo(&name).await?;
     let reference = q.reference.unwrap_or_else(|| r.default_branch().to_owned());
-    let tables: Vec<(String, String, Entry)> = r
-        .list(&reference, "")
-        .await?
-        .into_iter()
-        .filter(|(p, _)| sql::format_of(p).is_some())
-        .map(|(p, e)| (sql::table_name(&p), p, e))
-        .collect();
+    let (tables, catalog_truncated) =
+        discover_tables(r.as_ref(), &reference, MAX_SQL_TABLES, MAX_SQL_SCANNED).await?;
+    let mut name_counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (t, ..) in &tables {
+        *name_counts.entry(t.as_str()).or_default() += 1;
+    }
+    let query_for = |t: &str, p: &str| {
+        if name_counts.get(t).copied().unwrap_or(0) > 1 {
+            sql::exact_path_query(p)
+        } else {
+            format!("SELECT * FROM {t} LIMIT 20")
+        }
+    };
     let query = if q.q.trim().is_empty() {
         tables
             .first()
-            .map_or_else(String::new, |(t, ..)| format!("SELECT * FROM {t} LIMIT 20"))
+            .map_or_else(String::new, |(t, p, _)| query_for(t, p))
     } else {
         q.q.clone()
     };
-    let result = run_sql(r.as_ref(), &reference, &tables, &query).await;
+    let (result, queried_paths) =
+        run_sql(r.as_ref(), &reference, &tables, catalog_truncated, &query).await;
     let mut refs = r.branches().await?;
     refs.extend(r.tags().await?.into_iter().map(|(t, _)| t));
-    let lower = query.to_ascii_lowercase();
     let mut changes = std::collections::HashMap::new();
-    for (t, p, _) in &tables {
-        if lower.contains(t.as_str()) {
-            changes.insert(t.clone(), last_change(r.as_ref(), &reference, p).await?);
-        }
+    for p in &queried_paths {
+        changes.insert(p.clone(), last_change(r.as_ref(), &reference, p).await?);
     }
+    let collisions = name_counts.values().filter(|&&c| c > 1).count();
+    let tables_panel = sql_tables_panel(
+        &ui,
+        &name,
+        &reference,
+        &tables,
+        &name_counts,
+        &changes,
+        catalog_truncated,
+        collisions,
+    );
     let body = html! {
         h1 { "SQL" }
         p.sub { "read-only queries over the tabular files at " b.mono { (reference) } " (CSV, TSV, Parquet, JSON lines)" }
@@ -1071,25 +1153,7 @@ pub(crate) async fn sql(
             },
             Some(Err(e)) => div.notice.error { (e) },
         }
-        div.panel {
-            div.head { span.title { "Tables" } span { (tables.len()) } }
-            @if tables.is_empty() { div.empty { "No CSV, TSV, Parquet or JSON-lines files at this ref." } } @else {
-                table.grid {
-                    thead { tr { th { "Table" } th { "File" } th.num { "Size" } th { "Written" } th { "Last commit" } } }
-                    tbody { @for (t, p, e) in &tables {
-                        tr {
-                            td.mono { a href=(ui.sql_url(&name, &reference, &format!("SELECT * FROM {t} LIMIT 20"))) { (t) } }
-                            td.mono.muted { a href=(ui.blob_url(&name, &reference, p)) { (p) } }
-                            td.num { (size(e.size)) }
-                            td.mono.muted { (ago(e.mtime_ms)) }
-                            td { @if let Some(l) = changes.get(t) { (last_change_html(&ui, &name, l)) } @else {
-                                a.muted href=(ui.repo_url(&name, &format!("/history?ref={}&path={}", enc(&reference), enc(p)))) { "history" }
-                            } }
-                        }
-                    } }
-                }
-            }
-        }
+        (tables_panel)
     };
     Ok(Page::new(&ui, &who, Nav::Sql, format!("{name}: SQL"))
         .in_repo(&name, Some(&reference))
@@ -1098,46 +1162,172 @@ pub(crate) async fn sql(
         .render(&body))
 }
 
-/// Run `query`, loading only the tables it mentions. `None` if there is no query.
+#[allow(clippy::too_many_arguments)]
+fn sql_tables_panel(
+    ui: &Ui,
+    name: &str,
+    reference: &str,
+    tables: &[(String, String, Entry)],
+    name_counts: &std::collections::HashMap<&str, usize>,
+    changes: &std::collections::HashMap<String, LastChange>,
+    catalog_truncated: bool,
+    collisions: usize,
+) -> Markup {
+    html! {
+        div.panel {
+            div.head {
+                span.title { "Tables" }
+                span { (tables.len()) @if catalog_truncated { "+" } }
+            }
+            @if collisions > 0 {
+                div.empty {
+                    "Some paths share a sanitized table name; quote the exact file path in SQL (e.g. "
+                    code { "\"dir/file.parquet\"" } ")."
+                }
+            }
+            @if tables.is_empty() { div.empty { "No CSV, TSV, Parquet or JSON-lines files at this ref." } } @else {
+                table.grid {
+                    thead { tr { th { "Table" } th { "File" } th.num { "Size" } th { "Written" } th { "Last commit" } } }
+                    tbody { @for (t, p, e) in tables {
+                        @let collided = name_counts.get(t.as_str()).copied().unwrap_or(0) > 1;
+                        @let q = if collided { sql::exact_path_query(p) } else { format!("SELECT * FROM {t} LIMIT 20") };
+                        tr {
+                            td.mono {
+                                a href=(ui.sql_url(name, reference, &q)) {
+                                    @if collided { (sql::quoted_ident(p)) } @else { (t) }
+                                }
+                            }
+                            td.mono.muted { a href=(ui.blob_url(name, reference, p)) { (p) } }
+                            td.num { (size(e.size)) }
+                            td.mono.muted { (ago(e.mtime_ms)) }
+                            td { @if let Some(l) = changes.get(p) { (last_change_html(ui, name, l)) } @else {
+                                a.muted href=(ui.repo_url(name, &format!("/history?ref={}&path={}", enc(reference), enc(p)))) { "history" }
+                            } }
+                        }
+                    } }
+                }
+                @if catalog_truncated {
+                    div.empty {
+                        "Showing the first " (tables.len()) " discovered tables. Query any file directly by quoting its path, e.g. "
+                        code { "SELECT * FROM \"path/to/file.parquet\" LIMIT 20" } "."
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Run `query`, loading only the tables referenced in its SQL AST, and return
+/// `(result, loaded_file_paths)`. `None` result if `query` is blank.
 #[cfg_attr(not(feature = "sql"), allow(clippy::unused_async))]
 async fn run_sql(
     repo: &dyn Repo,
     reference: &str,
     tables: &[(String, String, Entry)],
+    catalog_truncated: bool,
     query: &str,
-) -> Option<std::result::Result<Table, String>> {
+) -> (Option<std::result::Result<Table, String>>, Vec<String>) {
     if query.trim().is_empty() {
-        return None;
+        return (None, Vec::new());
     }
     #[cfg(feature = "sql")]
     {
-        let lower = query.to_ascii_lowercase();
+        let refs = match sql::referenced_tables(query) {
+            Ok(r) => r,
+            Err(e) => return (Some(Err(e)), Vec::new()),
+        };
+
         let mut inputs = Vec::new();
+        let mut loaded_paths = Vec::new();
+        let mut registered = std::collections::HashSet::new();
         let mut total = 0u64;
-        for (t, p, e) in tables {
-            if !lower.contains(t.as_str()) {
+
+        for tr in refs {
+            // 1. Quoted exact path match (works for collided names and files beyond a truncated catalog).
+            let resolved: Option<(String, String, Entry)> = if tr.quoted
+                && let Some((_, p, e)) = tables.iter().find(|(_, p, _)| *p == tr.name)
+            {
+                Some((tr.name.clone(), p.clone(), e.clone()))
+            } else if tr.quoted && sql::format_of(&tr.name).is_some() {
+                match repo.stat(reference, &tr.name).await {
+                    Ok(Some(e)) => Some((tr.name.clone(), tr.name.clone(), e)),
+                    Ok(None) => None,
+                    Err(e) => return (Some(Err(e.to_string())), Vec::new()),
+                }
+            } else {
+                None
+            };
+
+            let (reg_name, path, entry) = if let Some(hit) = resolved {
+                hit
+            } else {
+                let matches: Vec<&(String, String, Entry)> =
+                    tables.iter().filter(|(t, ..)| *t == tr.name).collect();
+                match matches.as_slice() {
+                    [] => {
+                        if catalog_truncated {
+                            return (
+                                Some(Err(format!(
+                                    "table '{}' was not found in the first {} discovered tables; quote its exact file path instead (e.g. SELECT * FROM \"dir/file.parquet\")",
+                                    tr.name,
+                                    tables.len()
+                                ))),
+                                Vec::new(),
+                            );
+                        }
+                        continue;
+                    }
+                    [(_, p, e)] => (tr.name.clone(), p.clone(), e.clone()),
+                    many => {
+                        let files: Vec<String> =
+                            many.iter().map(|(_, p, _)| format!("'{p}'")).collect();
+                        return (
+                            Some(Err(format!(
+                                "ambiguous table name '{}': matches multiple files ({}); query the exact file path in double quotes, e.g. SELECT * FROM {}",
+                                tr.name,
+                                files.join(", "),
+                                sql::quoted_ident(&many[0].1)
+                            ))),
+                            Vec::new(),
+                        );
+                    }
+                }
+            };
+
+            if !registered.insert(reg_name.clone()) {
                 continue;
             }
-            total += e.size;
+            total += entry.size;
             if total > sql::MAX_INPUT {
-                return Some(Err(format!(
-                    "the tables in this query exceed {} in total",
-                    size(sql::MAX_INPUT)
-                )));
+                return (
+                    Some(Err(format!(
+                        "the tables in this query exceed {} in total",
+                        size(sql::MAX_INPUT)
+                    ))),
+                    Vec::new(),
+                );
             }
-            let bytes = match repo.get(reference, p).await {
+            let Some(fmt) = sql::format_of(&path) else {
+                continue;
+            };
+            let bytes = match repo.get(reference, &path).await {
                 Ok(Some(b)) => b,
                 Ok(None) => continue,
-                Err(e) => return Some(Err(e.to_string())),
+                Err(e) => return (Some(Err(e.to_string())), Vec::new()),
             };
-            inputs.push((t.clone(), sql::format_of(p)?, bytes));
+            loaded_paths.push(path);
+            inputs.push((reg_name, fmt, bytes));
         }
-        Some(sql::query(inputs, query, 1000).await)
+
+        (Some(sql::query(inputs, query, 1000).await), loaded_paths)
     }
     #[cfg(not(feature = "sql"))]
     {
-        let _ = (repo, reference, tables);
-        Some(Err("this build has no SQL engine (feature `sql`)".into()))
+        let _ = (repo, reference, tables, catalog_truncated);
+        (
+            Some(Err("this build has no SQL engine (feature `sql`)".into())),
+            Vec::new(),
+        )
     }
 }
 
@@ -1152,5 +1342,116 @@ mod tests {
         assert!(glob("release-*", "release-1"));
         assert!(!glob("release-?", "release-10"));
         assert_eq!(size(2048), "2.0 KiB");
+    }
+
+    #[cfg(feature = "sql")]
+    #[tokio::test]
+    async fn sql_loads_only_ast_referenced_tables_and_handles_collisions() {
+        use ledge_rs_core::{RepoOptions, Repository, TreeConfig};
+        use object_store::memory::InMemory;
+        use std::collections::BTreeMap;
+
+        let store: Arc<dyn object_store::ObjectStore> = Arc::new(InMemory::new());
+        let repo = Repository::create(
+            store,
+            "",
+            "main",
+            TreeConfig::default(),
+            RepoOptions::default(),
+        )
+        .await
+        .unwrap();
+        repo.set_protected_branches(vec![]).await.unwrap();
+
+        // Populate trap tables whose names appear inside SQL syntax (`t`, `select`, `orders`)
+        // plus two colliding paths (`a/b_c.csv` and `a_b/c.csv` -> `a_b_c`).
+        for (path, body) in [
+            ("t.csv", "v\n999\n"),
+            ("select.csv", "v\n888\n"),
+            ("orders.csv", "v\n777\n"),
+            ("orders_2025.csv", "v\n42\n"),
+            ("a/b_c.csv", "src\nslash\n"),
+            ("a_b/c.csv", "src\nunderscore\n"),
+        ] {
+            repo.put("main", path, Bytes::from(body)).await.unwrap();
+        }
+        let head = repo
+            .commit("main", "seed", BTreeMap::new())
+            .await
+            .unwrap()
+            .to_string();
+
+        let (tables, truncated) = discover_tables(&repo, &head, 100, 100).await.unwrap();
+        assert!(!truncated);
+        assert_eq!(tables.len(), 6);
+
+        // 1. Only `orders_2025.csv` is fetched (1 data GET = 5 bytes), never `t.csv`, `select.csv`, or `orders.csv`.
+        let before = repo.store().stats();
+        let (res, loaded) = run_sql(
+            &repo,
+            &head,
+            &tables,
+            false,
+            "SELECT v FROM orders_2025 LIMIT 20",
+        )
+        .await;
+        let after = repo.store().stats();
+        assert_eq!(res.unwrap().unwrap().rows, [[Some("42".into())]]);
+        assert_eq!(loaded, vec!["orders_2025.csv"]);
+        assert_eq!(
+            (after - before).bytes_read,
+            "v\n42\n".len() as u64,
+            "unexpected extra file bytes read"
+        );
+
+        // 2. CTE alias `t` does NOT trigger loading `t.csv`.
+        let before = repo.store().stats();
+        let (res, loaded) = run_sql(
+            &repo,
+            "main",
+            &tables,
+            false,
+            "WITH t AS (SELECT 7 AS x) SELECT x FROM t",
+        )
+        .await;
+        assert_eq!(res.unwrap().unwrap().rows, [[Some("7".into())]]);
+        assert_eq!(loaded, Vec::<String>::new());
+        assert_eq!((repo.store().stats() - before).bytes_read, 0);
+
+        // 3. Unquoted collided name `a_b_c` errors explicitly; quoted exact path succeeds.
+        let (err_res, _) = run_sql(&repo, "main", &tables, false, "SELECT src FROM a_b_c").await;
+        let msg = err_res.unwrap().unwrap_err();
+        assert!(
+            msg.contains("ambiguous table name 'a_b_c'")
+                && msg.contains("'a/b_c.csv'")
+                && msg.contains("'a_b/c.csv'"),
+            "{msg}"
+        );
+
+        let (ok_res, loaded) = run_sql(
+            &repo,
+            "main",
+            &tables,
+            false,
+            r#"SELECT src FROM "a_b/c.csv""#,
+        )
+        .await;
+        assert_eq!(ok_res.unwrap().unwrap().rows, [[Some("underscore".into())]]);
+        assert_eq!(loaded, vec!["a_b/c.csv"]);
+
+        // 4. Bounded catalog scan truncates cleanly, and unindexed files remain queryable via quoted path.
+        let (small_catalog, trunc) = discover_tables(&repo, "main", 2, 10).await.unwrap();
+        assert!(trunc);
+        assert_eq!(small_catalog.len(), 2);
+        let (ok_unindexed, loaded) = run_sql(
+            &repo,
+            "main",
+            &small_catalog,
+            true,
+            r#"SELECT v FROM "orders_2025.csv""#,
+        )
+        .await;
+        assert_eq!(ok_unindexed.unwrap().unwrap().rows, [[Some("42".into())]]);
+        assert_eq!(loaded, vec!["orders_2025.csv"]);
     }
 }

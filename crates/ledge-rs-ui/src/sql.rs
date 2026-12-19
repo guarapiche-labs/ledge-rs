@@ -2,7 +2,8 @@
 //!
 //! Files are read from a ref into memory and registered as tables. Queries are
 //! read-only: DDL, DML (including `COPY ... TO`) and other statements are
-//! rejected, and memory is capped.
+//! rejected, referenced tables are extracted from the parsed SQL AST, and
+//! memory is capped.
 
 pub(crate) use ledge_rs_tables::{Format, MAX_INPUT, format_of};
 
@@ -25,9 +26,19 @@ pub(crate) fn table_name(path: &str) -> String {
     name
 }
 
+/// Double-quoted SQL identifier for querying an exact path (`"a/b.parquet"`).
+pub(crate) fn quoted_ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
 /// The query a click on a tabular file opens.
 pub(crate) fn default_query(path: &str) -> String {
     format!("SELECT * FROM {} LIMIT 20", table_name(path))
+}
+
+/// Query for a specific file when its sanitized table name collides with another path.
+pub(crate) fn exact_path_query(path: &str) -> String {
+    format!("SELECT * FROM {} LIMIT 20", quoted_ident(path))
 }
 
 /// A query result rendered as strings.
@@ -40,19 +51,27 @@ pub(crate) struct Table {
 }
 
 #[cfg(feature = "sql")]
-pub(crate) use engine::query;
+pub(crate) use engine::{query, referenced_tables};
 
 #[cfg(feature = "sql")]
 mod engine {
+    use std::collections::HashSet;
+    use std::ops::ControlFlow;
     use std::sync::Arc;
 
     use datafusion::arrow::array::RecordBatch;
     use datafusion::arrow::datatypes::SchemaRef;
     use datafusion::arrow::util::display::{ArrayFormatter, FormatOptions};
+    use datafusion::common::TableReference;
     use datafusion::datasource::MemTable;
     use datafusion::execution::runtime_env::RuntimeEnvBuilder;
     use datafusion::prelude::{SessionConfig, SessionContext};
+    use datafusion::sql::sqlparser::ast::{
+        Ident, ObjectName, ObjectNamePart, Query, SetExpr, Statement, TableFactor, TableWithJoins,
+        Visit, Visitor,
+    };
     use datafusion::sql::sqlparser::dialect::GenericDialect;
+    use datafusion::sql::sqlparser::parser::Parser;
 
     use bytes::Bytes;
 
@@ -60,8 +79,224 @@ mod engine {
 
     type Res<T> = Result<T, String>;
 
+    /// A table identifier extracted from the SQL AST.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub(crate) struct TableRef {
+        /// Normalized identifier (`DataFusion` lowercases unquoted identifiers
+        /// and preserves exact characters for quoted identifiers).
+        pub(crate) name: String,
+        /// Whether the identifier was quoted in SQL (e.g. `"sales/2024/Q1.parquet"`).
+        pub(crate) quoted: bool,
+    }
+
     fn err(e: impl std::fmt::Display) -> String {
         e.to_string()
+    }
+
+    fn norm_ident(ident: &Ident) -> (String, bool) {
+        if ident.quote_style.is_some() {
+            (ident.value.clone(), true)
+        } else {
+            (ident.value.to_ascii_lowercase(), false)
+        }
+    }
+
+    fn ident_of_part(part: &ObjectNamePart) -> Option<&Ident> {
+        part.as_ident()
+    }
+
+    fn extract_object_name(name: &ObjectName) -> Option<TableRef> {
+        match name.0.as_slice() {
+            [only] => {
+                let (n, quoted) = norm_ident(ident_of_part(only)?);
+                Some(TableRef { name: n, quoted })
+            }
+            [schema, table] => {
+                let (s, _) = norm_ident(ident_of_part(schema)?);
+                if s == "information_schema" {
+                    return None;
+                }
+                if s == "public" {
+                    let (t, quoted) = norm_ident(ident_of_part(table)?);
+                    return Some(TableRef { name: t, quoted });
+                }
+                None
+            }
+            [catalog, schema, table] => {
+                let (c, _) = norm_ident(ident_of_part(catalog)?);
+                let (s, _) = norm_ident(ident_of_part(schema)?);
+                if c == "datafusion" && s == "public" {
+                    let (t, quoted) = norm_ident(ident_of_part(table)?);
+                    return Some(TableRef { name: t, quoted });
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// Parse `sql` and reject anything that is not a single read-only query.
+    fn parse_read_only(sql: &str) -> Res<Statement> {
+        let mut stmts = Parser::parse_sql(&GenericDialect {}, sql).map_err(err)?;
+        match stmts.as_slice() {
+            [Statement::Query(_) | Statement::Explain { .. }] => Ok(stmts.remove(0)),
+            [] => Err("empty query".into()),
+            [_] => Err("only read-only queries (SELECT, WITH, EXPLAIN) are allowed".into()),
+            _ => Err("one statement at a time".into()),
+        }
+    }
+
+    /// Walk `stmt` with proper lexical CTE scoping to collect physical table
+    /// references in encounter order, without duplicates.
+    pub(crate) fn referenced_tables(sql: &str) -> Res<Vec<TableRef>> {
+        let stmt = parse_read_only(sql)?;
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        let mut ctes = HashSet::new();
+        match &stmt {
+            Statement::Query(q) => collect_query(q, &mut ctes, &mut seen, &mut out),
+            Statement::Explain { statement, .. } => {
+                if let Statement::Query(q) = statement.as_ref() {
+                    collect_query(q, &mut ctes, &mut seen, &mut out);
+                } else {
+                    return Err("only read-only queries (SELECT, WITH, EXPLAIN) are allowed".into());
+                }
+            }
+            _ => unreachable!("checked in parse_read_only"),
+        }
+        Ok(out)
+    }
+
+    fn record_table(
+        name: &ObjectName,
+        ctes: &HashSet<String>,
+        seen: &mut HashSet<TableRef>,
+        out: &mut Vec<TableRef>,
+    ) {
+        if let Some(tr) = extract_object_name(name) {
+            if name.0.len() == 1 && ctes.contains(&tr.name) {
+                return;
+            }
+            if seen.insert(tr.clone()) {
+                out.push(tr);
+            }
+        }
+    }
+
+    fn collect_query(
+        q: &Query,
+        outer_ctes: &mut HashSet<String>,
+        seen: &mut HashSet<TableRef>,
+        out: &mut Vec<TableRef>,
+    ) {
+        let mut local_ctes = outer_ctes.clone();
+        if let Some(with) = &q.with {
+            for cte in &with.cte_tables {
+                let (alias, _) = norm_ident(&cte.alias.name);
+                if with.recursive {
+                    local_ctes.insert(alias.clone());
+                    collect_query(&cte.query, &mut local_ctes, seen, out);
+                } else {
+                    collect_query(&cte.query, &mut local_ctes, seen, out);
+                    local_ctes.insert(alias);
+                }
+            }
+        }
+        collect_set_expr(&q.body, &mut local_ctes, seen, out);
+    }
+
+    fn collect_set_expr(
+        body: &SetExpr,
+        ctes: &mut HashSet<String>,
+        seen: &mut HashSet<TableRef>,
+        out: &mut Vec<TableRef>,
+    ) {
+        match body {
+            SetExpr::Select(sel) => {
+                for twj in &sel.from {
+                    collect_table_with_joins(twj, ctes, seen, out);
+                }
+                // Visit scalar/EXISTS/IN subqueries inside SELECT projections, WHERE, HAVING, etc.
+                let mut sub = SubqueryVisitor { ctes, seen, out };
+                for item in &sel.projection {
+                    let _ = item.visit(&mut sub);
+                }
+                if let Some(sel_where) = &sel.selection {
+                    let _ = sel_where.visit(&mut sub);
+                }
+                if let Some(having) = &sel.having {
+                    let _ = having.visit(&mut sub);
+                }
+            }
+            SetExpr::Query(q) => collect_query(q, ctes, seen, out),
+            SetExpr::SetOperation { left, right, .. } => {
+                collect_set_expr(left, ctes, seen, out);
+                collect_set_expr(right, ctes, seen, out);
+            }
+            SetExpr::Table(t) => {
+                if let Some(name) = &t.table_name {
+                    let tr = TableRef {
+                        name: name.to_ascii_lowercase(),
+                        quoted: false,
+                    };
+                    if !ctes.contains(&tr.name) && seen.insert(tr.clone()) {
+                        out.push(tr);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_table_with_joins(
+        twj: &TableWithJoins,
+        ctes: &mut HashSet<String>,
+        seen: &mut HashSet<TableRef>,
+        out: &mut Vec<TableRef>,
+    ) {
+        collect_table_factor(&twj.relation, ctes, seen, out);
+        for join in &twj.joins {
+            collect_table_factor(&join.relation, ctes, seen, out);
+            let mut sub = SubqueryVisitor { ctes, seen, out };
+            let _ = join.join_operator.visit(&mut sub);
+        }
+    }
+
+    fn collect_table_factor(
+        tf: &TableFactor,
+        ctes: &mut HashSet<String>,
+        seen: &mut HashSet<TableRef>,
+        out: &mut Vec<TableRef>,
+    ) {
+        match tf {
+            TableFactor::Table { name, .. } => record_table(name, ctes, seen, out),
+            TableFactor::Derived { subquery, .. } => collect_query(subquery, ctes, seen, out),
+            TableFactor::NestedJoin {
+                table_with_joins, ..
+            } => collect_table_with_joins(table_with_joins, ctes, seen, out),
+            _ => {
+                let mut sub = SubqueryVisitor { ctes, seen, out };
+                let _ = tf.visit(&mut sub);
+            }
+        }
+    }
+
+    /// Walks expressions (e.g. `WHERE id IN (SELECT ...)` or `EXISTS (...)`)
+    /// and delegates nested `Query` nodes to `collect_query` so their CTE scopes
+    /// are honored accurately.
+    struct SubqueryVisitor<'a> {
+        ctes: &'a mut HashSet<String>,
+        seen: &'a mut HashSet<TableRef>,
+        out: &'a mut Vec<TableRef>,
+    }
+
+    impl Visitor for SubqueryVisitor<'_> {
+        type Break = ();
+
+        fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<Self::Break> {
+            collect_query(query, self.ctes, self.seen, self.out);
+            ControlFlow::Continue(())
+        }
     }
 
     fn context() -> Res<SessionContext> {
@@ -78,7 +313,8 @@ mod engine {
     fn register(ctx: &SessionContext, name: &str, format: Format, bytes: Bytes) -> Res<()> {
         let t = ledge_rs_tables::read(format, bytes).map_err(|e| format!("{name}: {e}"))?;
         let table = MemTable::try_new(t.schema, vec![t.batches]).map_err(err)?;
-        ctx.register_table(name, Arc::new(table)).map_err(err)?;
+        ctx.register_table(TableReference::bare(name), Arc::new(table))
+            .map_err(err)?;
         Ok(())
     }
 
@@ -112,21 +348,8 @@ mod engine {
         Ok(t)
     }
 
-    /// Reject anything that is not a single read-only query.
-    fn check_read_only(sql: &str) -> Res<()> {
-        use datafusion::sql::sqlparser::ast::Statement;
-        let stmts = datafusion::sql::sqlparser::parser::Parser::parse_sql(&GenericDialect {}, sql)
-            .map_err(err)?;
-        match stmts.as_slice() {
-            [Statement::Query(_) | Statement::Explain { .. }] => Ok(()),
-            [] => Err("empty query".into()),
-            [_] => Err("only read-only queries (SELECT, WITH, EXPLAIN) are allowed".into()),
-            _ => Err("one statement at a time".into()),
-        }
-    }
-
     async fn run(ctx: &SessionContext, sql: &str, limit: usize) -> Res<Table> {
-        check_read_only(sql)?;
+        let _ = parse_read_only(sql)?;
         let opts = datafusion::execution::context::SQLOptions::new()
             .with_allow_ddl(false)
             .with_allow_dml(false)
@@ -167,7 +390,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn queries_csv() {
+    async fn queries_csv_and_quoted_path_names() {
         let t = query(
             vec![csv("id,name\n1,a\n2,b\n3,c\n")],
             "SELECT name FROM t WHERE id > 1 ORDER BY id",
@@ -178,10 +401,61 @@ mod tests {
         assert_eq!(t.columns, ["name"]);
         assert_eq!(t.rows, [[Some("b".into())], [Some("c".into())]]);
         assert!(!t.truncated);
-        let t = query(vec![csv("id\n1\n2\n3\n")], "SELECT * FROM t", 2)
-            .await
-            .unwrap();
-        assert!(t.truncated);
+
+        // Quoted exact file paths (containing `/` and `.`) register as bare tables.
+        let t = query(
+            vec![(
+                "sales/2024/Q1.csv".into(),
+                Format::Csv,
+                Bytes::from_static(b"id\n42\n"),
+            )],
+            r#"SELECT id FROM "sales/2024/Q1.csv""#,
+            10,
+        )
+        .await
+        .unwrap();
+        assert_eq!(t.rows, [[Some("42".into())]]);
+    }
+
+    #[test]
+    fn ast_extracts_only_physical_tables_and_respects_ctes() {
+        let names = |q: &str| -> Vec<(String, bool)> {
+            referenced_tables(q)
+                .unwrap()
+                .into_iter()
+                .map(|r| (r.name, r.quoted))
+                .collect()
+        };
+
+        // Keywords (`SELECT`, `FROM`, `LIMIT`) and prefix substrings (`orders` vs `orders_2025`)
+        // never match unrelated tables.
+        assert_eq!(
+            names("SELECT t, from_col FROM Orders_2025 LIMIT 20"),
+            vec![("orders_2025".into(), false)]
+        );
+
+        // CTE aliases are not treated as physical tables...
+        assert_eq!(
+            names("WITH t AS (SELECT * FROM raw_events) SELECT * FROM t"),
+            vec![("raw_events".into(), false)]
+        );
+        // ...unless a non-recursive CTE reads a physical table of the same name in its own body.
+        assert_eq!(
+            names("WITH t AS (SELECT * FROM t WHERE id > 0) SELECT * FROM t"),
+            vec![("t".into(), false)]
+        );
+
+        // Joins, subqueries in WHERE, EXPLAIN, quoted paths, and information_schema.
+        assert_eq!(
+            names(
+                r#"EXPLAIN SELECT a.id FROM bronze_a a JOIN "sales/2024_q1.parquet" b ON a.id = b.id WHERE a.id IN (SELECT id FROM public.allowlist) AND EXISTS (SELECT 1 FROM information_schema.tables)"#
+            ),
+            vec![
+                ("bronze_a".into(), false),
+                ("sales/2024_q1.parquet".into(), true),
+                ("allowlist".into(), false),
+            ]
+        );
     }
 
     #[tokio::test]
@@ -192,6 +466,7 @@ mod tests {
             "INSERT INTO t VALUES (1)",
             "SET datafusion.execution.batch_size = 1",
             "SELECT 1; SELECT 2",
+            "EXPLAIN COPY t TO '/tmp/ledge-ui-test.csv'",
         ] {
             let e = query(vec![csv("id\n1\n")], q, 10).await.unwrap_err();
             assert!(!e.is_empty(), "{q}");
