@@ -27,9 +27,8 @@ helm install ledge "$here/../helm/ledge" --wait --timeout 5m \
   --set s3.endpoint=http://rustfs:9000 --set s3.allowHttp=true --set s3.existingSecret=s3-creds \
   --set auth.bootstrapAdmin.existingSecret=ledge-admin \
   --set gc.enabled=true --set 'gc.repositories={e2e}' --set gc.grace=0s \
-  --set fsck.enabled=true --set 'fsck.repositories={e2e}' --set fsck.sample=1
-  --set signing.existingSecret=ledge-signing \
-  --set gc.enabled=true --set 'gc.repositories={e2e}' --set gc.grace=0s
+  --set fsck.enabled=true --set 'fsck.repositories={e2e}' --set fsck.sample=1 \
+  --set signing.existingSecret=ledge-signing
 kubectl get pods -l app.kubernetes.io/name=ledge -o wide
 
 kubectl port-forward svc/ledge 18080:8080 >/tmp/pf.log 2>&1 &
