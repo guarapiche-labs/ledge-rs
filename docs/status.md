@@ -1,7 +1,7 @@
 # Project status and plan
 
 **Read this first** when starting a new session, then [AGENTS.md](../AGENTS.md) and [CLEAN_ROOM.md](../CLEAN_ROOM.md).
-Last updated: 2026-12-18 (session 2, before a context restart). **After a restart, go straight to "Next: autonomous work queue".**
+Last updated: 2026-12-19 (session 3, overnight). **After a restart, read "Session 3", then go to "Next: autonomous work queue".**
 
 **The backlog lives in [GitHub Issues](https://github.com/guarapiche-labs/ledge-rs/issues)** (labels for priority, size and area; milestones for the roadmap). This file holds the narrative: state, decisions, working rules and session logs. See section 4.
 
@@ -65,7 +65,7 @@ ledge-rs is a clean-room, permissively licensed (MIT OR Apache-2.0) reimplementa
 - Rust stable 1.100.
 - Podman rootless; Docker needs Gian to log in again (docker group).
 - For a local S3: the RustFS static binary (`gh release download 1.0.7 -R rustfs/rustfs`).
-- CI minutes: about 2,000/month on the private repo. Each kind e2e run takes about 9–14 min.
+- CI minutes: the `guarapiche-labs` org has **50,000/month**, but 2,000 went in two days on the private repo; cutting usage is #114. Each kind e2e run takes about 9–20 min. **Run every check locally and push a finished branch once** (AGENTS.md).
 
 ## Session 2 (2026-12-18)
 
@@ -188,14 +188,68 @@ Gian reprioritised at the start: **web UI and a Python demo first**, then **stor
 - ~~Backlog tracking~~: decided. GitHub Issues, milestones and the planning board; `status.md` keeps the narrative.
 - Still open: org and going public (#24), publishing and first version (#25), presigned URLs (#26), legal review (#69). Is v0.1 too full for 2027-01-31? (26+ issues, including Azure #81.)
 
-## Next: autonomous work queue (session 2, after the context restart)
+## Session 3 (2026-12-18/19, overnight)
 
-**Read this section first after a context restart.** Gian is away for hours and asked the agent to work through this queue on its own. Each item is one issue → one PR, opened by the bot, **not merged** (Gian approves and merges). Work top to bottom; skip an item if it's blocked, and note why in the issue.
+The repository moved to the **`guarapiche-labs`** org (#113). The old personal account's Actions minutes had run out, so the `main` Kubernetes runs of 2026-12-18 never started (billing error, not a code failure). Gian asked for an issue about CI minutes (#114) and for the backlog to be worked through overnight. Everything below is **one PR per issue, opened by the bot, not merged**.
+
+### PRs
+
+| PR | What | Issue | Review notes |
+| --- | --- | --- | --- |
+| #111 | Signed commits (ADR 0009) | #31 | Rebased; a lost line continuation in `deploy/e2e/run.sh` broke its kind e2e, fixed. **Gian's three review comments from 2026-12-18 had no answer; answered and addressed** (no private-key blocks in the source, the `pem` crate for bundles, trusted keys public-only plus `trustedKeysConfigMap`) |
+| #112 | Record-integrity MACs (principals, bindings) | #31 | Approved; conflicts with #111 in `values.yaml` (same insertion point), the agent rebases the second |
+| #113 | Org move | | Approved |
+| #115 | CI: two jobs instead of six, docs-only skip, publish reuses e2e layers | #114 | **Merged** |
+| #116 | Path history: `log -- path` in core/API/CLI/Python/UI (design 0008) | #102 | Approved |
+| #117 | Row-level diffs in CLI and Python, new crate `ledge-rs-tables` (design 0009) | #101 | **Decision:** wheel 4.8 → 9.9 MB gz (feature `tables`, on) |
+| #119 | `ledge://` fsspec filesystem (design 0010) | #99 | Polars needs file objects (its native readers skip fsspec) |
+| #120 | Client errors no longer repeat their wording | #80 | `Error::Invalid.what` becomes `Cow<'static, str>` |
+| #121 | **UI layout v1 proposal**: mockups and screenshots in design 0003 | #97 | **Questions for Gian**; no UI code until agreed |
+| #122 | Docker: `rust-toolchain.toml` out of the build context | | **Unblocks the first image publish** (arm64 failed after #115) |
+| #123 | Dependabot (monthly, grouped) + DCO exemption for it | #62 | |
+| #124 | Chart: workload identity values; CronJobs get an unfederated ServiceAccount | #34 | |
+| #125 | Design 0011: zero-copy import (draft) | #100 | **Questions for Gian** |
+| #126 | Ranged reads: `ByteRange`, HTTP `Range`/206/416, Python `get(start, end)` | #118 | fsspec switch follows once #119 is in |
+| #127 | Design 0012: audit log (draft) | #31, #108 | **Questions for Gian**; security, design only |
+| #128 | Backup and restore guide | #64 | |
+| #130 | Chart: ServiceMonitor, PrometheusRule, Grafana dashboard | #60 | OTel split to #129 |
+| #132 | CI: cheap `e2e` profile for PR images | #114 | −40% compile locally, but only ~6% on the CI runner: **recommend not merging as is** (maybe keep the cache-scope split) |
+| #133 | Design 0013: `ledge login` (device flow, token cache), draft | #44 | **Questions for Gian** |
+| #134 | **TCP_NODELAY**: every small response stalled ~40 ms on kept-alive connections | | Found by the load test; 1 client: 24 → 1,026 reads/s; test runs the real binary |
+| #136 | Load generator + first local numbers | #63 | Local only (AWS costs money); findings → #134, #135 |
+
+**Suggested merge order** (fewest rebases): #113 → #122 → #112 → #111 → #116 → #117 → #119 → #120 → #126 → #123 → #124 → #130 → #134 → #136 → the docs PRs (#121, #125, #127, #128, #133). Known overlaps that need a rebase when the earlier one lands (the agent does them): `docs/design/README.md` index rows (#116, #117, #119, #125, #127), `crates/ledge-rs-client` (#116, #120, #126), chart files and `k8s.yml`'s chart step (#111, #112, #124, #130).
+
+### Findings
+
+- **The image was never published.** First the publish kept being cancelled (fixed in #110), then the old account had no minutes, then the arm64 half failed: `rust-toolchain.toml` made rustup auto-install a second toolchain without the cross target (#122). The e2e time is dominated by `cargo chef cook` missing its cache on PR branches with a different dependency recipe (21–28 min); ideas in #114.
+- **CI minutes:** measured over the last 100 runs, about 63% went to `k8s.yml` (kind e2e on every `main` push, plus a second image build to publish). #115 fixed the cheap part. The kind-e2e-per-push question is open in #114.
+- **Polars 2** reads custom fsspec protocols only through file objects (#119).
+- **Load test (local, #136):** a 40 ms Nagle stall on small responses (fixed in #134). Writes are bound by the store's durability. Many concurrent merges into one branch reach a p99 of 11 s, with some 503s (#135).
+
+### New issues
+
+#114 CI minutes, #118 ranged reads, #129 OpenTelemetry traces, #135 merge contention on one branch (from the load test).
+
+### Waiting for Gian
+
+- **#114:** run kind e2e nightly instead of on every `main` push? And going public (#24) makes standard runners free.
+- **#117:** the Python wheel doubles with Arrow and Parquet (`tables` feature on by default). Keep it?
+- **#121:** five layout questions (top bar and tabs, landing page, diff expansion, go-to box, anything missing).
+- **#125:** four import questions (registered sources only, versioning, sync vs job, `materialize`).
+- **#127:** four audit-log questions (default sinks, crash window, paths, read events).
+- **#132:** close it, or keep only the separate cache scope for `main`.
+- **#133:** three `ledge login` questions (several audiences, IdP guides, keychain).
+- Repository settings only Gian can change: Dependabot security alerts (#123).
+
+## Next: autonomous work queue (session 3)
+
+**Read this section first after a context restart.** Same rules as before: one issue → one PR, from `main`, opened by the bot, not merged. **First, keep the open PRs mergeable:** when Gian merges something, rebase the PRs that overlap with it (list above) and push once. Once #113 is merged, also refresh section 1's table: it predates Azure (#105), filesystem operations (#106), OIDC groups (#107) and fsck (#109). It was left alone here to avoid a conflict with #113.
 
 ### How to work (summary of the rules that matter here)
-1. **Start:** `git checkout main && git pull`, then a new branch per item. **No stacked PRs:** branch every PR from `main`. If two items touch the same files, finish and PR the first, then do unrelated items until it's merged, or put both in one PR if they're one change.
-2. **Claim the issue:** assign it to `gfvioli` (bot), comment that the agent took it, and `scripts/board.py status N "In progress"`.
-3. **Design first** for non-trivial behavior (`docs/design/`, with Sources). ADRs only for decisions that need pinning; write them as *Proposed* (approval accepts them automatically, #86).
+1. **Start:** `git checkout main && git pull`, then a new branch per item. **No stacked PRs.**
+2. **Claim the issue:** assign it to `gfvioli` (bot), comment, and run `scripts/board.py status N "In progress"` (with `GH_TOKEN=$(gh-app-token)`; the org board accepts the bot).
+3. **Design first** for non-trivial behavior (`docs/design/`, with Sources). Security-relevant designs wait for Gian's answers before code.
 4. **Checks before every PR** (memory-safe on this 14 GB machine: always `-j 4`):
    ```sh
    cargo fmt --all && cargo clippy -j 4 --workspace --all-targets --all-features --locked -- -D warnings
@@ -204,30 +258,24 @@ Gian reprioritised at the start: **web UI and a Python demo first**, then **stor
    python3 -m unittest discover -s tools/clean-room && python3 -m unittest discover -s tools/adr && python3 tools/clean-room/wall.py scan
    uv sync --project crates/ledge-rs-py --extra demo && uv run --project crates/ledge-rs-py --no-sync pytest -q crates/ledge-rs-py/tests
    ```
-   API changes: regenerate the OpenAPI snapshot (`LEDGE_UPDATE_OPENAPI=1 cargo test -p ledge-rs-server --test openapi`) and add rows to `crates/ledge-rs-server/tests/access.rs` (the route-coverage tests fail otherwise).
-5. **PR:** `GH_TOKEN=$(gh-app-token) gh pr create …` with a third-person body, absolute permalinks, "Decisions made during this PR", the clean-room attestation, and `Closes #n`. **Use quoted heredocs (`<<'EOF'`) for commit messages and PR bodies:** unquoted ones run backticks as commands (that has bitten twice).
-6. **New ideas and follow-ups** become issues (labels, milestone, `scripts/board.py add N P S [date]`), not edits here.
-7. **Don't merge, don't change `tools/clean-room/`, don't spend money, don't publish packages.** If something needs a decision, put the question in the issue and move on.
+   API changes: `LEDGE_UPDATE_OPENAPI=1 cargo test -p ledge-rs-server --test openapi`, then validate with `uvx --from openapi-spec-validator openapi-spec-validator docs/api/openapi.json`. Workflows: `actionlint` (download the release binary; there's no shellcheck, so pass `-shellcheck=`). Chart: run the chart job's script locally (helm and kubeconform), and use `promtool` from the `prom/prometheus` image for rules.
+5. **PR:** `GH_TOKEN=$(gh-app-token) gh pr create …`, with a third-person body, absolute permalinks, "Decisions made during this PR", the clean-room attestation, and `Closes #n`. Use quoted heredocs for commit messages and bodies.
+6. **Don't merge, don't change `tools/clean-room/`, don't spend money, don't publish packages.**
 
 ### The queue
-**Watch first:** PR #96 (e2e metrics flake). Once merged, check that the `main` Kubernetes run **publishes an image** and that #77's license-label check passes. If not, fix it first (CI history: #83, #85, #95).
-
 | # | Issue | What | Notes |
 | --- | --- | --- | --- |
-| 1 | **#81** Azure storage | `az://` / `abfss://` locations via `object_store` azure; workload identity; verify conditional writes (ADR 0004) on Azurite in CI; Python `Catalog.azure`; chart values (with #34) | Biggest enterprise gap. Check the azure feature's licenses with `cargo deny`. The guide's Azure section (`securing-storage.md`, levels A/B) becomes real. |
-| 2 | **#98** Filesystem operations | metadata-only copy/move, recursive delete, delimiter listing, in core, API, CLI, Python | Touches `api.rs`: do it after #81's PR is open but before other API work. |
-| 3 | **#29** RBAC groups | read a configurable OIDC groups claim into `Principal.groups`; repository globs are already done | Small. Fake issuer in `tests/auth.rs`. Also keep groups in UI sessions. |
-| 4 | **#35** `ledge fsck` | verify commit and node ids, data presence (optionally re-hash), report; CronJob template | Design note first (part of 0004 layer 3). |
-| 5 | **#31** Signed commits, principal/policy MACs, audit log | design note first: key source (Kubernetes Secret now, KMS later), signature format inside the commit, verification in fsck and clients | Security: write an ADR (*Proposed*) for the signature scheme. Bigger item; split into PRs if needed. |
-| 6 | **#97** UI layout | propose the layout first (design 0003 update with sketches), implement after Gian's feedback | Gian is unhappy mainly with the layout. Don't build the full rework before he has seen the proposal; a design PR is the deliverable here. |
-| 7 | **#102** Path history in API/CLI/Python | core `history(ref, path)`; UI reuses it | Small. |
-| 8 | **#101** Row diffs in CLI and Python | move the row diff out of `ledge-rs-ui`; `ledge diff --rows`; `repo.diff_rows`; demo uses it | Watch build size: keep it behind the `sql` feature. |
-| 9 | **#34** Chart: workload identity values | IRSA / EKS Pod Identity / Azure WI annotations and labels | Pairs with #81. |
-| 10 | **#99** fsspec filesystem | `ledge://repo/ref/path` for pandas/Polars/PyArrow/DuckDB | After #98. |
-| 11 | **#80**, **#62**, **#61** | client error prefix; Renovate/Dependabot config (no paid apps); chart polish | Small fillers. Leave #23, #58, #61, #70, #20 for Mack if he's active (check assignees). |
-| 12 | **#100** Zero-copy import | design note first (external addresses, GC must never delete them, checksums) | Design PR only unless time is plenty. |
+| 1 | **#118** (rest) | fsspec `LedgeFile._fetch_range` uses `get(start, end)` with fsspec's readahead cache | After #119 and #126 merge |
+| 2 | **#97** step 2 | Implement the agreed layout, in five PRs (see design 0003) | Only after Gian answers in #121 |
+| 3 | **#100**, **#31** (audit) | Implement designs 0011 and 0012 | Only after Gian answers in #125 and #127 |
+| 4 | **#108** | fsck history rewrites, on top of the audit log | After #127 |
+| 5 | **#44** `ledge login` | Implement design 0013 | After Gian answers in #133 |
+| 6 | **#55** | `object_store::ObjectStore` over a branch (delta-rs, DataFusion in-process) | Design note: conditional puts (`PutMode::Create`) aren't atomic on a branch yet |
+| 7 | **#39**, **#37**, **#38** | Staging compaction, node GC, retention | Core; design notes first; stress tests |
+| 8 | **#129** | OpenTelemetry traces | `cargo deny` for the OTel crates |
+| 9 | **#45** | Rate and body-size limits per principal | Tower layers; metrics; problem+json |
 
-**Not for this run (needs Gian):** #24 / #25 / #26 / #69 (decisions), #21 (release, needs #25), #36 Object Lock (validate after #81; costs nothing but touches retention semantics), #68 (Mack's access). And a **v0.1 scope review**: 25+ open issues for 2027-01-31; candidates to move to v0.2 are #36, #64, #58, #65. Ask, don't move.
+**Not for the agent:** #23, #58, #61, #70, #20 (kept for Mack), the decision issues (#24, #25, #26, #69), #36 Object Lock (retention semantics), #104 (needs a real Azure account, which costs money), and the v0.1 scope review.
 
 ### Ideas beyond the queue (for Gian to prioritise; file as issues when agreed)
 - **Python data helpers:** `repo.read_table(ref, path)` / `write_table(branch, path, df)` returning Arrow/Polars/pandas, so notebooks don't handle bytes.
