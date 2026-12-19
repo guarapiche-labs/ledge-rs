@@ -71,6 +71,15 @@ jobs:
           uv run --no-project --with pyyaml python -c 'import yaml; docs = [d for d in yaml.safe_load_all(open("/tmp/wi.yaml")) if d]; sas = {d["metadata"]["name"]: d["metadata"].get("annotations", {}) for d in docs if d["kind"] == "ServiceAccount"}; dep = next(d for d in docs if d["kind"] == "Deployment")["spec"]["template"]; jobs = [d["spec"]["jobTemplate"]["spec"]["template"] for d in docs if d["kind"] == "CronJob"]; fed = dep["spec"]["serviceAccountName"]; assert sas[fed]["azure.workload.identity/client-id"] == "cid" and sas[fed]["eks.amazonaws.com/role-arn"].endswith("role/ledge"), sas; assert dep["metadata"]["labels"]["azure.workload.identity/use"] == "true"; assert len(jobs) == 2 and all(j["spec"]["serviceAccountName"] != fed and not sas[j["spec"]["serviceAccountName"]] and "azure.workload.identity/use" not in j["metadata"]["labels"] for j in jobs), jobs'
           ! helm template t deploy/helm/ledge --set storage=s3://b/x --set serviceAccount.create=false \
             --set workloadIdentity.aws.roleArn=x 2>/dev/null
+          # monitoring pack (#60): ServiceMonitor and PrometheusRule against the Prometheus
+          # Operator's CRD schemas; the dashboard ConfigMap holds valid JSON
+          helm template t deploy/helm/ledge --set storage=s3://b/x --set auth.bootstrapAdmin.existingSecret=adm \
+            --set monitoring.serviceMonitor.enabled=true --set monitoring.prometheusRule.enabled=true \
+            --set monitoring.dashboard.enabled=true --set fsck.enabled=true --set 'fsck.repositories={a}' \
+            | tee /tmp/mon.yaml | /tmp/kc/kubeconform -strict -summary -kubernetes-version 1.33.0 \
+              -schema-location default \
+              -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
+          uv run --no-project --with pyyaml python -c 'import json, yaml; docs = [d for d in yaml.safe_load_all(open("/tmp/mon.yaml")) if d]; kinds = {d["kind"] for d in docs}; assert {"ServiceMonitor", "PrometheusRule"} <= kinds, kinds; cm = next(d for d in docs if d["kind"] == "ConfigMap" and d["metadata"]["name"].endswith("-dashboard")); assert json.loads(cm["data"]["ledge.json"])["uid"] == "ledge-overview"'
           # misconfigurations must be refused
           ! helm template t deploy/helm/ledge 2>/dev/null
           ! helm template t deploy/helm/ledge --set storage=s3://b/x 2>/dev/null

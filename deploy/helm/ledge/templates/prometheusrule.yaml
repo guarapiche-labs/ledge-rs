@@ -1,0 +1,61 @@
+{{- if .Values.monitoring.prometheusRule.enabled }}
+{{- $r := .Values.monitoring.prometheusRule }}
+{{- $sel := printf "namespace=%q, service=%q" .Release.Namespace (include "ledge.fullname" .) }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "ledge.fullname" . }}
+  labels:
+    {{- include "ledge.labels" . | nindent 4 }}
+    {{- with $r.labels }}{{ toYaml . | nindent 4 }}{{ end }}
+spec:
+  groups:
+    - name: ledge
+      rules:
+        - alert: LedgeDown
+          expr: absent(up{ {{- $sel }}} == 1)
+          for: 5m
+          labels: {severity: critical}
+          annotations:
+            summary: No ledge-server instance is up
+            description: Prometheus has scraped no healthy ledge-server pod in {{ .Release.Namespace }} for 5 minutes.
+        {{- with $r.errorRatio }}
+        - alert: LedgeHighErrorRate
+          expr: |
+            sum(rate(ledge_http_requests_total{ {{- $sel }}, status=~"5.."}[10m]))
+              / sum(rate(ledge_http_requests_total{ {{- $sel }}}[10m])) > {{ . }}
+          for: 10m
+          labels: {severity: warning}
+          annotations:
+            summary: ledge-server answers with 5xx errors
+            description: 'More than {{ mulf (float64 .) 100 }}% of requests failed with a server error over 10 minutes. 502 storage-error points at the object store; 503 concurrent-update at heavy contention on one branch.'
+        {{- end }}
+        {{- with $r.p99Seconds }}
+        - alert: LedgeSlowRequests
+          expr: |
+            histogram_quantile(0.99,
+              sum by (le, route) (rate(ledge_http_request_duration_seconds_bucket{ {{- $sel }}}[15m]))) > {{ . }}
+          for: 15m
+          labels: {severity: warning}
+          annotations:
+            summary: 'Slow ledge requests on {{ "{{" }} $labels.route {{ "}}" }}'
+            description: 'p99 latency above {{ . }} s for 15 minutes.'
+        {{- end }}
+        - alert: LedgeFsckProblems
+          expr: max by (repo) (ledge_fsck_problems{ {{- $sel }}}) > 0
+          labels: {severity: critical}
+          annotations:
+            summary: 'ledge fsck found problems in {{ "{{" }} $labels.repo {{ "}}" }}'
+            description: Run `ledge fsck` on the repository for the list (design 0007), and see docs/backup-restore.md.
+        {{- if and .Values.fsck.enabled $r.fsckMaxAgeHours }}
+        - alert: LedgeFsckStale
+          expr: time() - max by (repo) (ledge_fsck_last_run_timestamp_seconds{ {{- $sel }}}) > {{ $r.fsckMaxAgeHours }} * 3600
+          labels: {severity: warning}
+          annotations:
+            summary: 'No recent fsck of {{ "{{" }} $labels.repo {{ "}}" }}'
+            description: The integrity-check CronJob hasn't reported for {{ $r.fsckMaxAgeHours }} hours.
+        {{- end }}
+        {{- with $r.extraRules }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+{{- end }}

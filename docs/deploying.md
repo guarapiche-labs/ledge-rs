@@ -153,14 +153,42 @@ With `fsck.enabled`, a CronJob runs it nightly through the server, which exports
 - `ledge_fsck_problems{repo}`: alert when it is > 0;
 - `ledge_fsck_last_run_timestamp_seconds{repo}`: alert when it is older than about two schedule periods, i.e. when the check stopped running.
 
-```yaml
-- alert: LedgeIntegrityProblems
-  expr: max by (repo) (ledge_fsck_problems) > 0
-- alert: LedgeFsckNotRunning
-  expr: time() - max by (repo) (ledge_fsck_last_run_timestamp_seconds) > 2 * 86400
+The chart's alerts ([Monitoring](#monitoring)) cover both. The gauges live in the replica that served the check, so aggregate them with `max by (repo)`. After a restart they reappear with the next run.
+
+### Monitoring
+ledge-server exports Prometheus metrics on the `metrics` port (9090, `/metrics`):
+
+| Metric | Labels | |
+| --- | --- | --- |
+| `ledge_http_requests_total` | `method`, `route` (template), `status` | Every API and UI request |
+| `ledge_http_request_duration_seconds` | same | Histogram |
+| `ledge_authz_denied_total` | `needed` (the role that was missing) | Requests refused by RBAC |
+| `ledge_fsck_problems`, `ledge_fsck_last_run_timestamp_seconds` | `repo` | From the fsck CronJob (above) |
+
+With the Prometheus Operator (e.g. kube-prometheus-stack), the chart ships the rest:
+
+```sh
+helm upgrade ledge … \
+  --set monitoring.serviceMonitor.enabled=true --set monitoring.serviceMonitor.labels.release=kube-prometheus-stack \
+  --set monitoring.prometheusRule.enabled=true --set monitoring.prometheusRule.labels.release=kube-prometheus-stack \
+  --set monitoring.dashboard.enabled=true
 ```
 
-The gauges live in the replica that served the check. Aggregate them with `max by (repo)`, as above. After a restart they reappear with the next run.
+- **ServiceMonitor:** scrapes the `metrics` port. Set `labels` to whatever your Prometheus selects.
+- **PrometheusRule:**
+
+  | Alert | Severity | Fires when |
+  | --- | --- | --- |
+  | `LedgeDown` | critical | No pod has been scraped successfully for 5 min |
+  | `LedgeHighErrorRate` | warning | More than `errorRatio` (5%) of requests got a 5xx over 10 min |
+  | `LedgeSlowRequests` | warning | The p99 of a route has stayed above `p99Seconds` (5 s) for 15 min |
+  | `LedgeFsckProblems` | critical | The last integrity check found problems |
+  | `LedgeFsckStale` | warning | No check for `fsckMaxAgeHours` (48 h); only with `fsck.enabled` |
+
+  Set a threshold to `""` to drop that alert, and add your own rules with `extraRules`.
+- **Grafana dashboard:** a ConfigMap with the `grafana_dashboard: "1"` label, which the Grafana sidecar picks up. It has overview stats, traffic by route and status, latency quantiles and p99 by route, authorization denials, and fsck problems and age, with namespace and service variables. Without the Operator, import [`deploy/helm/ledge/dashboards/ledge.json`](../deploy/helm/ledge/dashboards/ledge.json) directly.
+
+The rules and the dashboard's queries are checked with `promtool`, and the chart CI validates the resources against the Operator's CRD schemas.
 
 ### Record integrity (principals and role bindings)
 Service principals and role bindings are stored in the bucket. Without protection, anyone who can write the bucket can plant an admin principal or grant themselves a role. With `LEDGE_INTEGRITY_KEY` (chart: `integrity.existingSecret`), every such record carries a MAC keyed by that secret, which never goes into storage. **Records without a valid MAC are ignored.** A planted principal can't log in. A tampered role-binding document counts as empty (fail closed) until an admin grants again through ledge. A warning is logged each time, and `ledge_integrity_rejected_total{kind}` counts it: alert on any increase.

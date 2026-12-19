@@ -89,6 +89,29 @@ metrics:
   enabled: true
   port: 9090
 
+# Monitoring pack (#60), for the Prometheus Operator and Grafana. Needs
+# metrics.enabled. The CRDs (ServiceMonitor, PrometheusRule) must exist.
+monitoring:
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    labels: {}            # e.g. release: kube-prometheus-stack (what your Prometheus selects)
+  prometheusRule:
+    enabled: false
+    labels: {}
+    # Thresholds of the default alerts; set an entry to "" to drop that alert.
+    errorRatio: "0.05"     # LedgeHighErrorRate: share of 5xx responses over 10 min
+    p99Seconds: "5"        # LedgeSlowRequests: p99 latency per route over 15 min
+    fsckMaxAgeHours: "48"  # LedgeFsckStale: no fsck run for this long (only with fsck.enabled)
+    extraRules: []         # more Prometheus rules, appended to the group
+  # Grafana dashboard as a ConfigMap labelled for the Grafana sidecar
+  # (kube-prometheus-stack's default label: grafana_dashboard: "1").
+  dashboard:
+    enabled: false
+    labels:
+      grafana_dashboard: "1"
+    annotations: {}       # e.g. grafana_folder: ledge
+
 ingress:
   enabled: false
   className: ""
