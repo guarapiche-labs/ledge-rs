@@ -1,6 +1,6 @@
 # 0009: Signed commits: Ed25519 signatures inside the commit, keys outside storage
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-19, gfvioli; #157)
 - **Date:** 2026-12-18
 - **Issue:** [#31](https://github.com/guarapiche-labs/ledge-rs/issues/31) (epic [#73](https://github.com/guarapiche-labs/ledge-rs/issues/73)); context: [design 0004, layer 4](../design/0004-storage-protection.md)
 

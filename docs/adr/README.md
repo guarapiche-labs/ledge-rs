@@ -26,5 +26,5 @@ Write new ADRs as `- **Status:** Proposed`, with a matching `Proposed` row below
 | [0006](0006-cdla-permissive-root-certs.md) | CDLA-Permissive-2.0 for `webpki-root-certs` only | Accepted |
 | [0007](0007-rsa-advisory-for-jwt-verification.md) | Accept RUSTSEC-2023-0071 for JWT verification only | Accepted |
 | [0008](0008-rbac-roles-and-scopes.md) | Authorization: four fixed roles, bound at global or repository scope | Accepted |
-| [0009](0009-signed-commits.md) | Signed commits: Ed25519 signatures inside the commit, keys outside storage | Proposed |
-| [0010](0010-storage-format-v1.md) | Storage format `FORMAT = 1` contract and backward-compatibility policy | Proposed |
+| [0009](0009-signed-commits.md) | Signed commits: Ed25519 signatures inside the commit, keys outside storage | Accepted |
+| [0010](0010-storage-format-v1.md) | Storage format `FORMAT = 1` contract and backward-compatibility policy | Accepted |
