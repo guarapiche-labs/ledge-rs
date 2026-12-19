@@ -1,0 +1,17 @@
+# Reviews are requested from these owners automatically.
+# See CONTRIBUTING.md. Add co-maintainers here as they join (#68).
+
+*                       @gfvioli
+
+# The clean-room wall: changes need explicit human approval (AGENTS.md, CLEAN_ROOM.md).
+/tools/clean-room/      @gfvioli
+/CLEAN_ROOM.md          @gfvioli
+/.pi/                   @gfvioli
+/.claude/               @gfvioli
+/.agents/               @gfvioli
+/.githooks/             @gfvioli
+
+# Decisions, licensing and dependency policy.
+/docs/adr/              @gfvioli
+/deny.toml              @gfvioli
+/LICENSE-*              @gfvioli
