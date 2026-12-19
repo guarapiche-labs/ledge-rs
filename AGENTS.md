@@ -2,7 +2,10 @@
 
 You are working on **ledge-rs**, a clean-room Rust reimplementation of Git-style version control for data lakes (branch, commit, diff, merge over object storage), in the spirit of lakeFS.
 
-**Start every session by reading [docs/status.md](docs/status.md)**: current state, decisions, working rules (consult before executing; PRs via the bot) and the plan.
+**Start every session by:**
+1. Reading [CLEAN_ROOM.md](CLEAN_ROOM.md) and confirming the clean-room wall is active in your harness.
+2. Reading [docs/status.md](docs/status.md) (current state, key decisions, roadmap) and [docs/architecture-review-2026-12.md](docs/architecture-review-2026-12.md) (active remediation waves).
+3. Checking every open pull request for unanswered review comments (including inline comments).
 
 ## Rule zero: the clean-room wall
 
@@ -18,23 +21,52 @@ Read [CLEAN_ROOM.md](CLEAN_ROOM.md) before doing anything else. In short:
 
 ## Working agreements
 
-- **Work comes from GitHub Issues.** Assign the issue (to your human, or note it in a comment) before starting, reference it in the PR (`Closes #n`), and file follow-ups as new issues, not as edits to `docs/status.md`.
-- **Design before code.** A non-trivial behavior starts as a design note in `docs/design/` (copy `TEMPLATE.md`). Its **Sources** section cites the public pages the behavior came from. Decisions go in `docs/adr/`.
-- **Commits are signed off** (`git commit -s`, DCO). Use Conventional Commit style subjects (`feat(core): ...`, `docs: ...`, `chore: ...`).
-- **Dependencies must be permissively licensed.** `cargo deny check` enforces the allow-list in `deny.toml`. Do not widen it without an ADR.
-- **Before you finish a change**, run:
-  ```sh
-  cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
-  cargo deny check
-  python3 -m unittest discover -s tools/clean-room && python3 tools/clean-room/wall.py scan
-  ```
-- **CI minutes cost money while the repository is private (#114).** Every push to a PR re-runs CI, so run the checks above locally first and push a finished branch once, not a series of fix-ups.
-- Core and CLI crates use `#![forbid(unsafe_code)]`. Only `ledge-rs-py` may contain (PyO3-generated) unsafe code.
+1. **Consult before executing** a new step or changing tools/approach (e.g. Podman vs Docker), unless the human explicitly authorized autonomous execution of an agreed queue. **Never merge pull requests, never spend money, never publish packages, and never cancel running CI workflows.**
+2. **Work comes from GitHub Issues.**
+   - Issues labelled **`decision`** require Gian's answer before implementation starts.
+   - Claim an issue before starting: assign it to `gfvioli`, comment on the issue, and update the org board (`GH_TOKEN=$(~/.local/bin/gh-app-token) python3 scripts/board.py status <N> "In progress"`).
+   - One issue per PR where possible (`Closes #n`). File follow-ups and new ideas as **new issues** (with `P1`–`P3`, `size: S/M/L`, `area: …`, milestone, and `scripts/board.py add`), not as edits to `docs/status.md`.
+   - **Wave discipline & no stacked PRs:** Always branch from `main` (`git checkout main && git pull`). Group concurrent work into **conflict-free waves of 2–4 orthogonal PRs** touching disjoint crates rather than opening 20+ overlapping PRs. If a PR ever must be stacked, retarget and rebase it onto `main` after its base merges and before merging it.
+3. **Design before code.**
+   - Non-trivial behavior starts as a living design note in `docs/design/` (copy `TEMPLATE.md`), with a mandatory **Sources** section citing the public pages its behavior came from.
+   - Architectural decisions go in `docs/adr/` written as `- **Status:** Proposed`. Never edit an ADR status to `Accepted` by hand; `.github/workflows/adr-accept.yml` marks it accepted automatically on approval/merge. Security designs wait for human approval before code.
+4. **Commits: signed off (DCO) and SSH-signed (`required_signatures`).**
+   - Sign off every commit (`git commit -s`) and use Conventional Commit subjects (`feat(core): ...`, `fix(ui): ...`, `docs: ...`, `ci: ...`).
+   - `main` enforces `required_signatures`. Verify `git log --format=%G? origin/main..HEAD` outputs only `G` before pushing.
+5. **Pull requests via the bot.**
+   - Open PRs with the GitHub App token so Gian can review and approve them:
+     ```sh
+     git push -u origin <branch>
+     GH_TOKEN=$(~/.local/bin/gh-app-token) gh pr create --title "…" --body-file /tmp/pr.md
+     ```
+     Never print keys or tokens (`~/.config/gfvioli-piagent/`).
+   - Write PR descriptions in the **third person**, link repository files using **absolute permalinks to the commit SHA** (relative links break under `/pull/`), include a *"Decisions made during this PR"* section when relevant, and include the clean-room attestation.
+6. **Code and test discipline.**
+   - Rust crates use `#![forbid(unsafe_code)]` everywhere except `ledge-rs-py` (PyO3-generated glue).
+   - Dependencies must be permissively licensed (`cargo deny check` enforces `deny.toml`; widening it requires an ADR).
+   - Reproduce every bug in a regression test before fixing it, and stress concurrency/race tests across multiple seeds in both debug and release modes.
+7. **Verify locally before spending CI minutes (#114).**
+   - Run all checks locally (using `-j 4` on 14 GB machines so DataFusion/Arrow builds stay memory-safe) and push a finished branch **once**:
+     ```sh
+     cargo fmt --all && cargo clippy -j 4 --workspace --all-targets --all-features --locked -- -D warnings
+     cargo test -j 4 --workspace --all-features --locked
+     cargo deny check
+     python3 -m unittest discover -s tools/clean-room && python3 -m unittest discover -s tools/adr && python3 tools/clean-room/wall.py scan
+     uv sync --project crates/ledge-rs-py --extra demo && uv run --project crates/ledge-rs-py --no-sync pytest -q crates/ledge-rs-py/tests
+     ```
+   - **API changes:** `LEDGE_UPDATE_OPENAPI=1 cargo test -p ledge-rs-server --test openapi` and validate `docs/api/openapi.json` with `openapi-spec-validator`.
+   - **Workflows:** validate with `actionlint -shellcheck=`.
+   - **Helm chart / containers:** validate with `helm lint` + `kubeconform` (mirroring `.github/workflows/k8s.yml`'s `chart` job) and rootless `podman`.
 
 ## Map
 
-- `crates/ledge-rs-core`: the library, and the only place versioning logic lives.
-- `crates/ledge-rs-cli`: the `ledge` binary, a thin layer over core.
-- `crates/ledge-rs-tables`: tabular files as Arrow and row-level diffs (UI, CLI and Python share it).
-- `crates/ledge-rs-py`: PyO3 bindings, published to PyPI as `ledge-rs` and imported as `ledgers`; a thin layer over core.
-- `docs/status.md`: where we are, rules, roadmap and backlog. `docs/scope.md`: original scope and milestones. `docs/adr/`: decisions. `docs/design/`: design notes. `docs/verification/`: experiments that back decisions.
+- `crates/ledge-rs-core`: the core library, and the only place versioning logic lives.
+- `crates/ledge-rs-server`: the stateless `ledge-server` HTTP service (REST API, OIDC, service principals, RBAC, `/ui`).
+- `crates/ledge-rs-client`: HTTP client implementing `ledge_rs_core::Repo`.
+- `crates/ledge-rs-cli`: the `ledge` binary, a thin layer over `Repo` (embedded or remote).
+- `crates/ledge-rs-ui`: server-rendered Web UI (`maud`) and read-only SQL engine (DataFusion, feature `sql`).
+- `crates/ledge-rs-tables`: tabular files as Arrow and multiset row-level diffs (shared by UI, CLI and Python).
+- `crates/ledge-rs-py`: PyO3 bindings, published to PyPI as `ledge-rs` and imported as `ledgers` (plus `ledge://` `fsspec`).
+- `docs/status.md`: concise live state, decisions and roadmap pointers.
+- `docs/architecture-review-2026-12.md`: architectural audit tracker and `v0.1` execution waves.
+- `docs/adr/`: architecture decision records. `docs/design/`: living design notes. `docs/verification/`: protocol and benchmark findings. `docs/sessions/`: archived session logs.

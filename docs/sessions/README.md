@@ -1,0 +1,8 @@
+# Archived session logs
+
+Historical development logs moved out of [`docs/status.md`](../status.md) (#151) so live status stays concise and conflict-free. Ongoing work is tracked in [GitHub Issues and Pull Requests](https://github.com/guarapiche-labs/ledge-rs/issues).
+
+| Date | Session | Highlights |
+| --- | --- | --- |
+| 2026-12-18 | [Session 2](2026-12-18-session-2.md) | Multi-repo `Catalog` & Python marimo demo, server-rendered Web UI + DataFusion SQL, storage protection & RBAC (ADR 0008), OpenAPI 3.1, cargo-chef CI caching, ADR auto-accept |
+| 2026-12-18/19 | [Session 3](2026-12-19-session-3.md) | Move to `guarapiche-labs`, first multi-arch GHCR publish, signed commits (ADR 0009), record MACs, Azure `az://`, filesystem ops, `fsck`, path history, row diffs (`ledge-rs-tables`), `fsspec`, ranged reads, monitoring pack, `TCP_NODELAY` & load test |
