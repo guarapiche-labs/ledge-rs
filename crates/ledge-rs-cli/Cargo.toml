@@ -18,6 +18,7 @@ path = "src/main.rs"
 async-trait = "0.1"
 axum = "0.8"
 bytes = "1"
+futures = "0.3"
 clap.workspace = true
 ledge-rs-client.workspace = true
 ledge-rs-core = { workspace = true, features = ["s3", "azure"] }

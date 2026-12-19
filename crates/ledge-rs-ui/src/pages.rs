@@ -651,7 +651,8 @@ pub(crate) async fn blob(
         .render(&body))
 }
 
-/// Raw bytes, always as a download (never rendered by the browser).
+/// Raw bytes, always as a download (never rendered by the browser). The
+/// body is streamed from storage, so memory use does not grow with the file.
 pub(crate) async fn raw(
     State(ui): St,
     who: Who,
@@ -660,8 +661,8 @@ pub(crate) async fn raw(
 ) -> UiResult<Response> {
     let r = src(&ui, &who).repo(&name).await?;
     let reference = q.reference.unwrap_or_else(|| r.default_branch().to_owned());
-    let bytes = r
-        .get(&reference, &q.path)
+    let (entry, stream) = r
+        .read_stream(&reference, &q.path)
         .await?
         .ok_or_else(|| Error::NotFound(format!("{reference}:{}", q.path)))?;
     let file = q.path.rsplit('/').next().unwrap_or("download");
@@ -683,8 +684,9 @@ pub(crate) async fn raw(
                 format!("attachment; filename=\"{file}\""),
             ),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+            (header::CONTENT_LENGTH, entry.size.to_string()),
         ],
-        bytes,
+        axum::body::Body::from_stream(stream),
     )
         .into_response())
 }
@@ -1342,6 +1344,44 @@ mod tests {
         assert!(glob("release-*", "release-1"));
         assert!(!glob("release-?", "release-10"));
         assert_eq!(size(2048), "2.0 KiB");
+    }
+
+    /// #146: `/raw` used to buffer the whole object in memory (`Repo::get`),
+    /// so downloading a multi-GB file could OOM the server. The body must be
+    /// a stream (no exact size known up front) with the right length header.
+    #[tokio::test]
+    async fn raw_download_streams_instead_of_buffering() {
+        use axum::body::HttpBody as _;
+        use ledge_rs_core::Catalog;
+        use object_store::memory::InMemory;
+        use tower::ServiceExt as _;
+
+        let store: Arc<dyn object_store::ObjectStore> = Arc::new(InMemory::new());
+        let catalog = Catalog::new(store, "repos");
+        let repo = catalog.create("lake", "main").await.unwrap();
+        repo.set_protected_branches(vec![]).await.unwrap();
+        let big = Bytes::from(vec![7u8; 9 << 20]); // above the 8 MiB single-PUT limit
+        repo.put("main", "big.bin", big.clone()).await.unwrap();
+
+        let app = crate::router(Arc::new(catalog), "/ui");
+        let resp = app
+            .oneshot(
+                axum::http::Request::get("/r/lake/raw?ref=main&path=big.bin")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(
+            resp.headers()[header::CONTENT_LENGTH],
+            big.len().to_string().as_str()
+        );
+        assert_eq!(resp.body().size_hint().exact(), None, "body was buffered");
+        let got = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(got, big);
     }
 
     #[cfg(feature = "sql")]

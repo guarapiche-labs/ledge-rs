@@ -24,9 +24,10 @@ use async_trait::async_trait;
 use base64::Engine;
 use bytes::Bytes;
 use ledge_rs_core::{
-    ByteRange, Change, Commit, CommitId, CopyOptions, DataCheck, Entry, Error, FsckOptions,
-    FsckProblem, FsckReport, GcOptions, GcReport, Listing, MergeOptions, MergeStrategy,
-    ObjectOptions, ProblemKind, Repo, ResetScope, Result, SignatureProblem, SignatureReport,
+    ByteRange, ByteStream, Change, Commit, CommitId, CopyOptions, DataCheck, Entry, Error,
+    FsckOptions, FsckProblem, FsckReport, GcOptions, GcReport, Listing, MergeOptions,
+    MergeStrategy, ObjectOptions, ProblemKind, Repo, ResetScope, Result, SignatureProblem,
+    SignatureReport, UploadStream,
 };
 use reqwest::{Method, RequestBuilder, Response, StatusCode, Url};
 use serde_json::{Value, json};
@@ -273,6 +274,23 @@ fn change_from(v: &Value) -> Result<Change> {
     })
 }
 
+/// How often a streaming read retries when the object changes between its
+/// `stat` and its `GET`.
+const READ_ATTEMPTS: usize = 3;
+
+/// Whether a `GET` response carries the bytes of `entry` (`ETag` = checksum).
+fn etag_is(resp: &Response, entry: &Entry) -> bool {
+    resp.headers()
+        .get("etag")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim_matches('"') == entry.checksum)
+}
+
+fn byte_stream(resp: Response) -> ByteStream {
+    use futures::{StreamExt as _, TryStreamExt as _};
+    resp.bytes_stream().map_err(|e| transport(&e)).boxed()
+}
+
 fn with_object_headers(mut req: RequestBuilder, opts: &ObjectOptions) -> RequestBuilder {
     if let Some(ct) = &opts.content_type {
         req = req.header("content-type", ct);
@@ -446,6 +464,42 @@ impl RemoteRepository {
         self.url(&segs)
     }
 
+    /// `GET` an object with extra headers. `None` if there is no object at
+    /// the path (a missing repository, branch or ref is an error).
+    async fn object_get(
+        &self,
+        reference: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+    ) -> Result<Option<Response>> {
+        let url = self.object_url(&["refs", reference, "objects"], path);
+        let mut req = self.client.http.get(url);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        if let Some(h) = self.client.creds.header()? {
+            req = req.header("authorization", h);
+        }
+        let resp = req.send().await.map_err(|e| transport(&e))?;
+        if resp.status().is_success() {
+            return Ok(Some(resp));
+        }
+        if resp.status() == StatusCode::RANGE_NOT_SATISFIABLE {
+            let size = resp
+                .headers()
+                .get("content-range")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.strip_prefix("bytes */"))
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            return Err(Error::RangeNotSatisfiable { size });
+        }
+        match problem(resp).await {
+            Error::NotFound(d) if d.starts_with("no object at") => Ok(None),
+            other => Err(other),
+        }
+    }
+
     async fn call(&self, method: Method, rest: &[&str], body: Option<Value>) -> Result<Value> {
         self.client.json(method, self.url(rest), body).await
     }
@@ -615,6 +669,26 @@ impl Repo for RemoteRepository {
         parse(v["entry"].clone(), "entry")
     }
 
+    async fn put_stream(
+        &self,
+        branch: &str,
+        path: &str,
+        body: UploadStream,
+        opts: &ObjectOptions,
+    ) -> Result<Entry> {
+        let url = self.object_url(&["branches", branch, "objects"], path);
+        let req = with_object_headers(self.client.http.put(url), opts)
+            .body(reqwest::Body::wrap_stream(body));
+        let v: Value = self
+            .client
+            .send(req)
+            .await?
+            .json()
+            .await
+            .map_err(|e| transport(&e))?;
+        parse(v["entry"].clone(), "entry")
+    }
+
     async fn delete(&self, branch: &str, path: &str) -> Result<()> {
         let url = self.object_url(&["branches", branch, "objects"], path);
         self.client
@@ -624,24 +698,58 @@ impl Repo for RemoteRepository {
     }
 
     async fn get(&self, reference: &str, path: &str) -> Result<Option<Bytes>> {
-        let url = self.object_url(&["refs", reference, "objects"], path);
-        let mut req = self.client.http.get(url);
-        if let Some(h) = self.client.creds.header()? {
-            req = req.header("authorization", h);
+        match self.object_get(reference, path, &[]).await? {
+            Some(resp) => resp.bytes().await.map(Some).map_err(|e| transport(&e)),
+            None => Ok(None),
         }
-        let resp = req.send().await.map_err(|e| transport(&e))?;
-        if resp.status().is_success() {
-            return resp.bytes().await.map(Some).map_err(|e| transport(&e));
-        }
-        if resp.status() == StatusCode::NOT_FOUND {
-            let e = problem(resp).await;
-            // A missing object is `None`; a missing repo/branch/ref is an error.
-            return match e {
-                Error::NotFound(d) if d.starts_with("no object at") => Ok(None),
-                other => Err(other),
+    }
+
+    async fn read_stream(
+        &self,
+        reference: &str,
+        path: &str,
+    ) -> Result<Option<(Entry, ByteStream)>> {
+        // The GET response does not carry the whole entry, so take it from
+        // `stat` and check that the bytes are still that entry's (ETag).
+        for _ in 0..READ_ATTEMPTS {
+            let Some(entry) = self.stat(reference, path).await? else {
+                return Ok(None);
             };
+            let Some(resp) = self.object_get(reference, path, &[]).await? else {
+                return Ok(None); // deleted in between
+            };
+            if etag_is(&resp, &entry) {
+                return Ok(Some((entry, byte_stream(resp))));
+            }
         }
-        Err(problem(resp).await)
+        Err(Error::ConcurrentUpdate(format!("{reference}:{path}")))
+    }
+
+    async fn read_range(
+        &self,
+        reference: &str,
+        path: &str,
+        range: ByteRange,
+    ) -> Result<Option<(Entry, std::ops::Range<u64>, ByteStream)>> {
+        for _ in 0..READ_ATTEMPTS {
+            let Some(entry) = self.stat(reference, path).await? else {
+                return Ok(None);
+            };
+            let r = range.resolve(entry.size)?;
+            let spec = format!("bytes={}-{}", r.start, r.end - 1);
+            let etag = format!("\"{}\"", entry.checksum);
+            let headers = [("range", spec.as_str()), ("if-range", etag.as_str())];
+            match self.object_get(reference, path, &headers).await {
+                Ok(Some(resp)) if resp.status() == StatusCode::PARTIAL_CONTENT => {
+                    return Ok(Some((entry, r, byte_stream(resp))));
+                }
+                // 200: If-Range failed, the object changed; 416: it shrank.
+                Ok(Some(_)) | Err(Error::RangeNotSatisfiable { .. }) => {}
+                Ok(None) => return Ok(None),
+                Err(e) => return Err(e),
+            }
+        }
+        Err(Error::ConcurrentUpdate(format!("{reference}:{path}")))
     }
 
     async fn get_range(
@@ -798,6 +906,19 @@ impl Repo for RemoteRepository {
     async fn upload(&self, bytes: Bytes, opts: &ObjectOptions) -> Result<Entry> {
         let req =
             with_object_headers(self.client.http.post(self.url(&["uploads"])), opts).body(bytes);
+        let v: Value = self
+            .client
+            .send(req)
+            .await?
+            .json()
+            .await
+            .map_err(|e| transport(&e))?;
+        parse(v["entry"].clone(), "entry")
+    }
+
+    async fn upload_stream(&self, body: UploadStream, opts: &ObjectOptions) -> Result<Entry> {
+        let req = with_object_headers(self.client.http.post(self.url(&["uploads"])), opts)
+            .body(reqwest::Body::wrap_stream(body));
         let v: Value = self
             .client
             .send(req)

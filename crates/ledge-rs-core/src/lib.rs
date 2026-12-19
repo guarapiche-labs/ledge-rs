@@ -27,7 +27,7 @@ pub mod signing;
 pub mod store;
 pub mod tree;
 
-pub use api::Repo;
+pub use api::{ByteStream, Repo, UploadStream};
 pub use catalog::Catalog;
 pub use entry::Entry;
 pub use error::{Error, Result};

@@ -188,7 +188,7 @@ A ledge feature, separate from GitHub's own branch protection on this repository
 
 ## Public APIs: one interface, two backends
 
-- **Rust:** a new `ledge-rs-client` crate provides `Client` (HTTP) and `RemoteRepository`, with the same method names and types as `ledge_rs_core::Repository`. A shared async trait `ledge_rs_core::api::Repo` is implemented by both, so integrations can be generic over it.
+- **Rust:** a new `ledge-rs-client` crate provides `Client` (HTTP) and `RemoteRepository`, with the same method names and types as `ledge_rs_core::Repository`. A shared async trait `ledge_rs_core::api::Repo` is implemented by both, so integrations can be generic over it. Object bytes can be read and written whole (`get`, `get_range`, `put`, `upload`) or **streamed** in constant memory (`read_stream`, `read_range`, `put_stream`, `upload_stream`; #146). The HTTP backend's streaming reads take the entry from `stat`, then check the `GET` response's `ETag` against it (and send `If-Range` for ranges), retrying if the object changed in between, so the entry always describes the bytes streamed. Large or unknown-size objects (the UI's download, `ledge put`/`cat`) always use the streaming methods.
 - **Python:** `ledgers.Repository.connect(url, repo, token=None)` returns the same `Repository` class as `.s3()`, `.local()` and `.in_memory()`, backed by the HTTP client. Same methods, same exceptions. The token defaults to `LEDGE_TOKEN`, or to a projected service-account token file when `LEDGE_TOKEN_FILE` is set.
 - **CLI:** `--repo https://ledge.example.com/my-repo` (or `LEDGE_REPO`) selects the HTTP backend.
 

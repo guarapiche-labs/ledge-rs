@@ -18,6 +18,11 @@ use crate::repo::{
 };
 use crate::tree::Change;
 
+/// Object bytes as a stream (constant memory for any object size).
+pub type ByteStream = futures::stream::BoxStream<'static, Result<Bytes>>;
+/// A body to upload, as a stream.
+pub type UploadStream = futures::stream::BoxStream<'static, std::io::Result<Bytes>>;
+
 /// Git-style operations on one repository. `author`, where present, is
 /// recorded on the commit created (the committer is the caller's identity).
 #[async_trait]
@@ -61,6 +66,14 @@ pub trait Repo: Send + Sync + std::fmt::Debug {
         bytes: Bytes,
         opts: &ObjectOptions,
     ) -> Result<Entry>;
+    /// Like [`Repo::put`], from a byte stream (constant memory for any size).
+    async fn put_stream(
+        &self,
+        branch: &str,
+        path: &str,
+        body: UploadStream,
+        opts: &ObjectOptions,
+    ) -> Result<Entry>;
     /// Delete a path on a branch (uncommitted).
     async fn delete(&self, branch: &str, path: &str) -> Result<()>;
     /// Bytes at `reference:path`, or `None`.
@@ -74,6 +87,20 @@ pub trait Repo: Send + Sync + std::fmt::Debug {
         path: &str,
         range: crate::ByteRange,
     ) -> Result<Option<Bytes>>;
+    /// Entry and a stream of the bytes at `reference:path`, or `None`.
+    /// Memory use is constant for any object size; prefer this over
+    /// [`Repo::get`] when the object may be large.
+    async fn read_stream(&self, reference: &str, path: &str)
+    -> Result<Option<(Entry, ByteStream)>>;
+    /// Entry, the resolved range, and a stream of the bytes `range` of
+    /// `reference:path`, or `None` if there is no such object. A range outside
+    /// the object is [`Error::RangeNotSatisfiable`](crate::Error::RangeNotSatisfiable).
+    async fn read_range(
+        &self,
+        reference: &str,
+        path: &str,
+        range: crate::ByteRange,
+    ) -> Result<Option<(Entry, std::ops::Range<u64>, ByteStream)>>;
     /// Entry at `reference:path`, or `None`.
     async fn stat(&self, reference: &str, path: &str) -> Result<Option<Entry>>;
     /// Entries under `prefix` (branches include uncommitted changes).
@@ -108,6 +135,8 @@ pub trait Repo: Send + Sync + std::fmt::Debug {
     ) -> Result<CommitId>;
     /// Upload bytes for a later [`Repo::commit_changes`].
     async fn upload(&self, bytes: Bytes, opts: &ObjectOptions) -> Result<Entry>;
+    /// Like [`Repo::upload`], from a byte stream (constant memory for any size).
+    async fn upload_stream(&self, body: UploadStream, opts: &ObjectOptions) -> Result<Entry>;
     /// Commit entries directly, bypassing staging.
     async fn commit_changes(
         &self,
@@ -209,6 +238,15 @@ impl Repo for Repository {
     ) -> Result<Entry> {
         Repository::put_with(self, branch, path, bytes, opts).await
     }
+    async fn put_stream(
+        &self,
+        branch: &str,
+        path: &str,
+        body: UploadStream,
+        opts: &ObjectOptions,
+    ) -> Result<Entry> {
+        Repository::put_stream(self, branch, path, body, opts).await
+    }
     async fn delete(&self, branch: &str, path: &str) -> Result<()> {
         Repository::delete(self, branch, path).await
     }
@@ -222,6 +260,21 @@ impl Repo for Repository {
         range: crate::ByteRange,
     ) -> Result<Option<Bytes>> {
         Repository::get_range(self, reference, path, range).await
+    }
+    async fn read_stream(
+        &self,
+        reference: &str,
+        path: &str,
+    ) -> Result<Option<(Entry, ByteStream)>> {
+        Repository::read_stream(self, reference, path).await
+    }
+    async fn read_range(
+        &self,
+        reference: &str,
+        path: &str,
+        range: crate::ByteRange,
+    ) -> Result<Option<(Entry, std::ops::Range<u64>, ByteStream)>> {
+        Repository::read_range(self, reference, path, range).await
     }
     async fn stat(&self, reference: &str, path: &str) -> Result<Option<Entry>> {
         Repository::stat(self, reference, path).await
@@ -266,6 +319,9 @@ impl Repo for Repository {
     }
     async fn upload(&self, bytes: Bytes, opts: &ObjectOptions) -> Result<Entry> {
         Repository::upload_with(self, bytes, opts).await
+    }
+    async fn upload_stream(&self, body: UploadStream, opts: &ObjectOptions) -> Result<Entry> {
+        Repository::upload_stream(self, body, opts).await
     }
     async fn commit_changes(
         &self,

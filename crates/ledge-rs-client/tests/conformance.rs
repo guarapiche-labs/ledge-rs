@@ -10,7 +10,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use ledge_rs_client::{Client, Credentials};
 use ledge_rs_core::{
-    CopyOptions, DataCheck, Error, FsckOptions, GcOptions, MergeOptions, MergeStrategy,
+    ByteRange, CopyOptions, DataCheck, Error, FsckOptions, GcOptions, MergeOptions, MergeStrategy,
     ObjectOptions, Repo, RepoOptions, Repository, ResetScope, TreeConfig,
 };
 use ledge_rs_server::identity::{AuthMode, Authenticator};
@@ -351,6 +351,102 @@ async fn suite(r: Arc<dyn Repo>) {
     assert!(check.commits > 0 && check.data_verified > 0);
     let sigs = r.verify_signatures("main").await.unwrap();
     assert!(sigs.is_clean() && sigs.commits > 1, "{sigs:?}");
+
+    streaming(&*r).await;
+}
+
+/// Streaming reads and writes (#146): a body above the 8 MiB single-PUT
+/// limit (multipart), sent in chunks, read back whole and by range.
+async fn streaming(r: &dyn Repo) {
+    use futures::{StreamExt as _, TryStreamExt as _};
+
+    async fn collect(s: ledge_rs_core::ByteStream) -> Vec<u8> {
+        s.try_fold(Vec::new(), |mut v, c| async move {
+            v.extend_from_slice(&c);
+            Ok(v)
+        })
+        .await
+        .unwrap()
+    }
+    let data: Vec<u8> = (0..(9u32 << 20)).map(|i| (i % 251) as u8).collect();
+    let chunks: Vec<std::io::Result<Bytes>> = data
+        .chunks(1 << 20)
+        .map(|c| Ok(Bytes::copy_from_slice(c)))
+        .collect();
+    r.create_branch("stream", "main").await.unwrap();
+    let opts = ObjectOptions {
+        content_type: Some("application/x-test".into()),
+        metadata: BTreeMap::new(),
+    };
+    let e = r
+        .put_stream(
+            "stream",
+            "big.bin",
+            futures::stream::iter(chunks).boxed(),
+            &opts,
+        )
+        .await
+        .unwrap();
+    assert_eq!(e.size, data.len() as u64);
+    assert_eq!(e.checksum, blake3::hash(&data).to_hex().to_string());
+
+    let (got, s) = r.read_stream("stream", "big.bin").await.unwrap().unwrap();
+    assert_eq!(got, e);
+    assert_eq!(collect(s).await, data);
+    assert!(r.read_stream("stream", "nope").await.unwrap().is_none());
+
+    let (got, range, s) = r
+        .read_range(
+            "stream",
+            "big.bin",
+            ByteRange::Bounded { start: 10, end: 20 },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((got, range.clone()), (e.clone(), 10..20));
+    assert_eq!(collect(s).await, &data[10..20]);
+    let (_, range, s) = r
+        .read_range("stream", "big.bin", ByteRange::Suffix(5))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(range, data.len() as u64 - 5..data.len() as u64);
+    assert_eq!(collect(s).await, &data[data.len() - 5..]);
+    assert!(matches!(
+        r.read_range("stream", "big.bin", ByteRange::From(data.len() as u64))
+            .await
+            .err(),
+        Some(Error::RangeNotSatisfiable { size }) if size == data.len() as u64
+    ));
+    assert!(
+        r.read_range("stream", "nope", ByteRange::From(0))
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let up = r
+        .upload_stream(
+            futures::stream::iter([Ok(b("up")), Ok(b("load"))]).boxed(),
+            &ObjectOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(up.size, 6);
+    r.commit_changes(
+        "stream",
+        BTreeMap::from([("up.txt".into(), Some(up))]),
+        "streamed upload",
+        BTreeMap::new(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        r.get("stream", "up.txt").await.unwrap().unwrap(),
+        b("upload")
+    );
 }
 
 #[tokio::test]

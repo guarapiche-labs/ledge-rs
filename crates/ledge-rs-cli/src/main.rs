@@ -786,18 +786,16 @@ async fn run(cli: Cli) -> Result<(), Failure> {
             content_type,
             metadata,
         } => {
-            let bytes = if source.as_os_str() == "-" {
-                let mut buf = Vec::new();
-                tokio::io::stdin().read_to_end(&mut buf).await?;
-                buf
+            let body = if source.as_os_str() == "-" {
+                reader_stream(tokio::io::stdin())
             } else {
-                tokio::fs::read(&source).await?
+                reader_stream(tokio::fs::File::open(&source).await?)
             };
             let o = ObjectOptions {
                 content_type,
                 metadata: metadata.into_iter().collect(),
             };
-            let e = r.put(&branch, &path, Bytes::from(bytes), &o).await?;
+            let e = r.put_stream(&branch, &path, body, &o).await?;
             if json_out {
                 println!(
                     "{}",
@@ -806,12 +804,14 @@ async fn run(cli: Cli) -> Result<(), Failure> {
             }
         }
         Cmd::Cat { reference, path } => {
-            let data = r
-                .get(&reference, &path)
+            let (_, mut stream) = r
+                .read_stream(&reference, &path)
                 .await?
                 .ok_or_else(|| Error::NotFound(format!("{reference}:{path}")))?;
             let mut out = tokio::io::stdout();
-            out.write_all(&data).await?;
+            while let Some(chunk) = futures::TryStreamExt::try_next(&mut stream).await? {
+                out.write_all(&chunk).await?;
+            }
             out.flush().await?;
         }
         Cmd::Stat { reference, path } => {
@@ -1214,4 +1214,23 @@ async fn run(cli: Cli) -> Result<(), Failure> {
         }
     }
     Ok(())
+}
+
+/// Read `r` as a stream of chunks (constant memory, for `ledge put`).
+fn reader_stream<R>(r: R) -> ledge_rs_core::UploadStream
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
+    use futures::StreamExt as _;
+    const CHUNK: usize = 1 << 20;
+    futures::stream::try_unfold(r, |mut r| async move {
+        let mut buf = vec![0u8; CHUNK];
+        let n = r.read(&mut buf).await?;
+        if n == 0 {
+            return Ok(None);
+        }
+        buf.truncate(n);
+        Ok(Some((Bytes::from(buf), r)))
+    })
+    .boxed()
 }
