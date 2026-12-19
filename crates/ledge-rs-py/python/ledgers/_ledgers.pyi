@@ -38,6 +38,17 @@ class ObjectStat(TypedDict):
     metadata: dict[str, str]
     address: str
 
+class ListEntry(TypedDict, total=False):
+    """`list(..., detail=True)`: directories have only `path` and `type`."""
+
+    path: str
+    type: Literal["file", "directory"]
+    size: int
+    checksum: str
+    content_type: str | None
+    mtime_ms: int
+    metadata: dict[str, str]
+
 class FsckProblem(TypedDict):
     kind: str
     key: str
@@ -181,7 +192,14 @@ class Repository:
     def move(self, branch: str, src: str, dst: str, *, recursive: bool = False) -> int: ...
     def get(self, reference: str, path: str, start: int | None = None, end: int | None = None) -> bytes | None:
         """`get(ref, path)[start:end]`, fetching only that range; a negative `start` alone counts from the end."""
-    def list(self, reference: str, prefix: str = "", *, recursive: bool = True) -> list[str]: ...
+    @overload
+    def list(
+        self, reference: str, prefix: str = "", *, recursive: bool = True, detail: Literal[False] = False
+    ) -> list[str]: ...
+    @overload
+    def list(
+        self, reference: str, prefix: str = "", *, recursive: bool = True, detail: Literal[True]
+    ) -> list[ListEntry]: ...
     def commit(
         self, branch: str, message: str, metadata: dict[str, str] | None = None, *, author: str | None = None
     ) -> str: ...

@@ -24,7 +24,7 @@ use object_store::memory::InMemory;
 use pyo3::create_exception;
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict};
+use pyo3::types::{PyBytes, PyDict, PyList};
 
 create_exception!(
     ledgers,
@@ -677,37 +677,64 @@ impl Repository {
 
     /// Paths under `prefix` on `reference`, sorted. With `recursive=False`,
     /// only the directory `prefix`: its files and its sub-directories (which
-    /// end in `/`).
-    #[pyo3(signature = (reference, prefix = "", *, recursive = true))]
-    fn list(
+    /// end in `/`). With `detail=True`, dicts instead of paths: `path`,
+    /// `type` (`"file"` or `"directory"`) and, for files, `size`,
+    /// `checksum`, `content_type`, `mtime_ms` and `metadata`.
+    #[pyo3(signature = (reference, prefix = "", *, recursive = true, detail = false))]
+    fn list<'py>(
         &self,
-        py: Python<'_>,
+        py: Python<'py>,
         reference: &str,
         prefix: &str,
         recursive: bool,
-    ) -> PyResult<Vec<String>> {
+        detail: bool,
+    ) -> PyResult<Bound<'py, PyList>> {
+        let (mut files, mut dirs) = (Vec::new(), Vec::new());
         if recursive {
-            return Ok(block(py, self.inner.list(reference, prefix))?
-                .into_iter()
-                .map(|(p, _)| p)
-                .collect());
-        }
-        let mut out = Vec::new();
-        let mut after: Option<String> = None;
-        loop {
-            let page = block(
-                py,
-                self.inner
-                    .list_dir(reference, prefix, after.as_deref(), 1000),
-            )?;
-            out.extend(page.entries.into_iter().map(|(p, _)| p));
-            out.extend(page.prefixes);
-            match page.next {
-                Some(n) => after = Some(n),
-                None => break,
+            files = block(py, self.inner.list(reference, prefix))?;
+        } else {
+            let mut after: Option<String> = None;
+            loop {
+                let page = block(
+                    py,
+                    self.inner
+                        .list_dir(reference, prefix, after.as_deref(), 1000),
+                )?;
+                files.extend(page.entries);
+                dirs.extend(page.prefixes);
+                match page.next {
+                    Some(n) => after = Some(n),
+                    None => break,
+                }
             }
         }
-        out.sort();
+        let mut items: Vec<(String, Option<core::Entry>)> = files
+            .into_iter()
+            .map(|(p, e)| (p, Some(e)))
+            .chain(dirs.into_iter().map(|d| (d, None)))
+            .collect();
+        items.sort_by(|a, b| a.0.cmp(&b.0));
+        let out = PyList::empty(py);
+        for (path, entry) in items {
+            if !detail {
+                out.append(path)?;
+                continue;
+            }
+            let d = PyDict::new(py);
+            d.set_item("path", &path)?;
+            match entry {
+                Some(e) => {
+                    d.set_item("type", "file")?;
+                    d.set_item("size", e.size)?;
+                    d.set_item("checksum", e.checksum)?;
+                    d.set_item("content_type", e.content_type)?;
+                    d.set_item("mtime_ms", e.mtime_ms)?;
+                    d.set_item("metadata", e.metadata)?;
+                }
+                None => d.set_item("type", "directory")?,
+            }
+            out.append(d)?;
+        }
         Ok(out)
     }
 

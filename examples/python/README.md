@@ -30,3 +30,12 @@ ledge-server --storage ./demo-lake --auth none   # or the full service (API + UI
 
 In the UI, open **silver → Compare** to see the same row-level diff, or **SQL** to
 query `customers` and `regions` at any branch or commit.
+
+## `fsspec_example.py`: `ledge://` paths in pandas and Polars
+
+A pipeline step that reads `ledge://silver/main/customers.csv` with pandas, writes a Parquet file to a run branch with `to_parquet("ledge://silver/run-1/...")`, commits, reads it back with Polars at the run branch, and merges. The filesystem is `ledgers.fs.LedgeFileSystem` ([design 0010](../../docs/design/0010-fsspec.md)).
+
+```sh
+uv sync --project crates/ledge-rs-py --extra demo --extra fsspec --group interop   # + fsspec, pandas, pyarrow
+uv run --project crates/ledge-rs-py python examples/python/fsspec_example.py
+```

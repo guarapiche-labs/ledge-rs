@@ -133,7 +133,7 @@ jobs:
       - name: Python bindings, Rust <-> Python round trip, demo
         working-directory: crates/ledge-rs-py
         run: |
-          uv sync --locked --python 3.12 --extra demo
+          uv sync --locked --python 3.12 --extra demo --extra fsspec --group interop
           uv run --no-sync pytest -q -rs tests
           uv run --no-sync marimo check ../../examples/python/demo.py
       - name: Object store logs on failure

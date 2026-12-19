@@ -106,6 +106,22 @@ ledge-server --storage ./demo-lake --auth on \
 
 The Helm chart serves the same UI at `/ui`. See [deploying.md](deploying.md): install, `kubectl port-forward svc/ledge 8080:8080`, then sign in with the bootstrap admin's key. Set `LEDGE_SESSION_KEY` (the same value on every replica) so UI sessions survive restarts.
 
+## 6. Optional: `ledge://` paths in pandas and Polars
+
+With the `fsspec` extra, Python data tools read and write ledge paths directly: `ledge://<repo>/<ref>/<path>`.
+
+```sh
+uv sync --project crates/ledge-rs-py --extra demo --extra fsspec --group interop   # + fsspec, pandas, pyarrow
+uv run --project crates/ledge-rs-py python
+```
+```python
+import pandas as pd
+opts = {"location": "./demo-lake"}          # or "http://127.0.0.1:8080" with access_key_id=…, secret=…
+df = pd.read_csv("ledge://silver/main~1/customers.csv", storage_options=opts)   # any ref
+```
+
+Writes go to a branch and stay uncommitted until `fsspec.filesystem("ledge", **opts).commit("ledge://silver/<branch>", "message")`. [examples/python/fsspec_example.py](../examples/python/fsspec_example.py) walks through a full run branch.
+
 ## Troubleshooting
 
 | Symptom | Fix |
