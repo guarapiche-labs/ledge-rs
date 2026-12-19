@@ -24,7 +24,7 @@ pub fn validate_repo_name(name: &str) -> Result<(), Error> {
         Ok(())
     } else {
         Err(Error::Invalid {
-            what: "repository name ([a-z0-9-], 3-63 chars)",
+            what: "repository name ([a-z0-9-], 3-63 chars)".into(),
             value: name.to_owned(),
         })
     }

@@ -67,7 +67,7 @@ impl std::str::FromStr for Role {
             "maintainer" => Ok(Role::Maintainer),
             "admin" => Ok(Role::Admin),
             other => Err(Error::Invalid {
-                what: "role (reader, writer, maintainer, admin)",
+                what: "role (reader, writer, maintainer, admin)".into(),
                 value: other.to_owned(),
             }),
         }
@@ -153,7 +153,7 @@ fn validate_scope(scope: &str) -> Result<(), Error> {
         Ok(())
     } else {
         Err(Error::Invalid {
-            what: "scope (`*` or a repository-name glob: [a-z0-9-*?])",
+            what: "scope (`*` or a repository-name glob: [a-z0-9-*?])".into(),
             value: scope.to_owned(),
         })
     }
@@ -277,7 +277,7 @@ impl Access {
         validate_scope(scope)?;
         if subject.name.is_empty() || subject.name.len() > 256 {
             return Err(Error::Invalid {
-                what: "subject name (1-256 chars)",
+                what: "subject name (1-256 chars)".into(),
                 value: subject.name,
             });
         }

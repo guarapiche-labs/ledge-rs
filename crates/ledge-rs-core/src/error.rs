@@ -1,5 +1,7 @@
 //! Error type for ledge-rs-core.
 
+use std::borrow::Cow;
+
 use thiserror::Error;
 
 /// Result alias used throughout the crate.
@@ -38,7 +40,7 @@ pub enum Error {
     #[error("invalid {what}: {value:?}")]
     Invalid {
         /// Kind of argument.
-        what: &'static str,
+        what: Cow<'static, str>,
         /// The rejected value.
         value: String,
     },
@@ -105,7 +107,7 @@ impl Error {
 
     pub(crate) fn invalid(what: &'static str, value: impl Into<String>) -> Self {
         Self::Invalid {
-            what,
+            what: what.into(),
             value: value.into(),
         }
     }

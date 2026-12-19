@@ -92,7 +92,7 @@ fn hash_secret(secret: &str) -> Result<String, Error> {
         .hash_password(secret.as_bytes())
         .map(|h| h.to_string())
         .map_err(|e| Error::Invalid {
-            what: "secret",
+            what: "secret".into(),
             value: e.to_string(),
         })
 }
@@ -116,7 +116,7 @@ pub fn validate_principal_name(name: &str) -> Result<(), Error> {
         Ok(())
     } else {
         Err(Error::Invalid {
-            what: "principal name ([a-z0-9-], 2-63 chars)",
+            what: "principal name ([a-z0-9-], 2-63 chars)".into(),
             value: name.to_owned(),
         })
     }
@@ -127,7 +127,7 @@ fn validate_key_id(id: &str) -> Result<(), Error> {
         Ok(())
     } else {
         Err(Error::Invalid {
-            what: "access key id ([A-Za-z0-9], 16-64 chars)",
+            what: "access key id ([A-Za-z0-9], 16-64 chars)".into(),
             value: id.to_owned(),
         })
     }
@@ -370,7 +370,7 @@ impl PrincipalStore {
         validate_key_id(id)?;
         if secret.len() < 16 {
             return Err(Error::Invalid {
-                what: "bootstrap secret (at least 16 characters)",
+                what: "bootstrap secret (at least 16 characters)".into(),
                 value: "<redacted>".into(),
             });
         }

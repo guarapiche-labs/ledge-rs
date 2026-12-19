@@ -390,3 +390,58 @@ async fn remote_backend_with_access_key() {
         .unwrap();
     assert_eq!(head[0].1.committer, "admin");
 }
+
+/// The same failures read the same on both backends: the client restores the
+/// core error from the server's problem, without repeating its wording (#80).
+#[tokio::test]
+async fn error_messages_match() {
+    async fn messages(r: Arc<dyn Repo>) -> Vec<String> {
+        let none = BTreeMap::new;
+        let put = |branch: &'static str, path: &'static str| {
+            let r = r.clone();
+            async move { r.put(branch, path, b("1"), &ObjectOptions::default()).await }
+        };
+        r.create_branch("dev", "main").await.unwrap();
+        r.create_branch("clean", "main").await.unwrap();
+        r.create_branch("src", "main").await.unwrap();
+        put("src", "s").await.unwrap();
+        r.commit("src", "s", none(), None).await.unwrap();
+        put("dev", "d").await.unwrap(); // dev stays dirty
+        let errors = vec![
+            r.get("no-such-branch", "x").await.unwrap_err(),
+            r.create_branch("dev", "main").await.unwrap_err(),
+            put("main", "x").await.unwrap_err(),
+            r.commit("clean", "nothing", none(), None)
+                .await
+                .unwrap_err(),
+            r.merge("src", "dev", &MergeOptions::default(), None)
+                .await
+                .unwrap_err(),
+            r.merge("main", "clean", &MergeOptions::default(), None)
+                .await
+                .unwrap_err(),
+            r.resolve("main~9").await.unwrap_err(),
+            put("dev", "/abs").await.unwrap_err(),
+            r.create_branch("Bad Name", "main").await.unwrap_err(),
+        ];
+        errors.iter().map(ToString::to_string).collect()
+    }
+    let embedded = Repository::create(
+        Arc::new(InMemory::new()),
+        "r",
+        "main",
+        TreeConfig::default(),
+        RepoOptions::default(),
+    )
+    .await
+    .unwrap();
+    let local = messages(Arc::new(embedded)).await;
+    let url = serve(Arc::new(InMemory::new()), AuthMode::None).await;
+    let remote = Client::new(&url, Credentials::None)
+        .unwrap()
+        .create_repo("errors", "main")
+        .await
+        .unwrap();
+    let remote = messages(Arc::new(remote)).await;
+    assert_eq!(local, remote, "embedded vs remote");
+}
