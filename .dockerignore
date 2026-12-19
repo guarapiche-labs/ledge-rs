@@ -7,3 +7,8 @@ target
 .claude
 .agents
 docs
+# The image pins its toolchain through the base image (rust:1-bookworm). With
+# rust-toolchain.toml in the context, rustup auto-installs a second toolchain
+# ("stable") after `COPY . .`, without the arm64 cross target that the chef
+# stage added, so the arm64 publish failed ("can't find crate for `std`").
+rust-toolchain.toml
