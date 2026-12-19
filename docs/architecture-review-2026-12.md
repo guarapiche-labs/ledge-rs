@@ -14,16 +14,16 @@ Update the status checkboxes and PR links below as items land.
 
 | ID | Area | Finding / Work Item | Pri | Size | Issue | Target | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `AR-01` | Core, Server, Security | Replace recursive glob matching (`*` exponential backtracking CPU DoS) with one shared linear-time matcher | P1 | S | [#144](https://github.com/guarapiche-labs/ledge-rs/issues/144) | `v0.1` | - [ ] Todo |
-| `AR-02` | Core, Client, Security | Deserialize `Commit` canonically in `ledge-rs-client` and pin byte-for-byte signed-commit golden test vectors | P1 | S | [#145](https://github.com/guarapiche-labs/ledge-rs/issues/145) | `v0.1` | - [ ] Todo |
+| `AR-01` | Core, Server, Security | Replace recursive glob matching (`*` exponential backtracking CPU DoS) with one shared linear-time matcher | P1 | S | [#144](https://github.com/guarapiche-labs/ledge-rs/issues/144) | `v0.1` | - [x] Done ([#160](https://github.com/guarapiche-labs/ledge-rs/pull/160)) |
+| `AR-02` | Core, Client, Security | Deserialize `Commit` canonically in `ledge-rs-client` and pin byte-for-byte signed-commit golden test vectors | P1 | S | [#145](https://github.com/guarapiche-labs/ledge-rs/issues/145) | `v0.1` | - [x] Done ([#161](https://github.com/guarapiche-labs/ledge-rs/pull/161)) |
 | `AR-03` | Core, Server, UI | Add streaming byte I/O to `Repo` trait and fix unbounded full-file buffering in `/ui` `raw` downloads (pod OOM) | P1 | M | [#146](https://github.com/guarapiche-labs/ledge-rs/issues/146) | `v0.1` | - [ ] Todo |
-| `AR-04` | Web UI (SQL) | Extract referenced SQL tables from `sqlparser` AST instead of substring matching; surface name collisions; cap tree scan | P1 | S | [#147](https://github.com/guarapiche-labs/ledge-rs/issues/147) | `v0.1` | - [ ] Todo |
+| `AR-04` | Web UI (SQL) | Extract referenced SQL tables from `sqlparser` AST instead of substring matching; surface name collisions; cap tree scan | P1 | S | [#147](https://github.com/guarapiche-labs/ledge-rs/issues/147) | `v0.1` | - [ ] In review ([#162](https://github.com/guarapiche-labs/ledge-rs/pull/162)) |
 | `AR-05` | Core, Server | Replace isolated per-repo `.clear()` caches with a process-wide byte-bounded LRU cache across `Catalog` | P2 | M | [#148](https://github.com/guarapiche-labs/ledge-rs/issues/148) | `v0.1` | - [ ] Todo |
 | `AR-06` | Core | Two-tier hot-branch merge contention fix: per-branch local FIFO queue + group-merge commit chaining into one CAS | P2 | M | [#135](https://github.com/guarapiche-labs/ledge-rs/issues/135) | `v0.2` | - [ ] Todo |
 | `AR-07` | Core, Server | Stream `Store::list_meta` in `gc`/`fsck` and add paginated `Repo::list` / `Repo::diff` for 10M+ object lakes | P2 | M | [#149](https://github.com/guarapiche-labs/ledge-rs/issues/149) | `v0.2` | - [ ] Todo |
 | `AR-08` | Core, UI, Compat | Pull `object_store::ObjectStore` branch adapter and ranged Parquet DataFusion reads forward from `v0.3` to `v0.2` | P2 | M | [#55](https://github.com/guarapiche-labs/ledge-rs/issues/55), [#51](https://github.com/guarapiche-labs/ledge-rs/issues/51) | `v0.2` | - [x] Moved to `v0.2` |
 | `AR-09` | CLI | Feature-gate `ui` (DataFusion) and `tables` (Arrow/Parquet) in `ledge-rs-cli` for optional lean CLI builds | P2 | S | [#150](https://github.com/guarapiche-labs/ledge-rs/issues/150) | `v0.2` | - [ ] Todo |
-| `AR-10` | Core | Freeze `FORMAT = 1` contract ([ADR 0010](adr/0010-storage-format-v1.md)), add golden compatibility fixtures, remove prototype banner | P1 | S | [#154](https://github.com/guarapiche-labs/ledge-rs/issues/154) | `v0.1` | - [ ] ADR proposed |
+| `AR-10` | Core | Freeze `FORMAT = 1` contract ([ADR 0010](adr/0010-storage-format-v1.md)), add golden compatibility fixtures, remove prototype banner | P1 | S | [#154](https://github.com/guarapiche-labs/ledge-rs/issues/154) | `v0.1` | - [ ] ADR 0010 accepted ([#157](https://github.com/guarapiche-labs/ledge-rs/pull/157)); fixtures open |
 
 ### Open Design Draft Refinements
 
@@ -37,10 +37,10 @@ Update the status checkboxes and PR links below as items land.
 
 | ID | Area | Enhancement | Pri | Size | Issue | Target | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `WF-01` | Docs, Process | Split evergreen operational rules (`AGENTS.md`), concise live snapshot (`docs/status.md`), and archived session logs (`docs/sessions/`) | P2 | S | [#151](https://github.com/guarapiche-labs/ledge-rs/issues/151) | `v0.1` | - [ ] Todo |
-| `WF-02` | CI, Packaging | Expand `k8s.yml` `paths-ignore` (`crates/ledge-rs-py/**`, `examples/**`, `tools/**`, `scripts/**`) and use prebuilt `cargo-chef` binary in `Dockerfile` | P1 | S | [#114](https://github.com/guarapiche-labs/ledge-rs/issues/114) | `v0.1` | - [ ] Todo |
+| `WF-01` | Docs, Process | Split evergreen operational rules (`AGENTS.md`), concise live snapshot (`docs/status.md`), and archived session logs (`docs/sessions/`) | P2 | S | [#151](https://github.com/guarapiche-labs/ledge-rs/issues/151) | `v0.1` | - [x] Done ([#158](https://github.com/guarapiche-labs/ledge-rs/pull/158)) |
+| `WF-02` | CI, Packaging | Expand `k8s.yml` `paths-ignore` (`crates/ledge-rs-py/**`, `examples/**`, `tools/**`, `scripts/**`) and use prebuilt `cargo-chef` binary in `Dockerfile` | P1 | S | [#114](https://github.com/guarapiche-labs/ledge-rs/issues/114) | `v0.1` | - [x] Done ([#159](https://github.com/guarapiche-labs/ledge-rs/pull/159)) |
 | `WF-03` | Multi-Agent | Replace 20-PR overnight bursts with conflict-free waves of 2–4 orthogonal PRs and an explicit Architect -> Builder review gate | P1 | — | Process | Immediate | - [x] Active |
-| `WF-04` | ADR Governance | Sign auto-accepted ADR commits via GraphQL and adopt 3-tier ADR revision policy (`Design Note` / `Amendment` / `Supersedes`) | P1 | S | [#155](https://github.com/guarapiche-labs/ledge-rs/issues/155) | `v0.1` | - [ ] In review (#156) |
+| `WF-04` | ADR Governance | Sign auto-accepted ADR commits via GraphQL and adopt 3-tier ADR revision policy (`Design Note` / `Amendment` / `Supersedes`) | P1 | S | [#155](https://github.com/guarapiche-labs/ledge-rs/issues/155) | `v0.1` | - [x] Done ([#156](https://github.com/guarapiche-labs/ledge-rs/pull/156), [#157](https://github.com/guarapiche-labs/ledge-rs/pull/157)) |
 
 ---
 
