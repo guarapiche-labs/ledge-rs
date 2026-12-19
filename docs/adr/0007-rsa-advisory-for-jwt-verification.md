@@ -22,3 +22,7 @@ Ignore the advisory, scoped to that ID in `deny.toml`, with this ADR as the reas
 
 - Re-evaluate when `rsa` ships a constant-time release, or if the server ever needs RSA private keys (e.g. to sign its own tokens). Remove the ignore then.
 - Any *other* advisory still fails CI.
+
+## Amendment (2026-12-20, Proposed): Ignore removed with `rsa` 0.10
+
+`jsonwebtoken` 12 now resolves to `rsa` 0.10, which does its big-integer arithmetic with the constant-time `crypto-bigint` crate. `cargo deny check` reports that no crate in the dependency graph matches RUSTSEC-2023-0071 any more. As this ADR's consequences require, the ignore entry is removed from `deny.toml` ([#142](https://github.com/guarapiche-labs/ledge-rs/pull/142)). Any future match of this advisory fails CI again.

@@ -8,9 +8,8 @@ all-features = true
 version = 2
 yanked = "deny"
 # Each ignore needs an ADR and a reason; revisit when the upstream fix ships.
-ignore = [
-  { id = "RUSTSEC-2023-0071", reason = "ADR 0007: Marvin attack needs RSA private-key operations (decryption/signing) observed by an attacker; ledge-server only verifies JWT signatures with public keys (rsa via jsonwebtoken). Private-key use is test-only." },
-]
+# (RUSTSEC-2023-0071 was ignored under ADR 0007 until rsa 0.10; see its amendment.)
+ignore = []
 
 [licenses]
 version = 2

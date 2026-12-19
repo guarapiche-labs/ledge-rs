@@ -26,7 +26,7 @@ const AUD: &str = "ledge";
 fn rsa_key() -> &'static (EncodingKey, Jwk) {
     static KEY: OnceLock<(EncodingKey, Jwk)> = OnceLock::new();
     KEY.get_or_init(|| {
-        let private = rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap();
+        let private = <rsa::PrivateKey as rsa::Generate>::generate(); // 2048-bit default modulus
         let pem = private.to_pkcs8_pem(rsa::pkcs8::LineEnding::LF).unwrap();
         let enc = EncodingKey::from_rsa_pem(pem.as_bytes()).unwrap();
         let mut jwk = Jwk::from_encoding_key(&enc, Algorithm::RS256).unwrap();

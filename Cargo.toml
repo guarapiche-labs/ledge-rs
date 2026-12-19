@@ -57,7 +57,7 @@ debug = false
 incremental = false
 
 # RSA key generation in auth tests is very slow without optimisation.
-[profile.dev.package.num-bigint-dig]
+[profile.dev.package.crypto-bigint]
 opt-level = 3
 [profile.dev.package.rsa]
 opt-level = 3

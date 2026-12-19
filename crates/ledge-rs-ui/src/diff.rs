@@ -1,6 +1,6 @@
 //! Git-style unified diffs of text files.
 
-use maud::{Markup, html};
+use maud::{Html, html};
 use similar::{ChangeTag, TextDiff};
 
 /// Largest file rendered as text (bigger files show a summary).
@@ -26,7 +26,7 @@ pub(crate) fn stats(old: &str, new: &str) -> (usize, usize) {
 }
 
 /// A unified diff (3 lines of context) as an HTML table.
-pub(crate) fn unified(old: &str, new: &str) -> Markup {
+pub(crate) fn unified(old: &str, new: &str) -> Html {
     let d = TextDiff::from_lines(old, new);
     let groups = d.grouped_ops(3);
     html! {

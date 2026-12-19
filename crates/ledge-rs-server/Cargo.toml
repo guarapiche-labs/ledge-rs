@@ -23,11 +23,11 @@ blake3 = "1"
 bytes = "1"
 clap.workspace = true
 futures = "0.3"
-getrandom = "0.3"
+getrandom = "0.4"
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
 ledge-rs-core = { workspace = true, features = ["s3", "azure"] }
 ledge-rs-ui.workspace = true
-maud = "0.27"
+maud = "0.28"
 metrics = "0.25"
 metrics-exporter-prometheus = { version = "0.19", default-features = false }
 object_store = "0.14"
@@ -41,7 +41,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 utoipa = { version = "6.0.0", features = ["axum_extras"] }
 
 [dev-dependencies]
-rsa = { version = "0.9", features = ["getrandom"] }
+rsa = { version = "0.10", features = ["getrandom"] }
 tempfile = "3"
 
 [lints]

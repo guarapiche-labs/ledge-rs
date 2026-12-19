@@ -23,7 +23,7 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use ledge_rs_core::{Error, Repo, Result};
-use maud::{DOCTYPE, Markup, PreEscaped, html};
+use maud::{DOCTYPE, Html, html};
 
 /// Where the UI finds repositories.
 #[async_trait]
@@ -124,7 +124,7 @@ async fn stylesheet() -> Response {
 
 /// A standalone page (no sidebar), e.g. for a host's login form.
 #[must_use]
-pub fn standalone_page(title: &str, stylesheet_href: &str, body: &Markup) -> Markup {
+pub fn standalone_page(title: &str, stylesheet_href: &str, body: &Html) -> Html {
     html! {
         (DOCTYPE)
         html lang="en" {
@@ -140,7 +140,8 @@ pub fn standalone_page(title: &str, stylesheet_href: &str, body: &Markup) -> Mar
 }
 
 /// Logo: two strata and a branch.
-pub(crate) const LOGO: PreEscaped<&str> = PreEscaped(
+// XSS-SAFETY: a constant SVG literal, no user input.
+pub(crate) const LOGO: Html = Html::from_already_escaped_const(
     r##"<svg viewBox="0 0 32 32" fill="none" stroke-width="2.4" stroke-linecap="round"><path d="M4 22h24" stroke="#50e1f9"/><path d="M4 27h24" stroke="#46484b"/><path d="M9 17V5M9 11c0-3 3-5 7-5h7" stroke="#ff8f78"/><circle cx="23" cy="6" r="2.4" fill="#ff8f78" stroke="none"/></svg>"##,
 );
 
@@ -167,7 +168,7 @@ impl IntoResponse for UiError {
         let body = html! {
             (DOCTYPE)
             html lang="en" {
-                head { meta charset="utf-8"; title { "Error · ledge" } style { (PreEscaped(STYLESHEET)) } }
+                head { meta charset="utf-8"; title { "Error · ledge" } style { (Html::from_already_escaped_const(STYLESHEET)) } }
                 body { main.login {
                     h1 { (status.as_u16()) " " (status.canonical_reason().unwrap_or("")) }
                     div.notice.error { (self.0.to_string()) }

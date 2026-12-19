@@ -11,7 +11,7 @@ use axum::http::header;
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use ledge_rs_core::{Change, Commit, CommitId, Entry, Error, Repo, glob_match as glob};
-use maud::{DOCTYPE, Markup, html};
+use maud::{DOCTYPE, Html, html};
 use serde::Deserialize;
 
 use crate::sql::{self, Format, Table};
@@ -134,7 +134,7 @@ impl<'a> Page<'a> {
         self
     }
 
-    fn render(self, body: &Markup) -> Markup {
+    fn render(self, body: &Html) -> Html {
         let base = &self.ui.base;
         let item = |nav: Nav, href: String, label: &str, icon: &str| {
             html! {
@@ -230,7 +230,7 @@ impl Ui {
     }
 }
 
-fn data_table(t: &Table, row_class: &str, sign: Option<&str>) -> Markup {
+fn data_table(t: &Table, row_class: &str, sign: Option<&str>) -> Html {
     html! {
         div.scroll { table.grid.data {
             thead { tr {
@@ -255,7 +255,7 @@ fn data_table(t: &Table, row_class: &str, sign: Option<&str>) -> Markup {
 }
 
 /// Removed rows, then added rows (at most [`ROWS`] each), under one header.
-fn row_diff_table(d: &ledge_rs_tables::RowDiff) -> Result<Markup, ledge_rs_tables::Error> {
+fn row_diff_table(d: &ledge_rs_tables::RowDiff) -> Result<Html, ledge_rs_tables::Error> {
     if d.is_empty() {
         return Ok(
             html! { div.empty { "Same rows; the bytes differ (order, formatting or metadata)." } },
@@ -283,7 +283,7 @@ fn row_diff_table(d: &ledge_rs_tables::RowDiff) -> Result<Markup, ledge_rs_table
     })
 }
 
-fn commit_rows(ui: &Ui, repo: &str, commits: &[(CommitId, Commit)]) -> Markup {
+fn commit_rows(ui: &Ui, repo: &str, commits: &[(CommitId, Commit)]) -> Html {
     html! {
         table.grid {
             thead { tr { th { "Commit" } th { "Message" } th { "Author" } th { "Committer" } th { "When" } } }
@@ -348,7 +348,7 @@ async fn last_change(
     }
 }
 
-fn last_change_html(ui: &Ui, repo: &str, l: &LastChange) -> Markup {
+fn last_change_html(ui: &Ui, repo: &str, l: &LastChange) -> Html {
     match l {
         LastChange::Commit(id, c) => {
             let id = id.to_string();
@@ -365,7 +365,7 @@ fn last_change_html(ui: &Ui, repo: &str, l: &LastChange) -> Markup {
 
 // ---- repositories ------------------------------------------------------------------
 
-pub(crate) async fn home(State(ui): St, who: Who) -> UiResult<Markup> {
+pub(crate) async fn home(State(ui): St, who: Who) -> UiResult<Html> {
     let names = src(&ui, &who).repos().await?;
     let mut rows = Vec::new();
     for name in &names {
@@ -405,7 +405,7 @@ pub(crate) async fn home(State(ui): St, who: Who) -> UiResult<Markup> {
         .render(&body))
 }
 
-pub(crate) async fn repo(State(ui): St, who: Who, Path(name): Path<String>) -> UiResult<Markup> {
+pub(crate) async fn repo(State(ui): St, who: Who, Path(name): Path<String>) -> UiResult<Html> {
     let r = src(&ui, &who).repo(&name).await?;
     let default = r.default_branch().to_owned();
     let protected = r.protected_branches().await?;
@@ -481,7 +481,7 @@ pub(crate) struct RefPath {
     path: String,
 }
 
-fn ref_bar(ui: &Ui, repo: &str, branches: &[String], current: &str, action: &str) -> Markup {
+fn ref_bar(ui: &Ui, repo: &str, branches: &[String], current: &str, action: &str) -> Html {
     html! {
         form.bar method="get" action=(ui.repo_url(repo, action)) {
             label for="ref" { "Ref" }
@@ -499,7 +499,7 @@ pub(crate) async fn tree(
     who: Who,
     Path(name): Path<String>,
     Query(q): Query<RefPath>,
-) -> UiResult<Markup> {
+) -> UiResult<Html> {
     let r = src(&ui, &who).repo(&name).await?;
     let reference = q.reference.unwrap_or_else(|| r.default_branch().to_owned());
     let prefix = if q.path.is_empty() || q.path.ends_with('/') {
@@ -571,7 +571,7 @@ pub(crate) async fn tree(
 }
 
 #[cfg_attr(not(feature = "sql"), allow(clippy::unused_async))]
-async fn preview(format: Option<Format>, bytes: &Bytes) -> Markup {
+async fn preview(format: Option<Format>, bytes: &Bytes) -> Html {
     #[cfg(feature = "sql")]
     if let Some(f) = format {
         return match sql::query(
@@ -602,7 +602,7 @@ pub(crate) async fn blob(
     who: Who,
     Path(name): Path<String>,
     Query(q): Query<RefPath>,
-) -> UiResult<Markup> {
+) -> UiResult<Html> {
     let r = src(&ui, &who).repo(&name).await?;
     let reference = q.reference.unwrap_or_else(|| r.default_branch().to_owned());
     let entry = r
@@ -705,7 +705,7 @@ pub(crate) async fn log(
     who: Who,
     Path(name): Path<String>,
     Query(q): Query<LogQuery>,
-) -> UiResult<Markup> {
+) -> UiResult<Html> {
     let r = src(&ui, &who).repo(&name).await?;
     let reference = q.reference.unwrap_or_else(|| r.default_branch().to_owned());
     let limit = q.limit.unwrap_or(100).min(1000);
@@ -734,7 +734,7 @@ pub(crate) async fn history(
     who: Who,
     Path(name): Path<String>,
     Query(q): Query<RefPath>,
-) -> UiResult<Markup> {
+) -> UiResult<Html> {
     const VERSIONS: usize = 100;
     let r = src(&ui, &who).repo(&name).await?;
     let reference = q.reference.unwrap_or_else(|| r.default_branch().to_owned());
@@ -803,7 +803,7 @@ pub(crate) async fn commit(
     State(ui): St,
     who: Who,
     Path((name, id)): Path<(String, String)>,
-) -> UiResult<Markup> {
+) -> UiResult<Html> {
     let r = src(&ui, &who).repo(&name).await?;
     let cid = r.resolve(&id).await?;
     let c = r.commit_info(cid).await?;
@@ -854,7 +854,7 @@ pub(crate) async fn compare(
     who: Who,
     Path(name): Path<String>,
     Query(q): Query<CompareQuery>,
-) -> UiResult<Markup> {
+) -> UiResult<Html> {
     let r = src(&ui, &who).repo(&name).await?;
     let branches = r.branches().await?;
     let base = q.base.unwrap_or_else(|| r.default_branch().to_owned());
@@ -936,7 +936,7 @@ async fn render_changes(
     base: Option<&str>,
     head: &str,
     changes: &[Change],
-) -> Markup {
+) -> Html {
     let mut panels = Vec::new();
     let (mut plus, mut minus) = (0, 0);
     for (i, c) in changes.iter().enumerate() {
@@ -990,7 +990,7 @@ async fn render_changes(
 
 /// One file's diff: row-level for tables, unified for text, a summary
 /// otherwise. Returns (markup, (added, removed)).
-fn file_diff(path: &str, c: &Change, old: &Bytes, new: &Bytes) -> (Markup, (usize, usize)) {
+fn file_diff(path: &str, c: &Change, old: &Bytes, new: &Bytes) -> (Html, (usize, usize)) {
     if let Some(f) = sql::format_of(path) {
         let old_side = c.left.as_ref().map(|_| old.clone());
         let new_side = c.right.as_ref().map(|_| new.clone());
@@ -1090,7 +1090,7 @@ pub(crate) async fn sql(
     who: Who,
     Path(name): Path<String>,
     Query(q): Query<SqlQuery>,
-) -> UiResult<Markup> {
+) -> UiResult<Html> {
     let r = src(&ui, &who).repo(&name).await?;
     let reference = q.reference.unwrap_or_else(|| r.default_branch().to_owned());
     let (tables, catalog_truncated) =
@@ -1174,7 +1174,7 @@ fn sql_tables_panel(
     changes: &std::collections::HashMap<String, LastChange>,
     catalog_truncated: bool,
     collisions: usize,
-) -> Markup {
+) -> Html {
     html! {
         div.panel {
             div.head {

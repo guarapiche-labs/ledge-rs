@@ -339,7 +339,7 @@ struct NextQuery {
     next: Option<String>,
 }
 
-fn login_page(next: &str, error: Option<&str>) -> maud::Markup {
+fn login_page(next: &str, error: Option<&str>) -> maud::Html {
     ledge_rs_ui::standalone_page(
         "Sign in",
         &format!("{BASE}/style.css"),
@@ -363,7 +363,7 @@ fn login_page(next: &str, error: Option<&str>) -> maud::Markup {
     )
 }
 
-async fn login_form(Query(q): Query<NextQuery>) -> maud::Markup {
+async fn login_form(Query(q): Query<NextQuery>) -> maud::Html {
     login_page(&safe_next(q.next.as_deref()), None)
 }
 
