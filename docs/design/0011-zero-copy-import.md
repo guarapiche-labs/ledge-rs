@@ -82,8 +82,13 @@ Design 0004's guarantees (only ledge can write its prefix; Object Lock on write-
 ### 8. Surfaces
 
 - **CLI:** `ledge import <source>[/<prefix>] --to <branch>:<path> [--hash] [--replace] [-m message]`, printing the object count, bytes and commit id; `ledge sources list|add|remove` (admin).
-- **API:** `POST /repos/{repo}/branches/{branch}/import` `{source, prefix, path, hash, replace, message}`, which returns the commit. Large imports run longer than an HTTP request should, so the first version caps an import at a number of objects (configurable, e.g. 1 M). Beyond that, a background job API is a follow-up (open question 3).
+- **API:** Large imports (hundreds of thousands to millions of objects, especially with `--hash`) run longer than standard 60 s Ingress and reverse-proxy timeouts allow. The HTTP surface therefore avoids long synchronous `POST` calls:
+  - Small imports (up to a strict synchronous ceiling, e.g. 10,000 objects without `--hash`) may complete inline, or every server-side import runs as an **asynchronous import job** (`POST /repos/{repo}/branches/{branch}/imports` → `202 Accepted` `{job_id}`, polled via `GET .../imports/{job_id}` until `completed` with `{commit}` or `failed`), while embedded CLI runs execute directly in-process with progress output.
 - **Python:** `repo.import_objects(branch, source, prefix="", path="", *, hash=False, replace=False, message=None)`.
+
+### 9. Pre-implementation verification requirement
+
+Before writing the core import path, run a standalone verification script (analogous to `scripts/verify-conditional-writes.py` for ADR 0004) against RustFS and Azurite confirming `object_store::GetOptions { version: ... }` and version-ID extraction from `head` / `get` metadata (`DR-02` in [architecture-review-2026-12.md](../architecture-review-2026-12.md)).
 
 ## Alternatives considered
 

@@ -44,3 +44,11 @@ Constraints:
 - Losing the key doesn't break anything already stored: commits stay readable and verifiable with the public key. Leaking it lets an attacker sign. Rotate it: put the new key in `LEDGE_SIGNING_KEY_FILE` and the old public key in `LEDGE_TRUSTED_KEYS_FILE`.
 - Enabling signing on an existing repository is safe: older commits are unsigned ancestors, which the rule allows.
 - Writers that bypass the server must hold the key, or stop writing once history is signed.
+
+## Amendment (2026-12-19, Proposed): Canonical author normalization and client deserialization
+
+Because verification re-serializes the decoded `Commit` without `signature` via `serde_json` ([#145](https://github.com/guarapiche-labs/ledge-rs/issues/145)):
+
+1. **Canonical `author` normalization at creation:** Whenever a commit is created with `author.as_deref() == Some(committer.as_str())`, core normalizes `author` to `None` before signing and storing the commit. Stored JSON and decoded structs therefore agree everywhere without client-side field stripping.
+2. **Exact client deserialization:** HTTP clients (`ledge-rs-client`) deserialize `Commit` fields directly with `serde` rather than reconstructing `Commit` with fallback defaults or post-hoc `author` filtering, ensuring client-side `verify_signatures` hashes the exact bytes signed by the server.
+3. **Frozen byte vectors:** `Commit` field declaration order, `skip_serializing_if` predicates, and JSON string-escaping behavior for `format: 1` are pinned by golden byte-for-byte test vectors in `ledge-rs-core`. Any future incompatible change to commit serialization requires bumping `format` ([ADR 0010](0010-storage-format-v1.md)).

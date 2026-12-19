@@ -21,16 +21,17 @@ Update the status checkboxes and PR links below as items land.
 | `AR-05` | Core, Server | Replace isolated per-repo `.clear()` caches with a process-wide byte-bounded LRU cache across `Catalog` | P2 | M | [#148](https://github.com/guarapiche-labs/ledge-rs/issues/148) | `v0.1` | - [ ] Todo |
 | `AR-06` | Core | Two-tier hot-branch merge contention fix: per-branch local FIFO queue + group-merge commit chaining into one CAS | P2 | M | [#135](https://github.com/guarapiche-labs/ledge-rs/issues/135) | `v0.2` | - [ ] Todo |
 | `AR-07` | Core, Server | Stream `Store::list_meta` in `gc`/`fsck` and add paginated `Repo::list` / `Repo::diff` for 10M+ object lakes | P2 | M | [#149](https://github.com/guarapiche-labs/ledge-rs/issues/149) | `v0.2` | - [ ] Todo |
-| `AR-08` | Core, UI, Compat | Pull `object_store::ObjectStore` branch adapter and ranged Parquet DataFusion reads forward from `v0.3` to `v0.2` | P2 | M | [#55](https://github.com/guarapiche-labs/ledge-rs/issues/55), [#51](https://github.com/guarapiche-labs/ledge-rs/issues/51) | `v0.2` | - [ ] Todo |
+| `AR-08` | Core, UI, Compat | Pull `object_store::ObjectStore` branch adapter and ranged Parquet DataFusion reads forward from `v0.3` to `v0.2` | P2 | M | [#55](https://github.com/guarapiche-labs/ledge-rs/issues/55), [#51](https://github.com/guarapiche-labs/ledge-rs/issues/51) | `v0.2` | - [x] Moved to `v0.2` |
 | `AR-09` | CLI | Feature-gate `ui` (DataFusion) and `tables` (Arrow/Parquet) in `ledge-rs-cli` for optional lean CLI builds | P2 | S | [#150](https://github.com/guarapiche-labs/ledge-rs/issues/150) | `v0.2` | - [ ] Todo |
+| `AR-10` | Core | Freeze `FORMAT = 1` contract ([ADR 0010](adr/0010-storage-format-v1.md)), add golden compatibility fixtures, remove prototype banner | P1 | S | [#154](https://github.com/guarapiche-labs/ledge-rs/issues/154) | `v0.1` | - [ ] ADR proposed |
 
 ### Open Design Draft Refinements
 
 | ID | Design Note | Architectural Adjustment Required Before Coding | Issue | Target | Status |
 | --- | --- | --- | --- | --- | --- |
-| `DR-01` | [0012 Audit log](design/0012-audit-log.md) | Pass `{request_id, principal}` explicitly on `Repository::with_identity` (do **not** use Tokio `task_local!`); anchor replica streams or tie storage sink to Object Lock | [#31](https://github.com/guarapiche-labs/ledge-rs/issues/31) | `v0.1` (stdout) / `v0.2` (storage) | - [ ] Todo |
-| `DR-02` | [0011 Zero-copy import](design/0011-zero-copy-import.md) | Verify `object_store` versioned `GetOptions` on RustFS/Azurite first; avoid synchronous 1M-object HTTP `POST` (60 s proxy timeout) | [#100](https://github.com/guarapiche-labs/ledge-rs/issues/100) | `v0.2` | - [ ] Todo |
-| `DR-03` | [0013 `ledge login`](design/0013-cli-login.md) | Document dedicated OIDC public `client_id` requirement when sharing an IdP tenant across multiple apps | [#44](https://github.com/guarapiche-labs/ledge-rs/issues/44) | `v0.2` | - [ ] Todo |
+| `DR-01` | [0012 Audit log](design/0012-audit-log.md) | Pass `{request_id, principal}` explicitly on `Repository::with_identity` (do **not** use Tokio `task_local!`); anchor replica streams or tie storage sink to Object Lock | [#31](https://github.com/guarapiche-labs/ledge-rs/issues/31), [#153](https://github.com/guarapiche-labs/ledge-rs/issues/153) | `v0.1` (stdout) / `v0.2` (storage) | - [x] Design updated |
+| `DR-02` | [0011 Zero-copy import](design/0011-zero-copy-import.md) | Verify `object_store` versioned `GetOptions` on RustFS/Azurite first; avoid synchronous 1M-object HTTP `POST` (60 s proxy timeout) | [#100](https://github.com/guarapiche-labs/ledge-rs/issues/100) | `v0.2` | - [x] Design updated |
+| `DR-03` | [0013 `ledge login`](design/0013-cli-login.md) | Document dedicated OIDC public `client_id` requirement when sharing an IdP tenant across multiple apps | [#44](https://github.com/guarapiche-labs/ledge-rs/issues/44) | `v0.2` | - [x] Design updated |
 
 ### Workflow & Process Enhancements
 
@@ -38,7 +39,8 @@ Update the status checkboxes and PR links below as items land.
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `WF-01` | Docs, Process | Split evergreen operational rules (`AGENTS.md`), concise live snapshot (`docs/status.md`), and archived session logs (`docs/sessions/`) | P2 | S | [#151](https://github.com/guarapiche-labs/ledge-rs/issues/151) | `v0.1` | - [ ] Todo |
 | `WF-02` | CI, Packaging | Expand `k8s.yml` `paths-ignore` (`crates/ledge-rs-py/**`, `examples/**`, `tools/**`, `scripts/**`) and use prebuilt `cargo-chef` binary in `Dockerfile` | P1 | S | [#114](https://github.com/guarapiche-labs/ledge-rs/issues/114) | `v0.1` | - [ ] Todo |
-| `WF-03` | Multi-Agent | Replace 20-PR overnight bursts with conflict-free waves of 2–4 orthogonal PRs and an explicit Architect -> Builder review gate | P1 | — | Process | Immediate | - [ ] Active |
+| `WF-03` | Multi-Agent | Replace 20-PR overnight bursts with conflict-free waves of 2–4 orthogonal PRs and an explicit Architect -> Builder review gate | P1 | — | Process | Immediate | - [x] Active |
+| `WF-04` | ADR Governance | Sign auto-accepted ADR commits via GraphQL and adopt 3-tier ADR revision policy (`Design Note` / `Amendment` / `Supersedes`) | P1 | S | [#155](https://github.com/guarapiche-labs/ledge-rs/issues/155) | `v0.1` | - [ ] In review (#156) |
 
 ---
 

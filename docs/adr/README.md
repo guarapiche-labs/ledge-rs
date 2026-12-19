@@ -1,10 +1,20 @@
 # Architecture decision records
 
-**ADRs vs design notes.** An ADR records **one decision as it was made**: the context at the time, the choice, the alternatives and the consequences. It is immutable once accepted; a later change of mind is a new ADR that supersedes it. A [design note](../design/README.md) describes **how a topic works now** and is kept up to date as the project changes. Write an ADR when a choice needs to be pinned down and explained (licenses, security trade-offs, roles); keep the evolving detail in the design note.
+**ADRs vs design notes.** An ADR records **one decision as it was made**: the context at the time, the choice, the alternatives and the consequences. Its original body is immutable once accepted. A [design note](../design/README.md) describes **how a topic works now** and is kept up to date as the project changes. Write an ADR when a choice needs to be pinned down and explained (licenses, security trade-offs, roles, storage format contracts); keep the evolving detail in the design note.
 
-One file per decision: `NNNN-short-title.md`, numbered in order and never renumbered. Status is one of **Proposed**, **Accepted**, **Superseded by NNNN** or **Rejected**. To change an accepted decision, write a new ADR that supersedes it.
+## Revisiting an accepted decision (3-tier rule)
 
-Write new ADRs as `- **Status:** Proposed`, with a matching `Proposed` row below. **Don't mark them accepted by hand:** when an approver (repository variable `ADR_APPROVERS`, default `gfvioli`) approves the pull request, the [ADR status workflow](../../.github/workflows/adr-accept.yml) changes the status to `Accepted (date, approver; #PR)`, updates this table and pushes the commit to the PR. If the PR is merged first, the same commit lands on `main`.
+Never overwrite an accepted ADR's body or reset its `Accepted (...)` status back to `Proposed` (doing so erases when the original invariant took effect):
+
+1. **Implementation evolution** *(the decision holds; only mechanics change)*: update the living [design note](../design/README.md) (`docs/design/NNNN-*.md`), not `docs/adr/`.
+2. **Tightening / clarification** *(same choice, pinning an edge case or invariant)*: keep the accepted ADR's original text and status untouched, and append `## Amendment (YYYY-MM-DD, Proposed): <short title>` at the bottom. On approval, automation turns `Proposed` into `approver; #PR`.
+3. **Reversal or new cross-cutting commitment** *(overturning a choice, or introducing a major new contract)*: write a new ADR `NNNN+1` (`- **Status:** Proposed`), adding `- **Supersedes:** [MMMM](MMMM-old.md)` when it replaces an earlier ADR. On approval, automation marks `NNNN+1` `Accepted` and updates `MMMM` (and its row below) to `Superseded by [NNNN+1](...)`.
+
+## Numbering and automated acceptance
+
+One file per decision: `NNNN-short-title.md`, numbered in order and never renumbered. Status is one of **Proposed**, **Accepted**, **Superseded by NNNN** or **Rejected**.
+
+Write new ADRs as `- **Status:** Proposed`, with a matching `Proposed` row below. **Don't mark them accepted by hand:** when an approver (repository variable `ADR_APPROVERS`, default `gfvioli`) approves or directly merges the pull request, the [ADR status workflow](../../.github/workflows/adr-accept.yml) changes `Proposed` to `Accepted (date, approver; #PR)`, updates this table, and commits a GitHub-signed commit via GraphQL.
 
 | # | Decision | Status |
 | --- | --- | --- |
@@ -17,3 +27,4 @@ Write new ADRs as `- **Status:** Proposed`, with a matching `Proposed` row below
 | [0007](0007-rsa-advisory-for-jwt-verification.md) | Accept RUSTSEC-2023-0071 for JWT verification only | Accepted |
 | [0008](0008-rbac-roles-and-scopes.md) | Authorization: four fixed roles, bound at global or repository scope | Accepted |
 | [0009](0009-signed-commits.md) | Signed commits: Ed25519 signatures inside the commit, keys outside storage | Proposed |
+| [0010](0010-storage-format-v1.md) | Storage format `FORMAT = 1` contract and backward-compatibility policy | Proposed |

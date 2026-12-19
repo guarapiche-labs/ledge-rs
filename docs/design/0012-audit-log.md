@@ -24,19 +24,19 @@ JSON objects with a schema version. Three kinds:
 
 `principal` is `{name, kind, admin}`, as authenticated. Object contents and paths are not logged: a commit's paths can run to millions. The commit id points at them, and the commit is signed.
 
-**Linking core events to requests.** The server's middleware puts `{request_id, principal}` in a Tokio task-local for the duration of the request. Core gets a small hook, `RepoOptions.observer: Option<Arc<dyn RefObserver>>`, called after every successful ref compare-and-swap with `(repo, ref, before, after, op)`. The server's observer reads the task-local and emits the `ref` event. Core stays free of HTTP and auth concepts, and every ref move is covered at the one place it happens, including retries and multi-step operations.
+**Linking core events to requests (explicit `Identity`, no `task_local!`).** The server already creates a per-request repository handle via `Repository::with_identity(...)`. Attach optional audit metadata (`request_id`, principal `kind` and `admin` flag) directly to `Identity` (e.g. `Repository::with_request_context(...)`), and pass that `Identity` snapshot to `RepoOptions.observer: Option<Arc<dyn RefObserver>>` after every successful ref compare-and-swap with `(repo, ref, before, after, op, identity)`. Avoid Tokio `task_local!`: any `tokio::spawn` inside a handler or stream combinator silently drops task-locals and would lose principal attribution. Core stays free of HTTP types while every ref move carries deterministic attribution across retries and spawned tasks.
 
-### Sinks
+### Sinks and milestone split (`v0.1` vs `v0.2`)
 
-Both are configurable; at least one is always on.
+At least one sink is always on; delivery is split across `v0.1` ([#31](https://github.com/guarapiche-labs/ledge-rs/issues/31)) and `v0.2` ([#153](https://github.com/guarapiche-labs/ledge-rs/issues/153)):
 
-1. **Log (default):** one JSON line per event on the `ledge::audit` tracing target, to stdout, so the cluster's log pipeline ships it. It is cheap and needs no new storage. Its tamper resistance is the pipeline's.
-2. **Storage (opt-in, recommended with #36):** events are batched into create-only objects:
+1. **Log (default; ships in `v0.1`, closes #31):** one JSON line per event on the `ledge::audit` tracing target, to stdout, so the cluster's log pipeline ships it. It is cheap and needs no new storage. Its tamper resistance is the pipeline's.
+2. **Storage (opt-in; ships in `v0.2` under #153, recommended with #36):** events are batched into create-only objects:
    ```text
    _ledge/audit/<yyyy-mm-dd>/<replica>/<seq>.jsonl
    ```
    - **Batching:** at most one write every 5 s per replica, or every 1,000 events, whichever comes first, so the request rate never becomes a write rate.
-   - **Tamper evidence:** each batch carries a MAC keyed by the integrity secret (#112) and the hash of the previous batch of the same replica, so its stream is a **hash chain**. Deleting or editing a batch breaks the chain; adding a forged one fails the MAC. With Object Lock on `_ledge/audit/` (#36), batches can't be deleted at all during retention.
+   - **Tamper evidence and replica-stream anchoring:** each batch carries a MAC keyed by the integrity secret (#112) and the hash of the previous batch of the same replica, so its stream is a **hash chain**. To prevent an attacker with bucket write access (when Object Lock #36 is off) from deleting an entire ephemeral pod's `<replica>/` prefix undetected, active replica stream heads are also recorded in a MAC-sealed manifest (`_ledge/audit/streams.json`, updated by CAS). With Object Lock on `_ledge/audit/` (#36), batches can't be deleted at all during retention.
    - **Durability:** events wait in memory until the next flush, so a crash loses at most one batch window. `audit.storage.sync=true` writes each event before the response, trading latency for completeness. **GC never touches `_ledge/audit/`**; retention is a bucket lifecycle rule.
 
 ### Reading and verifying

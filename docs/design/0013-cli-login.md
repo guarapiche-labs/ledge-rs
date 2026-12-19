@@ -28,6 +28,8 @@ The CLI sends the **ID token** as the bearer token. ID tokens are always JWTs, w
 
 The client is a **public client**: no secret, as RFC 8628 intends for devices. It is registered in the IdP with the device grant enabled, and with refresh tokens (`offline_access`) if sessions should outlive the ID token (typically 1 h).
 
+> **Security requirement (dedicated `client_id`):** Because `ledge-server` accepts any valid ID token from a trusted issuer whose `aud` matches one of the configured `--oidc-audience` values, the CLI's `client_id` **must be registered exclusively for `ledge`**—never shared with another application in the same IdP realm or tenant. Otherwise an ID token minted for that other application would also satisfy `ledge-server`'s audience check (`docs/deploying.md` must call this out explicitly).
+
 ### 3. The flow (client crate, so Python can reuse it)
 
 1. Fetch `/api/v1/auth/oidc`, then the issuer's discovery document; it must list a `device_authorization_endpoint`.
