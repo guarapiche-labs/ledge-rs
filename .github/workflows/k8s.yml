@@ -60,6 +60,16 @@ jobs:
           helm template t deploy/helm/ledge --set storage=s3://b/x --set auth.bootstrapAdmin.existingSecret=adm \
             --set gc.enabled=true --set 'gc.repositories={a}' --set fsck.enabled=true --set 'fsck.repositories={a}' \
             | uv run --no-project --with pyyaml python -c 'import sys, yaml; docs = [d for d in yaml.safe_load_all(sys.stdin) if d]; sel = next(d for d in docs if d["kind"] == "Service")["spec"]["selector"]; jobs = [d["spec"]["jobTemplate"]["spec"]["template"]["metadata"]["labels"] for d in docs if d["kind"] == "CronJob"]; assert len(jobs) == 2 and all(not sel.items() <= l.items() for l in jobs), (sel, jobs)'
+          # workload identity (#34): only ledge-server's ServiceAccount is federated and
+          # only its pods carry the Azure webhook label; the CronJobs use another account
+          helm template t deploy/helm/ledge --set storage=az://c/x --set azure.account=acct \
+            --set auth.bootstrapAdmin.existingSecret=adm --set workloadIdentity.azure.clientId=cid \
+            --set workloadIdentity.aws.roleArn=arn:aws:iam::1:role/ledge \
+            --set gc.enabled=true --set 'gc.repositories={a}' --set fsck.enabled=true --set 'fsck.repositories={a}' \
+            | tee /tmp/wi.yaml | /tmp/kc/kubeconform -strict -summary -kubernetes-version 1.33.0
+          uv run --no-project --with pyyaml python -c 'import yaml; docs = [d for d in yaml.safe_load_all(open("/tmp/wi.yaml")) if d]; sas = {d["metadata"]["name"]: d["metadata"].get("annotations", {}) for d in docs if d["kind"] == "ServiceAccount"}; dep = next(d for d in docs if d["kind"] == "Deployment")["spec"]["template"]; jobs = [d["spec"]["jobTemplate"]["spec"]["template"] for d in docs if d["kind"] == "CronJob"]; fed = dep["spec"]["serviceAccountName"]; assert sas[fed]["azure.workload.identity/client-id"] == "cid" and sas[fed]["eks.amazonaws.com/role-arn"].endswith("role/ledge"), sas; assert dep["metadata"]["labels"]["azure.workload.identity/use"] == "true"; assert len(jobs) == 2 and all(j["spec"]["serviceAccountName"] != fed and not sas[j["spec"]["serviceAccountName"]] and "azure.workload.identity/use" not in j["metadata"]["labels"] for j in jobs), jobs'
+          ! helm template t deploy/helm/ledge --set storage=s3://b/x --set serviceAccount.create=false \
+            --set workloadIdentity.aws.roleArn=x 2>/dev/null
           # misconfigurations must be refused
           ! helm template t deploy/helm/ledge 2>/dev/null
           ! helm template t deploy/helm/ledge --set storage=s3://b/x 2>/dev/null

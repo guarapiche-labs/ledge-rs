@@ -41,7 +41,7 @@ ledge works the same at every level: it takes a location (`s3://bucket/prefix` o
 - [ ] **SSE-KMS** with a customer-managed key whose **key policy** allows only ledge's role (and the break-glass role) to use it.
 - [ ] **Versioning** on, with a lifecycle rule that keeps noncurrent versions for your recovery window (e.g. 30 days).
 - [ ] An **SCP** (AWS Organizations) that stops anyone except break-glass from changing the bucket policy, Object Lock, lifecycle or the key policy.
-- [ ] Ledge's role is **only assumable by ledge's Kubernetes ServiceAccount** (IRSA trust condition on `sub`, or EKS Pod Identity association).
+- [ ] Ledge's role is **only assumable by ledge's Kubernetes ServiceAccount** (IRSA trust condition on `sub`, or EKS Pod Identity association; chart values in [deploying.md](deploying.md#workload-identity)).
 - [ ] **Cross-account replication** to a backup bucket in another account.
 - [ ] **CloudTrail data events** for the bucket, alerting on any principal other than ledge's role.
 

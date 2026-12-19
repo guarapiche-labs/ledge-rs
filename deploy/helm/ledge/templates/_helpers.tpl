@@ -43,6 +43,30 @@ app.kubernetes.io/component: {{ .component }}
 {{- end -}}
 {{- end -}}
 
+{{/* ServiceAccount annotations: serviceAccount.annotations plus workload identity. */}}
+{{- define "ledge.serviceAccountAnnotations" -}}
+{{- $a := deepCopy (.Values.serviceAccount.annotations | default dict) -}}
+{{- with .Values.workloadIdentity.aws.roleArn }}
+{{- $_ := set $a "eks.amazonaws.com/role-arn" . -}}
+{{- end }}
+{{- with .Values.workloadIdentity.azure.clientId }}
+{{- $_ := set $a "azure.workload.identity/client-id" . -}}
+{{- end }}
+{{- with .Values.workloadIdentity.azure.tenantId }}
+{{- $_ := set $a "azure.workload.identity/tenant-id" . -}}
+{{- end }}
+{{- toYaml $a -}}
+{{- end -}}
+
+{{/* ServiceAccount of the CronJobs: never the federated one. */}}
+{{- define "ledge.jobsServiceAccountName" -}}
+{{- if .Values.serviceAccount.create -}}
+{{ include "ledge.fullname" . }}-jobs
+{{- else -}}
+{{- default "default" .Values.serviceAccount.name -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "ledge.image" -}}
 {{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}
 {{- end -}}

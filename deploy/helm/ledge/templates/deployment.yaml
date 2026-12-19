@@ -19,6 +19,9 @@ spec:
     metadata:
       labels:
         {{- include "ledge.selectorLabels" . | nindent 8 }}
+        {{- if .Values.workloadIdentity.azure.clientId }}
+        azure.workload.identity/use: "true"
+        {{- end }}
         {{- with .Values.podLabels }}{{ toYaml . | nindent 8 }}{{ end }}
       annotations:
         {{- if .Values.metrics.enabled }}

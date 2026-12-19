@@ -23,7 +23,7 @@ spec:
           labels: {{- include "ledge.jobLabels" (dict "ctx" . "component" "fsck") | nindent 12 }}
         spec:
           restartPolicy: Never
-          serviceAccountName: {{ include "ledge.serviceAccountName" . }}
+          serviceAccountName: {{ include "ledge.jobsServiceAccountName" . }}
           securityContext: {{- toYaml .Values.podSecurityContext | nindent 12 }}
           containers:
             {{- range .Values.fsck.repositories }}

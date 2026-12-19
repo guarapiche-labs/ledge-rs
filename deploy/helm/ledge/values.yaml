@@ -13,8 +13,8 @@ replicaCount: 2
 # (Azure Blob Storage / ADLS Gen2), or a path for single-node tests.
 storage: ""
 
-# S3 settings (standard AWS SDK environment variables). On EKS/GKE prefer
-# workload identity via serviceAccount.annotations instead of static keys.
+# S3 settings (standard AWS SDK environment variables). On EKS prefer
+# workload identity (workloadIdentity.aws below) to static keys.
 s3:
   endpoint: ""          # AWS_ENDPOINT_URL, e.g. http://rustfs:9000 for S3-compatible stores
   region: us-east-1
@@ -23,9 +23,7 @@ s3:
   existingSecret: ""
 
 # Azure settings (standard AZURE_* environment variables), for az:// storage.
-# On AKS use workload identity: annotate the ServiceAccount with
-# azure.workload.identity/client-id and set the pod label
-# azure.workload.identity/use: "true" (see docs/deploying.md).
+# On AKS prefer workload identity (workloadIdentity.azure below).
 azure:
   account: ""           # AZURE_STORAGE_ACCOUNT_NAME
   # Secret with key AZURE_STORAGE_ACCOUNT_KEY (optional; prefer workload
@@ -79,7 +77,24 @@ ingress:
 serviceAccount:
   create: true
   name: ""
-  annotations: {}       # e.g. eks.amazonaws.com/role-arn (IRSA) or azure.workload.identity/client-id
+  annotations: {}       # extra annotations; workload identity has its own values below
+
+# Workload identity: the storage credentials belong to ledge-server's
+# ServiceAccount only. The GC and fsck CronJobs talk to the server over HTTP,
+# so they run under a separate ServiceAccount that is never federated.
+# Restrict the cloud identity's trust to system:serviceaccount:<namespace>:<name>
+# (docs/deploying.md#workload-identity).
+workloadIdentity:
+  aws:
+    # IRSA: the IAM role ledge assumes (annotates the ServiceAccount).
+    # EKS Pod Identity needs no value here: associate the role with the
+    # ServiceAccount (aws eks create-pod-identity-association).
+    roleArn: ""
+  azure:
+    # Azure workload identity: the managed identity's client id (annotates
+    # the ServiceAccount and labels ledge-server's pods for the webhook).
+    clientId: ""
+    tenantId: ""        # optional; the cluster's tenant by default
 
 podAnnotations: {}
 podLabels: {}
