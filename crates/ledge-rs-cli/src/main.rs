@@ -492,6 +492,10 @@ async fn serve_ui(cli: &Cli, listen: std::net::SocketAddr) -> Result<(), Failure
         "ledge UI for {} at http://{listen}/ui (Ctrl-C to stop)",
         cli.repo
     );
+    // TCP_NODELAY, as in ledge-server (small responses otherwise stall ~40 ms)
+    let listener = axum::serve::ListenerExt::tap_io(listener, |tcp| {
+        let _ = tcp.set_nodelay(true);
+    });
     axum::serve(listener, app)
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;

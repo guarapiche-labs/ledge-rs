@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::routing::get;
+use axum::serve::ListenerExt as _;
 use clap::{Parser, ValueEnum};
 use ledge_rs_server::identity::{AuthMode, Authenticator};
 use ledge_rs_server::oidc::{Oidc, OidcConfig};
@@ -213,6 +214,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ui::UiConfig::new(args.session_key.as_deref(), args.ui_secure_cookies),
         );
     }
+    // TCP_NODELAY: responses go out as headers plus body chunks; with Nagle
+    // on, a keep-alive client that delays its ACK stalls each small response
+    // by ~40 ms (measured: 42 ms per 4 KiB read from a local-disk store).
+    let listener = listener.tap_io(|tcp| {
+        if let Err(e) = tcp.set_nodelay(true) {
+            tracing::warn!("TCP_NODELAY: {e}");
+        }
+    });
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await?;
