@@ -21,7 +21,7 @@ git commit -s -m "feat(core): add three-way merge"
 # adds: Signed-off-by: Your Name <you@example.com>
 ```
 
-CI rejects pull requests with commits that are not signed off. `./scripts/install-hooks.sh` installs a local hook that catches this before you push.
+CI rejects pull requests with commits that are not signed off (the only exception is Dependabot's dependency-update PRs, which can't sign off). `./scripts/install-hooks.sh` installs a local hook that catches this before you push.
 
 ## Licensing of contributions
 

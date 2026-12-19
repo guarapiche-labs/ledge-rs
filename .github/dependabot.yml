@@ -1,0 +1,34 @@
+# Automated dependency updates (#62). GitHub's own Dependabot: no app to
+# install, nothing to pay. Kept deliberately quiet because every PR costs CI
+# minutes while the repository is private (#114): monthly, one grouped PR per
+# ecosystem for minor and patch updates, and majors one by one.
+# `cargo deny` (licenses, advisories) and the clean-room scan gate every PR.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule: { interval: monthly }
+    open-pull-requests-limit: 3
+    groups:
+      cargo-minor:
+        update-types: [minor, patch]
+    commit-message: { prefix: "chore(deps)" }
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: monthly }
+    open-pull-requests-limit: 2
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message: { prefix: "ci(deps)" }
+
+  # Python test and demo dependencies (uv.lock); ledgers itself has none.
+  - package-ecosystem: uv
+    directory: /crates/ledge-rs-py
+    schedule: { interval: monthly }
+    open-pull-requests-limit: 2
+    groups:
+      python:
+        patterns: ["*"]
+    commit-message: { prefix: "chore(deps)" }
