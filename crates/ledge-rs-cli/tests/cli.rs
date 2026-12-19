@@ -183,14 +183,11 @@ fn fsck_reports_damage() {
 /// the key is configured; an unsigned commit afterwards fails `ledge verify`.
 #[test]
 fn signed_commits_and_verify() {
-    // RFC 8410, section 10.3: an Ed25519 key in the PKCS#8 PEM openssl writes
+    // a throwaway key, written as PKCS#8 PEM (the format openssl writes)
     let dir = tempfile::tempdir().unwrap();
     let key = dir.path().join("signing.pem");
-    std::fs::write(
-        &key,
-        "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEINTuctv5E1hK1bbY8fdp+K06/nwoy/HU++CXqI9EdVhC\n-----END PRIVATE KEY-----\n",
-    )
-    .unwrap();
+    let pem = ledge_rs_core::signing::SigningKey::from_seed(&[42; 32]).to_pem();
+    std::fs::write(&key, pem.as_bytes()).unwrap();
     let r = Repo::new();
     let signed = |args: &[&str]| {
         Command::cargo_bin("ledge")

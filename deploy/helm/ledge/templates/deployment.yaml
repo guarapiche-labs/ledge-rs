@@ -78,7 +78,7 @@ spec:
             {{- if .Values.signing.existingSecret }}
             - {name: LEDGE_SIGNING_KEY_FILE, value: /etc/ledge/signing/{{ .Values.signing.key }}}
             {{- end }}
-            {{- if .Values.signing.trustedKeys }}
+            {{- if or .Values.signing.trustedKeys .Values.signing.trustedKeysConfigMap }}
             - {name: LEDGE_TRUSTED_KEYS_FILE, value: /etc/ledge/trusted/trusted-keys.pem}
             {{- end }}
             {{- include "ledge.s3Env" . | nindent 12 }}
@@ -91,25 +91,25 @@ spec:
             periodSeconds: 5
             failureThreshold: 3
           resources: {{- toYaml .Values.resources | nindent 12 }}
-          {{- if or .Values.signing.existingSecret .Values.signing.trustedKeys }}
+          {{- if or .Values.signing.existingSecret .Values.signing.trustedKeys .Values.signing.trustedKeysConfigMap }}
           volumeMounts:
             {{- if .Values.signing.existingSecret }}
             - {name: signing-key, mountPath: /etc/ledge/signing, readOnly: true}
             {{- end }}
-            {{- if .Values.signing.trustedKeys }}
+            {{- if or .Values.signing.trustedKeys .Values.signing.trustedKeysConfigMap }}
             - {name: trusted-keys, mountPath: /etc/ledge/trusted, readOnly: true}
             {{- end }}
           {{- end }}
-      {{- if or .Values.signing.existingSecret .Values.signing.trustedKeys }}
+      {{- if or .Values.signing.existingSecret .Values.signing.trustedKeys .Values.signing.trustedKeysConfigMap }}
       volumes:
         {{- with .Values.signing.existingSecret }}
         - name: signing-key
           # 0444: secret files are root-owned and the pod runs as 65532 (no fsGroup)
           secret: {secretName: {{ . }}, defaultMode: 0444}
         {{- end }}
-        {{- if .Values.signing.trustedKeys }}
+        {{- if or .Values.signing.trustedKeys .Values.signing.trustedKeysConfigMap }}
         - name: trusted-keys
-          configMap: {name: {{ include "ledge.fullname" . }}-trusted-keys}
+          configMap: {name: {{ .Values.signing.trustedKeysConfigMap | default (printf "%s-trusted-keys" (include "ledge.fullname" .)) }}}
         {{- end }}
       {{- end }}
       {{- with .Values.nodeSelector }}

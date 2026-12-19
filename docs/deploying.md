@@ -156,7 +156,7 @@ helm upgrade ledge … --set signing.existingSecret=ledge-signing
 
 - `ledge verify [ref]` (or `GET /api/v1/repos/{repo}/refs/{ref}/verify`) checks a history. Signed commits must verify with a trusted key, and no unsigned commit may follow a signed one. It exits with 7 on problems.
 - `GET /api/v1/signing-keys` publishes the key id and the trusted public keys (PEM), for offline checks: `LEDGE_TRUSTED_KEYS_FILE=keys.pem ledge --repo s3://… verify`.
-- **Rotation:** create a new key, put the old public key (`openssl pkey -in old.pem -pubout`) in `signing.trustedKeys`, then switch `signing.existingSecret`. Old commits keep verifying.
+- **Rotation:** create a new key, put the old **public** key (`openssl pkey -in old.pem -pubout`) in `signing.trustedKeys`, or in a ConfigMap you manage (key `trusted-keys.pem`) named by `signing.trustedKeysConfigMap`, then switch `signing.existingSecret`. Old commits keep verifying.
 - Enabling signing on an existing repository is fine: older commits are unsigned ancestors. From then on, **all writes must go through the server**. An embedded writer (CLI or Python straight on storage) without the key creates unsigned commits, which `verify` reports.
 
 ## Securing the storage

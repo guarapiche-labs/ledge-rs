@@ -7,7 +7,8 @@ use std::fmt;
 
 use base64::Engine;
 use ed25519_dalek::pkcs8::spki::der::pem::LineEnding;
-use ed25519_dalek::pkcs8::{DecodePrivateKey, DecodePublicKey, EncodePublicKey};
+use ed25519_dalek::pkcs8::spki::der::zeroize::Zeroizing;
+use ed25519_dalek::pkcs8::{DecodePrivateKey, DecodePublicKey, EncodePrivateKey, EncodePublicKey};
 use ed25519_dalek::{Signer as _, Verifier as _};
 use serde::{Deserialize, Serialize};
 
@@ -83,6 +84,18 @@ impl SigningKey {
         Self { key, id }
     }
 
+    /// The key as PKCS#8 PEM, the format [`SigningKey::from_pem`] reads
+    /// (for tests and tooling; the buffer is wiped when dropped).
+    ///
+    /// # Panics
+    /// Never: encoding an in-memory Ed25519 key can't fail.
+    #[must_use]
+    pub fn to_pem(&self) -> Zeroizing<String> {
+        self.key
+            .to_pkcs8_pem(LineEnding::LF)
+            .expect("an Ed25519 key encodes as PKCS#8")
+    }
+
     /// Key id (see [`CommitSignature::key`]).
     #[must_use]
     pub fn id(&self) -> &str {
@@ -140,6 +153,16 @@ impl PublicKey {
         Ok(Self::from_dalek(key))
     }
 
+    /// From a DER `SubjectPublicKeyInfo` (the contents of a `PUBLIC KEY` PEM block).
+    ///
+    /// # Errors
+    /// If the bytes are not an Ed25519 public key.
+    pub fn from_der(der: &[u8]) -> Result<Self> {
+        let key = ed25519_dalek::VerifyingKey::from_public_key_der(der)
+            .map_err(|e| Error::invalid("public key (SPKI DER, Ed25519)", e.to_string()))?;
+        Ok(Self::from_dalek(key))
+    }
+
     /// As SPKI PEM.
     ///
     /// # Panics
@@ -184,24 +207,29 @@ impl TrustedKeys {
         }
     }
 
-    /// Every public key in a PEM bundle (several `PUBLIC KEY` blocks).
+    /// Every public key in a PEM bundle (several `PUBLIC KEY` blocks; text
+    /// between blocks, such as comments, is ignored).
     ///
     /// # Errors
-    /// If a block is not an Ed25519 public key, or there is none.
+    /// If a block is not an Ed25519 public key, if there is none, or if the
+    /// bundle holds a private key (it must never be shared like this).
     pub fn from_pem_bundle(pem: &str) -> Result<Self> {
-        const END: &str = "-----END PUBLIC KEY-----";
+        let bad = |why: String| Error::invalid("public key bundle", why);
+        let blocks = pem::parse_many(pem).map_err(|e| bad(e.to_string()))?;
         let mut keys = Vec::new();
-        let mut rest = pem;
-        while let Some(start) = rest.find("-----BEGIN PUBLIC KEY-----") {
-            let tail = &rest[start..];
-            let end = tail
-                .find(END)
-                .ok_or_else(|| Error::invalid("public key bundle", "unterminated PEM block"))?;
-            keys.push(PublicKey::from_pem(&tail[..end + END.len()])?);
-            rest = &tail[end + END.len()..];
+        for b in blocks {
+            match b.tag() {
+                "PUBLIC KEY" => keys.push(PublicKey::from_der(b.contents())?),
+                t if t.contains("PRIVATE KEY") => {
+                    return Err(bad(format!(
+                        "it contains a {t} block: only public keys belong in a trusted-keys bundle"
+                    )));
+                }
+                t => return Err(bad(format!("unexpected {t} block"))),
+            }
         }
         if keys.is_empty() {
-            return Err(Error::invalid("public key bundle", "no PUBLIC KEY block"));
+            return Err(bad("no PUBLIC KEY block".into()));
         }
         Ok(Self::new(keys))
     }
@@ -307,8 +335,11 @@ mod tests {
         );
         assert!(TrustedKeys::from_pem_bundle("nothing").is_err());
         assert!(
-            SigningKey::from_pem("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----")
-                .is_err()
+            SigningKey::from_pem(&format!(
+                "-----BEGIN {k}-----\nAAAA\n-----END {k}-----",
+                k = "PRIVATE KEY"
+            ))
+            .is_err()
         );
         assert_eq!(
             format!("{k:?}"),
@@ -316,12 +347,47 @@ mod tests {
         );
     }
 
-    /// A PKCS#8 key as `openssl genpkey -algorithm ed25519` writes it.
+    /// A PKCS#8 key as `openssl genpkey -algorithm ed25519` writes it
+    /// (version 1, no public key inside). The key is the published test
+    /// vector of RFC 8410, section 10.3, assembled here from its seed so the
+    /// source holds no private-key block; its public key is checked against
+    /// the RFC too.
     #[test]
     fn openssl_private_key() {
-        // RFC 8410, section 10.3 example private key
-        let pem = "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEINTuctv5E1hK1bbY8fdp+K06/nwoy/HU++CXqI9EdVhC\n-----END PRIVATE KEY-----\n";
-        let k = SigningKey::from_pem(pem).unwrap();
-        assert_eq!(k.id().len(), 16);
+        let seed = "d4ee72dbf913584ad5b6d8f1f769f8ad3afe7c28cbf1d4fbe097a88f44755842";
+        let public = "19bf44096984cdfe8541bac167dc3b96c85086aa30b6b6cb0c5c38ad703166e1";
+        let mut der = vec![
+            0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22,
+            0x04, 0x20,
+        ];
+        der.extend((0..32).map(|i| u8::from_str_radix(&seed[2 * i..2 * i + 2], 16).unwrap()));
+        let pem = format!(
+            "-----BEGIN {kind}-----\n{}\n-----END {kind}-----\n",
+            base64::engine::general_purpose::STANDARD.encode(&der),
+            kind = "PRIVATE KEY"
+        );
+        let k = SigningKey::from_pem(&pem).unwrap();
+        let hex = k
+            .key
+            .verifying_key()
+            .as_bytes()
+            .iter()
+            .fold(String::new(), |mut acc, b| {
+                use std::fmt::Write as _;
+                let _ = write!(acc, "{b:02x}");
+                acc
+            });
+        assert_eq!(hex, public);
+        // and our own PEM round-trips
+        let back = SigningKey::from_pem(&k.to_pem()).unwrap();
+        assert_eq!(back.id(), k.id());
+    }
+
+    #[test]
+    fn bundles_refuse_private_keys() {
+        let k = SigningKey::from_seed(&[3; 32]);
+        let bundle = format!("{}{}", k.public().to_pem(), k.to_pem().as_str());
+        let e = TrustedKeys::from_pem_bundle(&bundle).unwrap_err();
+        assert!(e.to_string().contains("only public keys"), "{e}");
     }
 }

@@ -1,6 +1,12 @@
 {{- if .Values.signing.trustedKeys }}
+{{- if contains "PRIVATE KEY" .Values.signing.trustedKeys }}
+{{- fail "signing.trustedKeys must hold public keys only (openssl pkey -in key.pem -pubout); the private key belongs in the Secret named by signing.existingSecret" }}
+{{- end }}
+{{- if .Values.signing.trustedKeysConfigMap }}
+{{- fail "set signing.trustedKeys or signing.trustedKeysConfigMap, not both" }}
+{{- end }}
 # Public keys whose commit signatures are trusted besides the signing key's
-# own, e.g. previous keys after a rotation (ADR 0009).
+# own, e.g. previous keys after a rotation (ADR 0009). Not secret.
 apiVersion: v1
 kind: ConfigMap
 metadata:

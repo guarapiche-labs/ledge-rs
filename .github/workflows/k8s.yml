@@ -64,6 +64,9 @@ jobs:
           # misconfigurations must be refused
           ! helm template t deploy/helm/ledge 2>/dev/null
           ! helm template t deploy/helm/ledge --set storage=s3://b/x 2>/dev/null
+          # a private key must never end up in the trusted (public) keys
+          ! helm template t deploy/helm/ledge --set storage=s3://b/x \
+            --set-string 'signing.trustedKeys=-----BEGIN PRIVATE KEY-----' 2>/dev/null
 
   e2e:
     name: End-to-end on kind

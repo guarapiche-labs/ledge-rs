@@ -72,9 +72,13 @@ integrity:
 signing:
   existingSecret: ""     # Secret with the private key (PKCS#8 PEM)
   key: signing-key.pem   # its key in the Secret
-  # Further trusted public keys (PEM bundle), e.g. old keys after a rotation:
+  # Further trusted **public** keys, e.g. old keys after a rotation:
   #   openssl pkey -in old-key.pem -pubout
+  # Public keys only verify signatures, so they aren't secret; the chart
+  # refuses a bundle that contains a private key. Either inline them here
+  # (PEM bundle), or name a ConfigMap you manage with key trusted-keys.pem.
   trustedKeys: ""
+  trustedKeysConfigMap: ""
 
 logFormat: json
 extraEnv: []
