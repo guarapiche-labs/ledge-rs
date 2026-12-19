@@ -399,12 +399,11 @@ impl Repository {
     /// authenticated principal as committer.
     #[must_use]
     pub fn with_identity(&self, committer: impl Into<String>, author: Option<String>) -> Self {
+        let committer = committer.into();
+        let author = author.filter(|a| a != &committer);
         Self {
             inner: self.inner.clone(),
-            identity: Arc::new(Identity {
-                committer: committer.into(),
-                author,
-            }),
+            identity: Arc::new(Identity { committer, author }),
         }
     }
 
@@ -525,6 +524,9 @@ impl Repository {
     // ---- commits -------------------------------------------------------
 
     async fn write_commit(&self, mut c: Commit) -> Result<CommitId> {
+        if c.author.as_deref() == Some(c.committer.as_str()) {
+            c.author = None;
+        }
         if let Some(key) = &self.inner.opts.signer {
             c.signature = Some(key.sign(&c));
         }

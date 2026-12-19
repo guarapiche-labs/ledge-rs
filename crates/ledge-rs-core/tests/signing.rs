@@ -215,3 +215,112 @@ async fn forgeries_written_to_storage_are_detected() {
     );
     assert!(reader.verify_signatures("main~1").await.unwrap().is_clean());
 }
+
+#[tokio::test]
+async fn same_author_as_committer_normalizes_to_none_before_signing() {
+    let key = Arc::new(SigningKey::from_seed(&[9; 32]));
+    let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+    let r = create(&store, opts(Some(&key))).await;
+    let as_same = r.with_identity("ci-bot", Some("ci-bot".into()));
+    as_same
+        .put("main", "a", Bytes::from_static(b"1"))
+        .await
+        .unwrap();
+    let id = as_same
+        .commit("main", "run", BTreeMap::new())
+        .await
+        .unwrap();
+    let c = r.commit_info(id).await.unwrap();
+    assert_eq!(c.committer, "ci-bot");
+    assert_eq!(c.author, None);
+    let stored_json = String::from_utf8(serde_json::to_vec(&c).unwrap()).unwrap();
+    assert!(!stored_json.contains("\"author\""), "{stored_json}");
+    assert_eq!(CommitId::of(stored_json.as_bytes()), id);
+    assert!(r.verify_signatures("main").await.unwrap().is_clean());
+}
+
+/// Frozen byte-for-byte golden vectors for `FORMAT = 1` signed commits (#145).
+///
+/// Guards `Commit` field declaration order, `skip_serializing_if` predicates,
+/// UTF-8 `BTreeMap` key ordering, `serde_json` string escaping, and the
+/// `ledge-commit-v1\n` Ed25519 signature envelope against accidental drift.
+#[test]
+fn golden_format_v1_signed_commit_vectors() {
+    use ledge_rs_core::{TreeId, Verification};
+
+    let key = SigningKey::from_seed(&[0x42; 32]);
+    assert_eq!(key.id(), "fef6dfa48b073924");
+    let trusted = TrustedKeys::new([key.public()]);
+    let tree = TreeId([0x11; 32]);
+    let p1 = CommitId([0xaa; 32]);
+    let p2 = CommitId([0xbb; 32]);
+
+    // Vector 1: minimal root commit (author=None, metadata={} omitted).
+    let mut minimal = Commit {
+        format: 1,
+        parents: vec![],
+        tree,
+        generation: 1,
+        message: "Repository created".into(),
+        committer: "ledge".into(),
+        author: None,
+        time_ms: 1_700_000_000_000,
+        metadata: BTreeMap::new(),
+        signature: None,
+    };
+    let unsigned_minimal = String::from_utf8(serde_json::to_vec(&minimal).unwrap()).unwrap();
+    assert_eq!(
+        unsigned_minimal,
+        r#"{"format":1,"parents":[],"tree":"1111111111111111111111111111111111111111111111111111111111111111","generation":1,"message":"Repository created","committer":"ledge","time_ms":1700000000000}"#
+    );
+    minimal.signature = Some(key.sign(&minimal));
+    let signed_minimal = serde_json::to_vec(&minimal).unwrap();
+    assert_eq!(
+        minimal.signature.as_ref().unwrap().sig,
+        "icoegO6WToFmM1uv5ieqN-iD0hrOl7MgP_N5gZHYjhYMZUha8ul_88pE5Vb0xMsMYU-tvHGXC6MzCzNLV6gzDQ"
+    );
+    assert_eq!(
+        CommitId::of(&signed_minimal).to_string(),
+        "1737d20097cc87854a35b1a1caa4690791422f50d5629275edc8220079ecad11"
+    );
+
+    // Vector 2: merge commit with distinct author, sorted metadata, escapes, and UTF-8.
+    let mut rich = Commit {
+        format: 1,
+        parents: vec![p1, p2],
+        tree,
+        generation: 42,
+        message: "Merge \"feature\"\nline 2\\end".into(),
+        committer: "ci-runner".into(),
+        author: Some("Ada Lovelace <ada@example.com>".into()),
+        time_ms: 1_700_000_123_456,
+        metadata: BTreeMap::from([
+            ("z".into(), "tab\tbell\u{0007}".into()),
+            ("a".into(), "café 🚀".into()),
+        ]),
+        signature: None,
+    };
+    let unsigned_rich = String::from_utf8(serde_json::to_vec(&rich).unwrap()).unwrap();
+    assert_eq!(
+        unsigned_rich,
+        "{\"format\":1,\"parents\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"],\"tree\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"generation\":42,\"message\":\"Merge \\\"feature\\\"\\nline 2\\\\end\",\"committer\":\"ci-runner\",\"author\":\"Ada Lovelace <ada@example.com>\",\"time_ms\":1700000123456,\"metadata\":{\"a\":\"café 🚀\",\"z\":\"tab\\tbell\\u0007\"}}"
+    );
+    rich.signature = Some(key.sign(&rich));
+    let signed_rich = serde_json::to_vec(&rich).unwrap();
+    assert_eq!(
+        rich.signature.as_ref().unwrap().sig,
+        "RrqzYEnlIyzWTHPPzKp0Z2dGyP-ifv0W3UEc3n8AeghBI3k7ZgELuz5rbdYeSbm_k4XvBE8LKSbSPeeQEfIaDg"
+    );
+    assert_eq!(
+        CommitId::of(&signed_rich).to_string(),
+        "16b8541bd1dae69ba927f0e2ec9b6f5417b544d1bb60bc7e37ec9cfbaf628fd6"
+    );
+    assert_eq!(
+        trusted.verify(&minimal),
+        Verification::Valid("fef6dfa48b073924".into())
+    );
+    assert_eq!(
+        trusted.verify(&rich),
+        Verification::Valid("fef6dfa48b073924".into())
+    );
+}

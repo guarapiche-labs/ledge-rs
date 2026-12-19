@@ -212,35 +212,64 @@ fn str_field(v: &Value, k: &str) -> Result<String> {
         })
 }
 
+const fn default_commit_format() -> u32 {
+    1
+}
+
+#[derive(serde::Deserialize)]
+struct WireCommit {
+    id: CommitId,
+    #[serde(default = "default_commit_format")]
+    format: u32,
+    parents: Vec<CommitId>,
+    tree: ledge_rs_core::TreeId,
+    generation: u64,
+    message: String,
+    committer: String,
+    #[serde(default)]
+    author: Option<String>,
+    time_ms: i64,
+    #[serde(default)]
+    metadata: BTreeMap<String, String>,
+    #[serde(default)]
+    signature: Option<ledge_rs_core::CommitSignature>,
+}
+
 fn commit_from(v: &Value) -> Result<(CommitId, Commit)> {
-    let id: CommitId = str_field(v, "id")?.parse()?;
-    let committer = str_field(v, "committer")?;
-    let author = v["author"]
-        .as_str()
-        .filter(|a| *a != committer)
-        .map(str::to_owned);
+    let w: WireCommit = parse(v.clone(), "commit")?;
+    let author = w.author.filter(|a| a != &w.committer);
     Ok((
-        id,
+        w.id,
         Commit {
-            format: 1,
-            parents: parse(v["parents"].clone(), "parents")?,
-            tree: str_field(v, "tree")?.parse()?,
-            generation: v["generation"].as_u64().unwrap_or(0),
-            message: str_field(v, "message")?,
-            committer,
+            format: w.format,
+            parents: w.parents,
+            tree: w.tree,
+            generation: w.generation,
+            message: w.message,
+            committer: w.committer,
             author,
-            time_ms: v["time_ms"].as_i64().unwrap_or(0),
-            metadata: parse(v["metadata"].clone(), "metadata")?,
-            signature: parse(v["signature"].clone(), "signature")?,
+            time_ms: w.time_ms,
+            metadata: w.metadata,
+            signature: w.signature,
         },
     ))
 }
 
+#[derive(serde::Deserialize)]
+struct WireChange {
+    path: String,
+    #[serde(default)]
+    left: Option<Entry>,
+    #[serde(default)]
+    right: Option<Entry>,
+}
+
 fn change_from(v: &Value) -> Result<Change> {
+    let w: WireChange = parse(v.clone(), "change")?;
     Ok(Change {
-        path: str_field(v, "path")?,
-        left: parse(v["left"].clone(), "left")?,
-        right: parse(v["right"].clone(), "right")?,
+        path: w.path,
+        left: w.left,
+        right: w.right,
     })
 }
 
@@ -992,5 +1021,36 @@ mod tests {
             invalid("bad request body").to_string(),
             "invalid argument: \"bad request body\""
         );
+    }
+
+    #[test]
+    fn commit_from_requires_typed_fields_and_normalizes_same_author() {
+        let id = "11".repeat(32);
+        let tree = "22".repeat(32);
+        let ok = json!({
+            "id": id,
+            "parents": [],
+            "tree": tree,
+            "generation": 3,
+            "message": "m",
+            "committer": "ci",
+            "author": "ci",
+            "time_ms": 123,
+            "metadata": {},
+            "signature": null,
+        });
+        let (_, c) = commit_from(&ok).unwrap();
+        assert_eq!(c.format, 1);
+        assert_eq!(c.generation, 3);
+        assert_eq!(c.time_ms, 123);
+        assert_eq!(c.author, None);
+
+        let mut missing_gen = ok.clone();
+        missing_gen.as_object_mut().unwrap().remove("generation");
+        assert!(commit_from(&missing_gen).is_err());
+
+        let mut missing_time = ok;
+        missing_time.as_object_mut().unwrap().remove("time_ms");
+        assert!(commit_from(&missing_time).is_err());
     }
 }
