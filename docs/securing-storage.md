@@ -240,7 +240,7 @@ resource "aws_s3_bucket_policy" "ledge" {
 
 - **Versioning plus a noncurrent-version lifecycle rule** (above) lets you undo deletes and overwrites within the window. For ledge that includes branch refs: an attacker can move a branch, but its previous versions survive, and `ledge reset --hard <previous commit>` restores it.
 - **Cross-account replication** (S3 Replication of all objects, with delete-marker replication **off**) to a bucket in a **separate account**, ideally with its own Object Lock. A compromise of the primary account can then not erase the copy.
-- A restore runbook is tracked in #64.
+- Backups and restores (what to copy, in which order, and how to recover a moved branch, a deleted repository or a lost account): [backup-restore.md](backup-restore.md).
 
 ## 2. Immutability (planned, #36)
 
