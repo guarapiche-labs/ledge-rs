@@ -6,8 +6,14 @@
 # Dependencies are compiled in their own layer (cargo-chef), which the CI layer
 # cache keeps until Cargo.lock changes; only ledge's crates rebuild per run (#83).
 FROM --platform=$BUILDPLATFORM docker.io/library/rust:1-bookworm AS chef
+ARG BUILDARCH
 ARG TARGETARCH
 RUN set -eux; \
+    case "${BUILDARCH:-amd64}" in \
+      amd64) chef_arch=x86_64;  chef_sha=aca691abfbfbbe00d482e0ed2249eec3091b65e96a0ce92947fb5b254d48b16d ;; \
+      arm64) chef_arch=aarch64; chef_sha=cd59b90fce5fa84c4189648fec33404ec5491791eebdb812df5e7fca8336408d ;; \
+      *) echo "unsupported build arch ${BUILDARCH}" >&2; exit 1 ;; \
+    esac; \
     case "$TARGETARCH" in \
       amd64) target=x86_64-unknown-linux-gnu ;; \
       arm64) target=aarch64-unknown-linux-gnu; \
@@ -17,7 +23,10 @@ RUN set -eux; \
     esac; \
     echo "$target" > /target; \
     rustup target add "$target"; \
-    cargo install cargo-chef --locked --version 0.1.78
+    curl -fsSL "https://github.com/LukeMathWalker/cargo-chef/releases/download/v0.1.78/cargo-chef-${chef_arch}-unknown-linux-musl.tar.xz" -o /tmp/cargo-chef.tar.xz; \
+    echo "${chef_sha}  /tmp/cargo-chef.tar.xz" | sha256sum -c -; \
+    tar -xJf /tmp/cargo-chef.tar.xz --strip-components=1 -C /usr/local/cargo/bin "cargo-chef-${chef_arch}-unknown-linux-musl/cargo-chef"; \
+    rm /tmp/cargo-chef.tar.xz
 ENV CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
     CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
 WORKDIR /src
