@@ -4,7 +4,7 @@
 
 ledge-rs is a from-scratch, clean-room reinterpretation of the ideas behind [lakeFS](https://docs.lakefs.io/), started after lakeFS moved to the Business Source License in 1.87.0. It is not a fork, and it contains no lakeFS code.
 
-> **Status: pre-alpha, under construction.** Nothing here is usable yet. See [the roadmap](#roadmap).
+> **Status: pre-release, working towards v0.1.** Usable for evaluation: the core, the server, the Python and Rust clients, the CLI, the web UI and the Helm chart all work. Nothing is published to PyPI or crates.io yet (build from source; see below). From v0.1.0 the storage format is frozen ([ADR 0010](docs/adr/0010-storage-format-v1.md)). See [the roadmap](#roadmap).
 
 ## Licensing pledge
 
@@ -54,6 +54,8 @@ The full policy, including what is allowed, what is forbidden and what to do if 
 ## Quick look (prototype)
 
 **Try it:** [docs/quickstart.md](docs/quickstart.md) builds everything, runs the demo notebook (bronze/silver/gold, branch, row-level diff, approve & merge) and opens the web UI on the result.
+
+**Use it from code:** the [Python quick start](crates/ledge-rs-py/README.md) (`ledgers`: from install to a merged branch, `Catalog`, `ledge://` for pandas/Polars, errors) and the [Rust client](crates/ledge-rs-client/README.md) (`Client`, `RemoteRepository`, the `Repo` trait).
 
 ```python
 import ledgers
@@ -124,11 +126,14 @@ uv run pytest tests       # uv sync again after changing Rust code: it rebuilds 
 
 ## Roadmap
 
-1. **Milestone 1: the run-branch demo.** The core library, a Rust API and a Python wheel. Pipelines in rivers and Dagster write to a branch per run, and only successful runs merge to `main`.
-2. **Milestone 2: a minimal S3 gateway**, so S3-speaking tools such as delta-rs, Polars and DuckDB can write to a branch.
-3. **Milestone 3: a fixed subset of the REST API**, verified against a pre-1.87.0 lakeFS run as a black box.
+The milestones are on [GitHub](https://github.com/guarapiche-labs/ledge-rs/milestones), and the current state is in [docs/status.md](docs/status.md).
 
-Details are in [docs/scope.md](docs/scope.md).
+1. **v0.1, the first public release:** a frozen storage format, a memory- and DoS-hardened stateless service, a read-only web UI, and the Rust, Python and CLI clients.
+2. **v0.2, real-world data:** scale (hot-branch merges, streaming listings, compaction and GC of metadata), governance (Object Lock, audit trail in storage, pull requests and writes in the UI), ranged Parquet reads, and zero-copy import of existing data.
+3. **v0.3, ecosystem:** a minimal S3 gateway (so delta-rs, Polars and DuckDB can write to a branch), async Python, Dagster and rivers integrations.
+4. **v0.4 and later, compatibility:** a fixed subset of the lakeFS REST API, verified against a pre-1.87.0 lakeFS run as a black box; Delta and Iceberg awareness; pre-merge hooks.
+
+The original scope note is [docs/scope.md](docs/scope.md).
 
 ## Trademarks
 

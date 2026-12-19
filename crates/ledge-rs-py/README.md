@@ -1,0 +1,115 @@
+# ledgers: Git-style version control for data lakes, from Python
+
+`ledgers` is the Python package of [ledge-rs](https://github.com/guarapiche-labs/ledge-rs): branch, commit, diff and merge over object storage (local disk, S3 and S3-compatible stores, Azure Blob / ADLS Gen2), embedded in your process or through a `ledge-server`. The distribution is called `ledge-rs`; the module is `ledgers`.
+
+## Install
+
+```sh
+pip install "ledge-rs[fsspec]"     # once published (#25); the extras: fsspec, demo
+```
+
+Until the first release, build it from a checkout (needs Rust and [uv](https://docs.astral.sh/uv/)):
+
+```sh
+git clone https://github.com/guarapiche-labs/ledge-rs && cd ledge-rs
+uv sync --project crates/ledge-rs-py --extra fsspec      # builds the extension into crates/ledge-rs-py/.venv
+uv run --project crates/ledge-rs-py --no-sync python     # a Python with ledgers importable
+```
+
+## From a pipeline run to a merged branch
+
+A repository lives in a directory or bucket prefix. This one is in memory, so the example runs anywhere; `Repository.local("/data/lake", create=True)` or `Repository.s3("bucket", "lake", create=True)` work the same way.
+
+```python
+import ledgers
+
+repo = ledgers.Repository.in_memory()
+repo.set_protected_branches([])          # main is protected by default: merges only
+
+# Seed main with one file and commit.
+repo.put("main", "customers.csv", b"id,name\n1,Ada\n2,Grace\n", content_type="text/csv")
+first = repo.commit("main", "load customers", {"source": "crm"})
+
+# A pipeline run works on its own branch; nothing it writes is visible on main yet.
+repo.create_branch("run-42", "main")
+repo.put("run-42", "customers.csv", b"id,name\n1,Ada\n2,Grace\n3,Edsger\n")
+repo.put("run-42", "orders/2026-12-20.csv", b"order,customer\n7,3\n")
+print(repo.uncommitted("run-42"))        # [('customers.csv', 'changed'), ('orders/2026-12-20.csv', 'added')]
+repo.commit("run-42", "run 42: new customer and orders", author="airflow@example.com")
+
+# Review: which files changed, and which rows.
+print(repo.diff("main", "run-42"))       # [('customers.csv', 'changed'), ('orders/2026-12-20.csv', 'added')]
+rows = repo.diff_rows("main", "run-42", "customers.csv")
+print(rows.added.to_pylist())            # [{'id': 3, 'name': 'Edsger'}]
+
+# Publish: merge the run into main (atomic; fails if main has uncommitted changes).
+merged = repo.merge("run-42", "main")
+assert repo.get("main", "orders/2026-12-20.csv") == b"order,customer\n7,3\n"
+print([c["message"] for c in repo.log("main", limit=3)])
+
+# Every version stays addressable: by commit id, tag, or expression.
+repo.create_tag("v1", merged)
+assert repo.get(first, "customers.csv") == b"id,name\n1,Ada\n2,Grace\n"
+assert repo.get("main~1", "customers.csv") == repo.get(first, "customers.csv")
+repo.delete_branch("run-42")
+```
+
+## Many repositories: `Catalog`
+
+```python
+import ledgers
+
+catalog = ledgers.Catalog.in_memory()    # or .local(dir), .s3(bucket, prefix), .azure(...), .connect(url)
+sales = catalog.create_repo("sales")
+print(catalog.repos(), "sales" in catalog)
+```
+
+## Through `ledge-server`
+
+The same `Repository` API works against a server, with the server's authentication and roles applied:
+
+```python
+import ledgers
+
+repo = ledgers.Repository.connect(
+    "https://ledge.example.com", "sales",
+    access_key_id="LK...", secret="...",  # or token=..., or token_file= (e.g. a Kubernetes projected token)
+)
+```
+
+## Batch commits, history, files
+
+- `commit_files(branch, {"path": bytes, "gone.csv": None}, message)` writes and commits in one step, without staging: the fast path for a run that knows its whole output.
+- `log(ref, path="customers.csv")` lists the commits that changed one file; `stat`, `list(ref, prefix, recursive=False, detail=True)`, `copy`, `move` and `delete(..., recursive=True)` work on files and directories without copying bytes.
+- `get(ref, path, start, end)` reads a byte range; `reset`, `reset_hard` and `revert` undo work like their git namesakes.
+- `fsck()` checks integrity; `verify_signatures()` checks signed commits; `gc(dry_run=False)` removes unreferenced data.
+
+## pandas, Polars, PyArrow, DuckDB: `ledge://`
+
+With the `fsspec` extra, any fsspec-aware tool reads and writes `ledge://<repo>/<ref>/<path>`:
+
+```python
+import polars as pl
+df = pl.read_csv("ledge://sales/main/customers.csv", storage_options={"location": "/data/lake"})
+```
+
+Reads of committed Parquet fetch only the byte ranges they need. See [design 0010](https://github.com/guarapiche-labs/ledge-rs/blob/main/docs/design/0010-fsspec.md).
+
+## Errors
+
+All errors derive from `ledgers.LedgeError`. The ones to handle in pipelines:
+
+| Exception | When |
+| --- | --- |
+| `NotFoundError` | No such repository, branch, tag or commit |
+| `ConflictError` | A merge touches the same paths on both sides; `e.args[1]` lists them. Retry with `strategy="source-wins"` or `"dest-wins"`, or fix the branch |
+| `DirtyBranchError` | Merging into a branch with uncommitted changes |
+| `BranchProtectedError` | Writing to a protected branch (by default `main`; merge into it instead) |
+| `NoChangesError`, `NothingToMergeError` | Nothing to commit, nothing to merge |
+| `ConcurrentUpdateError` | The branch kept moving under heavy contention; retry |
+| `AuthenticationError`, `PermissionDeniedError` | Server only: bad credentials, or a missing role |
+
+## More
+
+- The demo notebook, [`examples/python/demo.py`](https://github.com/guarapiche-labs/ledge-rs/blob/main/examples/python/demo.py) (marimo): bronze/silver/gold, a branch per run, row-level diff, approve and merge. Run it with [docs/quickstart.md](https://github.com/guarapiche-labs/ledge-rs/blob/main/docs/quickstart.md).
+- Type stubs ship with the package (`ledgers/_ledgers.pyi`), so editors show every method and option.

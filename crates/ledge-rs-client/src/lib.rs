@@ -1,19 +1,4 @@
-//! HTTP client for `ledge-server`.
-//!
-//! [`RemoteRepository`] implements [`ledge_rs_core::Repo`], the same interface
-//! as the embedded `ledge_rs_core::Repository`, so integrations written
-//! against `Arc<dyn Repo>` work with either backend.
-//!
-//! ```no_run
-//! # async fn demo() -> ledge_rs_core::Result<()> {
-//! use ledge_rs_client::{Client, Credentials};
-//! use ledge_rs_core::Repo;
-//! let client = Client::new("https://ledge.example.com", Credentials::from_env())?;
-//! let repo = client.repo("sales").await?;
-//! repo.create_branch("run-42", "main").await?;
-//! # Ok(()) }
-//! ```
-
+#![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
