@@ -1,14 +1,17 @@
 name: ADR status
 
-# When an approver approves a pull request that changes an ADR whose status is
-# still "Proposed", mark it "Accepted (date, approver; #PR)" and update the
-# index in docs/adr/README.md (#84). If the PR is merged before that happens,
-# the same change is made on main after the merge, provided the PR was
-# approved by an approver. Approvers: repository variable ADR_APPROVERS
-# (comma-separated logins), default `gfvioli`.
+# When an approver approves a pull request that changes an ADR with a "Proposed"
+# status or a "Proposed" amendment, mark it accepted (and update any superseded
+# ADR and docs/adr/README.md) (#84, #155). If the PR is merged before the
+# approval hook runs—or merged directly by an ADR approver without a separate
+# review event—the same change is committed on main after the merge.
+# Approvers: repository variable ADR_APPROVERS (comma-separated logins),
+# default `gfvioli`.
 #
-# Pushes made with GITHUB_TOKEN don't trigger workflows, so this can't loop.
-# The commits are signed off, so the DCO check stays green.
+# Commits are created through GitHub's GraphQL `createCommitOnBranch` mutation
+# so GitHub cryptographically signs them (satisfying `required_signatures`)
+# while preserving the DCO `Signed-off-by:` trailer. Pushes made with
+# GITHUB_TOKEN don't trigger workflows, so this can't loop.
 
 on:
   pull_request_review:
@@ -26,8 +29,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  BOT_NAME: github-actions[bot]
-  BOT_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+  SIGNOFF: "github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
 
 jobs:
   on-approval:
@@ -44,8 +46,9 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.ref }}
           fetch-depth: 0
-      - name: Mark proposed ADRs as accepted
+      - name: Mark proposed ADRs and amendments as accepted
         env:
+          GH_TOKEN: ${{ github.token }}
           BASE: ${{ github.event.pull_request.base.sha }}
           APPROVER: ${{ github.event.review.user.login }}
           PR: ${{ github.event.pull_request.number }}
@@ -53,14 +56,16 @@ jobs:
         run: |
           mapfile -t files < <(git diff --name-only "$BASE...HEAD" -- 'docs/adr/[0-9]*.md')
           [ "${#files[@]}" -gt 0 ] || { echo "no ADRs in this PR"; exit 0; }
-          changed="$(python3 tools/adr/accept.py --approver "$APPROVER" --pr "$PR" "${files[@]}")"
-          [ -n "$changed" ] || { echo "no proposed ADRs"; exit 0; }
+          head_oid="$(git rev-parse HEAD)"
+          changed="$(python3 tools/adr/accept.py \
+            --approver "$APPROVER" --pr "$PR" \
+            --graphql-input /tmp/adr-commit.json \
+            --repo "$GITHUB_REPOSITORY" --branch "$BRANCH" --head-oid "$head_oid" \
+            --signoff "$SIGNOFF" \
+            "${files[@]}")"
+          [ -n "$changed" ] || { echo "no proposed ADRs or amendments"; exit 0; }
           echo "$changed"
-          git config user.name "$BOT_NAME"
-          git config user.email "$BOT_EMAIL"
-          git add docs/adr
-          git commit -s -m "docs(adr): accepted on approval by $APPROVER (#$PR)" -m "$changed"
-          git push origin "HEAD:$BRANCH"
+          gh api graphql --input /tmp/adr-commit.json
 
   after-merge:
     name: Accept ADRs merged before the approval hook ran
@@ -70,7 +75,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - name: Mark proposed ADRs of an approved PR as accepted
+      - name: Mark proposed ADRs of an approved or approver-merged PR as accepted
         env:
           GH_TOKEN: ${{ github.token }}
           BEFORE: ${{ github.event.before }}
@@ -78,18 +83,25 @@ jobs:
         run: |
           mapfile -t files < <(git diff --name-only "$BEFORE" HEAD -- 'docs/adr/[0-9]*.md')
           [ "${#files[@]}" -gt 0 ] || { echo "no ADRs changed"; exit 0; }
-          grep -l '^- \*\*Status:\*\* Proposed' "${files[@]}" >/dev/null || { echo "no proposed ADRs"; exit 0; }
           pr="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" -q '.[0].number // empty')"
           [ -n "$pr" ] || { echo "not from a pull request: leaving the status alone"; exit 0; }
           approver="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr/reviews" --paginate \
             -q '.[] | select(.state == "APPROVED") | .user.login' \
             | while read -r u; do [[ ",$APPROVERS," == *",$u,"* ]] && echo "$u"; done | tail -1)"
-          [ -n "$approver" ] || { echo "#$pr was not approved by an ADR approver: leaving the status alone"; exit 0; }
-          changed="$(python3 tools/adr/accept.py --approver "$approver" --pr "$pr" "${files[@]}")"
-          [ -n "$changed" ] || exit 0
+          if [ -z "$approver" ]; then
+            merger="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" -q '.merged_by.login // empty')"
+            if [ -n "$merger" ] && [[ ",$APPROVERS," == *",$merger,"* ]]; then
+              approver="$merger"
+            fi
+          fi
+          [ -n "$approver" ] || { echo "#$pr was not approved or merged by an ADR approver: leaving the status alone"; exit 0; }
+          head_oid="$(git rev-parse HEAD)"
+          changed="$(python3 tools/adr/accept.py \
+            --approver "$approver" --pr "$pr" \
+            --graphql-input /tmp/adr-commit.json \
+            --repo "$GITHUB_REPOSITORY" --branch "main" --head-oid "$head_oid" \
+            --signoff "$SIGNOFF" \
+            "${files[@]}")"
+          [ -n "$changed" ] || { echo "no proposed ADRs or amendments"; exit 0; }
           echo "$changed"
-          git config user.name "$BOT_NAME"
-          git config user.email "$BOT_EMAIL"
-          git add docs/adr
-          git commit -s -m "docs(adr): accepted on approval by $approver (#$pr)" -m "$changed"
-          git push origin HEAD:main
+          gh api graphql --input /tmp/adr-commit.json
