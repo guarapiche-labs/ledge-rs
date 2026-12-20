@@ -342,6 +342,16 @@ pub struct NewKey {
     pub secret: String,
 }
 
+/// Response of `GET /api/v1/audit` (design 0012, #153).
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AuditLogPage {
+    /// Whether the object-storage audit sink is enabled on this server.
+    pub storage_enabled: bool,
+    /// Matching audit events (`ref`, `request`, `admin`), ordered chronologically.
+    pub events: Vec<serde_json::Value>,
+}
+
 /// The API description.
 #[derive(OpenApi)]
 #[openapi(
@@ -351,7 +361,7 @@ pub struct NewKey {
         license(name = "MIT OR Apache-2.0", identifier = "MIT OR Apache-2.0"),
     ),
     paths(
-        crate::api::whoami, crate::api::signing_keys, crate::api::verify,
+        crate::api::whoami, crate::api::signing_keys, crate::api::get_audit, crate::api::verify,
         crate::api::list_principals, crate::api::create_principal, crate::api::get_principal,
         crate::api::delete_principal, crate::api::create_key, crate::api::delete_key,
         crate::api::list_access, crate::api::grant_access, crate::api::revoke_access,
@@ -368,11 +378,12 @@ pub struct NewKey {
     components(schemas(
         Problem, ErrorKind, Entry, Commit, Change, ChangeKind, RepoInfo, Settings, NamedRef, BranchInfo,
         CommitSignature, Count, FsckProblem, FsckReport, GcReport, LogPage, PathEntry, ResetResult, ResolvedRef, ScopedRole, SignatureProblem, SignatureReport, SigningKeys, TreePage, TrustedKey, Uploaded, Whoami,
-        KeyInfo, PrincipalInfo, NewKey, Binding, Subject, SubjectKind, Role,
+        KeyInfo, PrincipalInfo, NewKey, AuditLogPage, Binding, Subject, SubjectKind, Role,
     )),
     modifiers(&Security, &ErrorResponses),
     tags(
         (name = "identity", description = "Who is calling"),
+        (name = "audit", description = "Tamper-evident audit log (global admins; design 0012)"),
         (name = "principals", description = "Service principals and access keys (global admins)"),
         (name = "access", description = "Role bindings (global admins; ADR 0008)"),
         (name = "repositories", description = "Repositories and their settings"),

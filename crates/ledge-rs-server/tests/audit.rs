@@ -162,4 +162,217 @@ async fn api_requests_and_ref_moves_are_audited() {
         .map(|e| e["action"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(admin, ["repo.create", "settings.update"]);
+    assert_eq!(of("admin")[0]["subject"], "lake");
+    assert_eq!(of("admin")[0]["details"]["default_branch"], "main");
+    assert_eq!(of("admin")[1]["details"]["protected_branches"], json!([]));
+}
+
+#[tokio::test]
+async fn storage_sink_api_query_admin_details_ui_principal_and_trusted_proxies() {
+    use std::collections::HashSet;
+    use std::net::SocketAddr;
+    use std::time::Duration;
+
+    use base64::Engine;
+    use ledge_rs_core::{AuditKey, Store, verify_audit_log};
+    use ledge_rs_server::audit::{Audit, AuditConfig, StorageConfig};
+    use ledge_rs_server::identity::Authenticator;
+    use ledge_rs_server::principals::PrincipalStore;
+    use ledge_rs_server::{router_with_audit, ui};
+
+    let raw: Arc<dyn object_store::ObjectStore> = Arc::new(object_store::memory::InMemory::new());
+    let root = Store::new(raw.clone(), "lake");
+    let secret = "0123456789abcdef0123456789abcdef";
+    let key = AuditKey::new(secret, None).unwrap();
+
+    let principals = PrincipalStore::new(raw.clone(), "lake");
+    principals
+        .bootstrap_admin("admin", "LKAUDITADMIN00000001", "audit-admin-secret")
+        .await
+        .unwrap();
+    let auth = AuthMode::Enforced(Arc::new(Authenticator::new(
+        principals,
+        None,
+        HashSet::new(),
+    )));
+
+    let audit = Audit::start(AuditConfig {
+        log: false,
+        reads: true,
+        trusted_proxies: vec!["127.0.0.0/8".parse().unwrap()],
+        storage: Some(StorageConfig {
+            store: root.clone(),
+            key: key.clone(),
+            flush_interval: Duration::from_secs(60),
+            sync: true,
+            replica: Some("pod-test".into()),
+        }),
+    })
+    .await;
+
+    let state = Arc::new(AppState {
+        catalog: Catalog::new(raw, "lake").with_observer(audit.clone(), 100),
+        auth,
+    });
+    let app = ui::mount_with_audit(
+        router_with_audit(state.clone(), audit.clone()),
+        state,
+        ui::UiConfig::new(Some("ui-session-secret-for-audit-test"), false),
+        audit.clone(),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+
+    let basic = format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode("LKAUDITADMIN00000001:audit-admin-secret")
+    );
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+
+    // 1. Admin operations: principal + key + role binding + repo create.
+    http.post(format!("{base}/api/v1/principals"))
+        .header("authorization", &basic)
+        .header("x-forwarded-for", "9.9.9.9, 198.51.100.77, 127.0.0.2")
+        .json(&json!({"name": "etl", "admin": false}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let created_key: Value = http
+        .post(format!("{base}/api/v1/principals/etl/keys"))
+        .header("authorization", &basic)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let key_secret = created_key["secret"].as_str().unwrap().to_owned();
+
+    http.post(format!("{base}/api/v1/access"))
+        .header("authorization", &basic)
+        .json(&json!({"subject": {"kind": "service", "name": "etl"}, "role": "writer", "scope": "sales"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    http.post(format!("{base}/api/v1/repos"))
+        .header("authorization", &basic)
+        .json(&json!({"name": "sales"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    // 2. Web UI sign-in + authenticated UI read: principal must be recorded!
+    let login = http
+        .post(format!("{base}/ui/login"))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body("access_key_id=LKAUDITADMIN00000001&secret=audit-admin-secret&next=%2Fui")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(login.status(), reqwest::StatusCode::SEE_OTHER);
+    let set_cookie = login
+        .headers()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let ui_home = http
+        .get(format!("{base}/ui"))
+        .header("cookie", &set_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ui_home.status(), reqwest::StatusCode::OK);
+
+    // 3. Verify MAC-chained batches + streams.json directly in storage.
+    let verify = verify_audit_log(&root, &key).await.unwrap();
+    assert!(verify.is_clean(), "{:?}", verify.problems);
+    assert_eq!(verify.streams, 1);
+    assert!(verify.batches >= 6);
+
+    // 4. Query `GET /api/v1/audit` and check filtering, XFF, UI principal, and secret redaction.
+    let page: Value = http
+        .get(format!("{base}/api/v1/audit?since=24h"))
+        .header("authorization", &basic)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(page["storage_enabled"], true);
+    let dump = page.to_string();
+    assert!(
+        !dump.contains(&key_secret) && !dump.contains("audit-admin-secret"),
+        "secrets must never appear in audit events"
+    );
+
+    let events = page["events"].as_array().unwrap();
+    let xff_req = events
+        .iter()
+        .find(|e| e["kind"] == "request" && e["path"] == "/api/v1/principals")
+        .expect("principals request audited");
+    assert_eq!(xff_req["client"], "198.51.100.77");
+
+    let ui_req = events
+        .iter()
+        .find(|e| e["kind"] == "request" && e["path"] == "/ui")
+        .expect("UI read audited");
+    assert_eq!(ui_req["principal"]["name"], "admin");
+
+    let admins: Value = http
+        .get(format!("{base}/api/v1/audit?kind=admin"))
+        .header("authorization", &basic)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let admin_events = admins["events"].as_array().unwrap();
+    let grant = admin_events
+        .iter()
+        .find(|e| e["action"] == "binding.grant")
+        .expect("binding.grant audited");
+    assert_eq!(grant["subject"], "service:etl");
+    assert_eq!(grant["details"]["role"], "writer");
+    assert_eq!(grant["details"]["scope"], "sales");
+
+    let key_create = admin_events
+        .iter()
+        .find(|e| e["action"] == "key.create")
+        .expect("key.create audited");
+    assert_eq!(key_create["subject"], "etl");
+    assert_eq!(
+        key_create["details"]["access_key_id"],
+        created_key["access_key_id"]
+    );
+
+    audit.shutdown().await;
 }

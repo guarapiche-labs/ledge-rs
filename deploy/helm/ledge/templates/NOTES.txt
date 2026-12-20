@@ -7,3 +7,7 @@ Reach it locally:
 
 WARNING: auth.mode=none — every caller is an admin. Local development only.
 {{- end }}
+{{- if and .Values.audit.storage.enabled (not .Values.integrity.existingSecret) }}
+
+WARNING: integrity.existingSecret is not set — the authoritative _ledge/audit/ storage audit sink is OFF (only stdout ledge::audit is active, and ledge_audit_storage_enabled=0). Set integrity.existingSecret to enable MAC-chained audit batches inside the bucket.
+{{- end }}

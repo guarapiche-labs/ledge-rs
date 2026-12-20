@@ -1,6 +1,8 @@
-//! The audit log (design 0012, #31): one JSON line per event on the
-//! `ledge::audit` tracing target, which goes to stdout and from there to the
-//! cluster's log pipeline. The storage sink inside the lake is #153.
+//! The audit log (design 0012, #31 and #153):
+//! - stdout sink: one JSON line per event on the `ledge::audit` tracing target;
+//! - storage sink: MAC-chained create-only JSONL batches under
+//!   `_ledge/audit/<yyyy-mm-dd>/<replica>/<seq>.jsonl` anchored by the
+//!   MAC-sealed manifest `_ledge/audit/streams.json`.
 //!
 //! Three kinds of event, each with `v` (schema version), `kind` and `time`
 //! (Unix milliseconds):
@@ -11,43 +13,334 @@
 //! - `admin`: a successful change to principals, keys, role bindings,
 //!   repositories or their settings. Never secrets.
 
-use std::net::SocketAddr;
-use std::sync::OnceLock;
-use std::time::Instant;
+use std::net::{IpAddr, SocketAddr};
+use std::str::FromStr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
+use axum::Extension;
 use axum::extract::{ConnectInfo, MatchedPath, RawPathParams, Request};
 use axum::middleware::Next;
-use axum::response::Response;
-use ledge_rs_core::{RefEvent, RefObserver};
+use axum::response::{IntoResponse, Response};
+use ledge_rs_core::{
+    AUDIT_SCHEMA, AuditFilter, AuditKey, AuditWriter, RefEvent, RefObserver, Store,
+    read_audit_events,
+};
 use serde_json::{Map, Value, json};
 
 use crate::identity::Principal;
 
 /// Version of the event schema.
-pub const SCHEMA: u32 = 1;
+pub const SCHEMA: u32 = AUDIT_SCHEMA;
 
-/// Process-wide audit settings, set once at startup.
-#[derive(Clone, Copy, Debug)]
-pub struct Settings {
-    /// Log read requests too (`LEDGE_AUDIT_READS`).
-    pub reads: bool,
+/// An IPv4 or IPv6 network (`10.0.0.0/8`, `127.0.0.1`, `fd00::/8`, `::1`)
+/// whose `X-Forwarded-For` header is trusted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IpNet {
+    addr: IpAddr,
+    prefix: u8,
 }
 
-impl Default for Settings {
-    fn default() -> Self {
-        Self { reads: true }
+impl IpNet {
+    /// Whether `ip` belongs to this network.
+    #[must_use]
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        match (self.addr, ip) {
+            (IpAddr::V4(net), IpAddr::V4(cand)) => {
+                if self.prefix == 0 {
+                    return true;
+                }
+                let mask = u32::MAX << (32 - self.prefix);
+                (net.to_bits() & mask) == (cand.to_bits() & mask)
+            }
+            (IpAddr::V6(net), IpAddr::V6(cand)) => {
+                if self.prefix == 0 {
+                    return true;
+                }
+                let mask = u128::MAX << (128 - self.prefix);
+                (net.to_bits() & mask) == (cand.to_bits() & mask)
+            }
+            _ => false,
+        }
     }
 }
 
-static SETTINGS: OnceLock<Settings> = OnceLock::new();
+impl FromStr for IpNet {
+    type Err = String;
 
-/// Set the audit settings (first call wins).
-pub fn configure(settings: Settings) {
-    let _ = SETTINGS.set(settings);
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let s = s.trim();
+        let (addr_str, prefix_opt) = match s.split_once('/') {
+            Some((a, p)) => (a, Some(p)),
+            None => (s, None),
+        };
+        let addr: IpAddr = addr_str
+            .parse()
+            .map_err(|e| format!("invalid IP address {addr_str:?}: {e}"))?;
+        let max = match addr {
+            IpAddr::V4(_) => 32,
+            IpAddr::V6(_) => 128,
+        };
+        let prefix = match prefix_opt {
+            None => max,
+            Some(p) => {
+                let n: u8 = p
+                    .parse()
+                    .map_err(|_| format!("invalid CIDR prefix {p:?} in {s:?}"))?;
+                if n > max {
+                    return Err(format!("CIDR prefix /{n} exceeds /{max} in {s:?}"));
+                }
+                n
+            }
+        };
+        Ok(Self { addr, prefix })
+    }
 }
 
-fn settings() -> Settings {
-    SETTINGS.get().copied().unwrap_or_default()
+/// Configuration for the object-storage audit sink (`_ledge/audit/`).
+#[derive(Clone, Debug)]
+pub struct StorageConfig {
+    /// Store scoped to the lake/catalog root.
+    pub store: Store,
+    /// Integrity key derived from `LEDGE_INTEGRITY_KEY`.
+    pub key: AuditKey,
+    /// Periodic batch flush window (default 5 s).
+    pub flush_interval: Duration,
+    /// Flush before returning each HTTP response (`LEDGE_AUDIT_STORAGE_SYNC`).
+    pub sync: bool,
+    /// Optional explicit replica identifier (defaults to `<hostname>-<ulid>`).
+    pub replica: Option<String>,
+}
+
+/// Configuration of [`Audit`].
+#[derive(Clone, Debug)]
+pub struct AuditConfig {
+    /// Emit JSON lines on the `ledge::audit` tracing target (`LEDGE_AUDIT_LOG`).
+    pub log: bool,
+    /// Audit read requests too (`LEDGE_AUDIT_READS`).
+    pub reads: bool,
+    /// Proxies whose `X-Forwarded-For` header is trusted (`LEDGE_AUDIT_TRUSTED_PROXIES`).
+    pub trusted_proxies: Vec<IpNet>,
+    /// Authoritative object-storage sink (`_ledge/audit/`).
+    pub storage: Option<StorageConfig>,
+}
+
+impl Default for AuditConfig {
+    fn default() -> Self {
+        Self {
+            log: true,
+            reads: true,
+            trusted_proxies: Vec::new(),
+            storage: None,
+        }
+    }
+}
+
+struct StorageSink {
+    store: Store,
+    writer: AuditWriter,
+    flush_interval: Duration,
+    sync: bool,
+    stopping: AtomicBool,
+    stop_notify: tokio::sync::Notify,
+    task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+impl std::fmt::Debug for StorageSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StorageSink")
+            .field("replica", &self.writer.replica())
+            .field("flush_interval", &self.flush_interval)
+            .field("sync", &self.sync)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Audit sink coordinator shared by [`Catalog`](ledge_rs_core::Catalog), API
+/// middleware, UI middleware, and `GET /api/v1/audit`.
+#[derive(Debug)]
+pub struct Audit {
+    log: bool,
+    reads: bool,
+    trusted_proxies: Vec<IpNet>,
+    storage: Option<StorageSink>,
+}
+
+impl Default for Audit {
+    fn default() -> Self {
+        Self::from_config(AuditConfig::default())
+    }
+}
+
+impl Audit {
+    /// Build an [`Audit`] handle without spawning background tasks yet.
+    #[must_use]
+    pub fn from_config(cfg: AuditConfig) -> Self {
+        let storage = cfg.storage.map(|s| StorageSink {
+            writer: AuditWriter::new(s.store.clone(), s.key, s.replica),
+            store: s.store,
+            flush_interval: s.flush_interval.max(Duration::from_millis(50)),
+            sync: s.sync,
+            stopping: AtomicBool::new(false),
+            stop_notify: tokio::sync::Notify::new(),
+            task: tokio::sync::Mutex::new(None),
+        });
+        Self {
+            log: cfg.log,
+            reads: cfg.reads,
+            trusted_proxies: cfg.trusted_proxies,
+            storage,
+        }
+    }
+
+    /// Build an `Arc<Audit>` and start its periodic background flusher when the
+    /// storage sink is enabled in buffered (`!sync`) mode.
+    pub async fn start(cfg: AuditConfig) -> Arc<Self> {
+        let audit = Arc::new(Self::from_config(cfg));
+        audit.spawn_flusher().await;
+        audit
+    }
+
+    /// Start the periodic background flusher if configured and not yet running.
+    pub async fn spawn_flusher(self: &Arc<Self>) {
+        let Some(s) = &self.storage else {
+            return;
+        };
+        if s.sync {
+            return;
+        }
+        let mut slot = s.task.lock().await;
+        if slot.is_some() {
+            return;
+        }
+        let me = Arc::clone(self);
+        let interval = s.flush_interval;
+        *slot = Some(tokio::spawn(async move {
+            while let Some(sink) = &me.storage {
+                tokio::select! {
+                    () = sink.stop_notify.notified() => break,
+                    () = sink.writer.notified() => {},
+                    () = tokio::time::sleep(interval) => {},
+                }
+                if sink.stopping.load(Ordering::Acquire) {
+                    break;
+                }
+                if let Err(e) = me.flush().await {
+                    tracing::error!("audit storage flush failed: {e}");
+                    metrics::counter!("ledge_audit_flush_errors_total").increment(1);
+                }
+            }
+        }));
+    }
+
+    /// Whether the object-storage sink is active.
+    #[must_use]
+    pub fn storage_enabled(&self) -> bool {
+        self.storage.is_some()
+    }
+
+    /// Whether synchronous per-request flushing is enabled.
+    #[must_use]
+    pub fn is_sync(&self) -> bool {
+        self.storage.as_ref().is_some_and(|s| s.sync)
+    }
+
+    /// Record one event (`ref`, `request` or `admin`) to configured sinks.
+    pub fn record(&self, kind: &str, fields: Value) {
+        let line = format_event(kind, fields);
+        if self.log {
+            tracing::info!(target: "ledge::audit", "{line}");
+        }
+        if let Some(s) = &self.storage {
+            s.writer.push_line(line);
+        }
+    }
+
+    /// Flush any buffered events to object storage now.
+    ///
+    /// # Errors
+    /// Propagates storage write or manifest integrity errors.
+    pub async fn flush(&self) -> ledge_rs_core::Result<()> {
+        if let Some(s) = &self.storage {
+            let written = s.writer.flush().await?;
+            if !written.is_empty() {
+                metrics::counter!("ledge_audit_batches_written_total")
+                    .increment(written.len() as u64);
+            }
+        }
+        Ok(())
+    }
+
+    /// Stop the background flusher and flush all remaining buffered events.
+    pub async fn shutdown(&self) {
+        if let Some(s) = &self.storage {
+            s.stopping.store(true, Ordering::Release);
+            s.stop_notify.notify_waiters();
+            if let Some(handle) = s.task.lock().await.take() {
+                let _ = handle.await;
+            }
+            if let Err(e) = self.flush().await {
+                tracing::error!("final audit storage flush on shutdown failed: {e}");
+            }
+        }
+    }
+
+    /// Read matching events from the storage sink (flushing pending buffered
+    /// events first so recent operations are immediately visible).
+    ///
+    /// # Errors
+    /// Propagates storage read/flush errors.
+    pub async fn query(&self, filter: &AuditFilter) -> ledge_rs_core::Result<(bool, Vec<Value>)> {
+        let Some(s) = &self.storage else {
+            return Ok((false, Vec::new()));
+        };
+        if s.writer.pending_len() > 0 {
+            self.flush().await?;
+        }
+        let events = read_audit_events(&s.store, filter).await?;
+        Ok((true, events))
+    }
+}
+
+impl RefObserver for Audit {
+    fn ref_moved(&self, event: &RefEvent) {
+        self.record("ref", serde_json::to_value(event).unwrap_or(Value::Null));
+    }
+}
+
+/// Stdout-only [`RefObserver`] (`ledge::audit` tracing target).
+#[derive(Debug, Default)]
+pub struct LogSink;
+
+impl RefObserver for LogSink {
+    fn ref_moved(&self, event: &RefEvent) {
+        emit("ref", serde_json::to_value(event).unwrap_or(Value::Null));
+    }
+}
+
+/// Metadata attached by admin handlers so `admin` audit events record the
+/// exact subject and secret-free details (`role`, `scope`, `protected_branches`, …).
+#[derive(Clone, Debug)]
+pub struct AdminNotice {
+    /// Target of the admin operation (principal name, binding subject, repository).
+    pub subject: String,
+    /// Non-secret structured details.
+    pub details: Option<Value>,
+}
+
+/// Attach an [`AdminNotice`] to an HTTP response for the audit middleware.
+pub fn with_admin_notice<R: IntoResponse>(
+    resp: R,
+    subject: impl Into<String>,
+    details: Option<Value>,
+) -> Response {
+    let mut resp = resp.into_response();
+    resp.extensions_mut().insert(AdminNotice {
+        subject: subject.into(),
+        details,
+    });
+    resp
 }
 
 fn now_ms() -> i64 {
@@ -56,8 +349,7 @@ fn now_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
-/// Write one event: `{"v":1,"kind":…,"time":…, …fields}`.
-pub fn emit(kind: &str, fields: Value) {
+fn format_event(kind: &str, fields: Value) -> String {
     let mut event = Map::new();
     event.insert("v".into(), SCHEMA.into());
     event.insert("kind".into(), kind.into());
@@ -65,18 +357,41 @@ pub fn emit(kind: &str, fields: Value) {
     if let Value::Object(f) = fields {
         event.extend(f);
     }
-    let line = Value::Object(event).to_string();
+    Value::Object(event).to_string()
+}
+
+/// Write one event directly to the `ledge::audit` stdout target.
+pub fn emit(kind: &str, fields: Value) {
+    let line = format_event(kind, fields);
     tracing::info!(target: "ledge::audit", "{line}");
 }
 
-/// The log sink for ref events from core.
-#[derive(Debug, Default)]
-pub struct LogSink;
-
-impl RefObserver for LogSink {
-    fn ref_moved(&self, event: &RefEvent) {
-        emit("ref", serde_json::to_value(event).unwrap_or(Value::Null));
+/// Resolve the client IP address from peer `ConnectInfo` and `X-Forwarded-For`
+/// (believed only when `peer` matches `trusted_proxies`, walking right-to-left).
+#[must_use]
+pub fn resolve_client_ip(
+    peer: Option<IpAddr>,
+    xff: Option<&str>,
+    trusted_proxies: &[IpNet],
+) -> Option<String> {
+    let peer = peer?;
+    let peer_trusted =
+        !trusted_proxies.is_empty() && trusted_proxies.iter().any(|net| net.contains(peer));
+    if peer_trusted && let Some(header) = xff {
+        let mut leftmost_valid: Option<IpAddr> = None;
+        for hop in header.rsplit(',') {
+            if let Ok(ip) = hop.trim().parse::<IpAddr>() {
+                leftmost_valid = Some(ip);
+                if !trusted_proxies.iter().any(|net| net.contains(ip)) {
+                    return Some(ip.to_string());
+                }
+            }
+        }
+        if let Some(ip) = leftmost_valid {
+            return Some(ip.to_string());
+        }
     }
+    Some(peer.to_string())
 }
 
 /// Requests that are never logged: probes and static assets.
@@ -109,14 +424,22 @@ fn admin_action(method: &str, route: &str) -> Option<&'static str> {
 }
 
 /// Middleware: `request` events (and `admin` events for successful admin
-/// changes). Install as a route layer, so the route template is known.
+/// changes). Install as a route layer alongside `Extension(Arc<Audit>)`.
 pub async fn requests(req: Request, next: Next) -> Response {
-    use axum::extract::FromRequestParts as _;
-    let path = req.uri().path().to_owned();
+    use axum::extract::{FromRequestParts as _, OriginalUri};
+    let path = req
+        .extensions()
+        .get::<OriginalUri>()
+        .map_or_else(|| req.uri().path().to_owned(), |u| u.0.path().to_owned());
     let method = req.method().clone();
     if quiet(&path) {
         return next.run(req).await;
     }
+    let audit = req
+        .extensions()
+        .get::<Arc<Audit>>()
+        .cloned()
+        .unwrap_or_default();
     let route = req
         .extensions()
         .get::<MatchedPath>()
@@ -138,46 +461,79 @@ pub async fn requests(req: Request, next: Next) -> Response {
         .get("x-request-id")
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
-    let client = req
+    let peer = req
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
-        .map(|c| c.0.ip().to_string());
+        .map(|c| c.0.ip());
+    let xff = req
+        .headers()
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let client = resolve_client_ip(peer, xff.as_deref(), &audit.trusted_proxies);
+
     let start = Instant::now();
     let resp = next.run(req).await;
     let status = resp.status();
     let principal = resp.extensions().get::<Principal>();
-    // reads are skipped when turned off, but failed authentication never is
-    if is_read(&method) && !settings().reads && status != axum::http::StatusCode::UNAUTHORIZED {
-        return resp;
+
+    // Reads are skipped when turned off, but failed authentication never is.
+    let should_record_request =
+        !is_read(&method) || audit.reads || status == axum::http::StatusCode::UNAUTHORIZED;
+    if should_record_request {
+        let who = principal.map(|p| json!({"name": p.name, "kind": p.kind, "admin": p.admin}));
+        let param = |k: &str| params.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        let mut fields = json!({
+            "request_id": request_id,
+            "principal": who,
+            "method": method.as_str(),
+            "route": route,
+            "path": path,
+            "repo": param("repo"),
+            "status": status.as_u16(),
+            "duration_ms": u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+        });
+        if let (Some(c), Value::Object(m)) = (client, &mut fields) {
+            m.insert("client".into(), c.into());
+        }
+        audit.record("request", fields);
+
+        if status.is_success()
+            && let Some(action) = admin_action(method.as_str(), &route)
+        {
+            let notice = resp.extensions().get::<AdminNotice>();
+            let subject = notice
+                .map(|n| n.subject.clone())
+                .or_else(|| param("id"))
+                .or_else(|| param("name"))
+                .or_else(|| param("repo"));
+            let mut admin_fields = json!({
+                "request_id": request_id,
+                "principal": who,
+                "action": action,
+                "subject": subject,
+            });
+            if let (Some(details), Value::Object(m)) =
+                (notice.and_then(|n| n.details.clone()), &mut admin_fields)
+            {
+                m.insert("details".into(), details);
+            }
+            audit.record("admin", admin_fields);
+        }
     }
-    let who = principal.map(|p| json!({"name": p.name, "kind": p.kind, "admin": p.admin}));
-    let param = |k: &str| params.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
-    let mut fields = json!({
-        "request_id": request_id,
-        "principal": who,
-        "method": method.as_str(),
-        "route": route,
-        "path": path,
-        "repo": param("repo"),
-        "status": status.as_u16(),
-        "duration_ms": u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
-    });
-    if let (Some(c), Value::Object(m)) = (client, &mut fields) {
-        m.insert("client".into(), c.into());
-    }
-    emit("request", fields);
-    if status.is_success()
-        && let Some(action) = admin_action(method.as_str(), &route)
+
+    if audit.is_sync()
+        && let Err(e) = audit.flush().await
     {
-        let subject = param("id")
-            .or_else(|| param("name"))
-            .or_else(|| param("repo"));
-        emit(
-            "admin",
-            json!({"request_id": request_id, "principal": who, "action": action, "subject": subject}),
-        );
+        tracing::error!("synchronous audit storage flush failed: {e}");
+        metrics::counter!("ledge_audit_flush_errors_total").increment(1);
     }
     resp
+}
+
+/// Helper layer installing `Extension(Arc<Audit>)`.
+pub fn layer(audit: Arc<Audit>) -> Extension<Arc<Audit>> {
+    Extension(audit)
 }
 
 #[cfg(test)]
@@ -196,5 +552,37 @@ mod tests {
         );
         assert_eq!(admin_action("GET", "/api/v1/access"), None);
         assert!(quiet("/healthz") && quiet("/ui/style.css") && !quiet("/api/v1/repos"));
+    }
+
+    #[test]
+    fn trusted_proxy_xff_walks_right_to_left() {
+        let trusted: Vec<IpNet> = vec![
+            "10.0.0.0/8".parse().unwrap(),
+            "127.0.0.1".parse().unwrap(),
+            "fd00::/8".parse().unwrap(),
+        ];
+        // Untrusted peer: X-Forwarded-For is ignored.
+        let untrusted_peer: IpAddr = "203.0.113.9".parse().unwrap();
+        assert_eq!(
+            resolve_client_ip(Some(untrusted_peer), Some("1.2.3.4"), &trusted),
+            Some("203.0.113.9".into())
+        );
+        // Trusted peer: spoofed leftmost hop is skipped in favor of rightmost non-trusted hop!
+        let proxy_peer: IpAddr = "10.1.2.3".parse().unwrap();
+        assert_eq!(
+            resolve_client_ip(
+                Some(proxy_peer),
+                Some("1.1.1.1, 198.51.100.42, 10.9.8.7"),
+                &trusted
+            ),
+            Some("198.51.100.42".into())
+        );
+        // IPv6 CIDR matching.
+        let v6_proxy: IpAddr = "fd00::1".parse().unwrap();
+        assert_eq!(
+            resolve_client_ip(Some(v6_proxy), Some("2001:db8::7"), &trusted),
+            Some("2001:db8::7".into())
+        );
+        assert!("10.0.0.0/33".parse::<IpNet>().is_err());
     }
 }

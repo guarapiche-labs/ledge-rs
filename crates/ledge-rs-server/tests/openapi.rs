@@ -12,9 +12,9 @@ use base64::Engine;
 use ledge_rs_server::access::Binding;
 use ledge_rs_server::identity::{AuthMode, Authenticator};
 use ledge_rs_server::openapi::{
-    BranchInfo, Change, Commit, Count, FsckReport, GcReport, LogPage, NamedRef, NewKey, PathEntry,
-    PrincipalInfo, Problem, RepoInfo, ResetResult, ResolvedRef, Settings, SignatureReport,
-    SigningKeys, TreePage, Uploaded, Whoami,
+    AuditLogPage, BranchInfo, Change, Commit, Count, FsckReport, GcReport, LogPage, NamedRef,
+    NewKey, PathEntry, PrincipalInfo, Problem, RepoInfo, ResetResult, ResolvedRef, Settings,
+    SignatureReport, SigningKeys, TreePage, Uploaded, Whoami,
 };
 use ledge_rs_server::principals::PrincipalStore;
 use ledge_rs_server::{AppState, Catalog, router};
@@ -357,6 +357,7 @@ async fn admin_responses_match_and_the_document_is_public() {
         )
         .await;
     let _: Vec<Binding> = s.call(M::GET, "/access", None).await;
+    let _: AuditLogPage = s.call(M::GET, "/audit", None).await;
     let _: Whoami = s.call(M::GET, "/whoami", None).await;
 
     // no credentials needed for the document; the API itself still needs them

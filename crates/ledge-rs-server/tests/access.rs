@@ -65,6 +65,7 @@ fn table() -> Vec<(Method, &'static str, String, Option<Value>, Need)> {
     vec![
         (Method::GET, "/whoami", a("/whoami"), None, Anyone),
         (Method::GET, "/signing-keys", a("/signing-keys"), None, Anyone),
+        (Method::GET, "/audit", a("/audit"), None, GlobalAdmin),
         (Method::GET, "/principals", a("/principals"), None, GlobalAdmin),
         (Method::POST, "/principals", a("/principals"), Some(json!({"name": "new-one"})), GlobalAdmin),
         (Method::GET, "/principals/{name}", a("/principals/admin"), None, GlobalAdmin),

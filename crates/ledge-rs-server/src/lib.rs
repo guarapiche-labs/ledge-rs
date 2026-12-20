@@ -17,5 +17,5 @@ pub mod openapi;
 pub mod principals;
 pub mod ui;
 
-pub use api::{AppState, router};
+pub use api::{AppState, router, router_with_audit};
 pub use ledge_rs_core::Catalog;

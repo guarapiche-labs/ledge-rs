@@ -448,3 +448,100 @@ fn remote_repository_over_http() {
     out(ledge(&["access", "revoke", &id]));
     assert_eq!(out(ledge(&["access", "list"])), "");
 }
+
+#[test]
+fn cli_audit_log_and_verify() {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use ledge_rs_core::{AuditKey, LocalStore, Store};
+    use ledge_rs_server::audit::{Audit, AuditConfig, StorageConfig};
+    use ledge_rs_server::identity::AuthMode;
+    use ledge_rs_server::{AppState, Catalog, router_with_audit};
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir_path = dir.path().to_path_buf();
+    let secret = "0123456789abcdef0123456789abcdef";
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async move {
+            let store: Arc<dyn object_store::ObjectStore> =
+                Arc::new(LocalStore::new(&dir_path).unwrap());
+            let audit = Audit::start(AuditConfig {
+                log: false,
+                reads: true,
+                trusted_proxies: Vec::new(),
+                storage: Some(StorageConfig {
+                    store: Store::new(store.clone(), ""),
+                    key: AuditKey::new(secret, None).unwrap(),
+                    flush_interval: Duration::from_secs(60),
+                    sync: true,
+                    replica: Some("cli-pod".into()),
+                }),
+            })
+            .await;
+            let state = Arc::new(AppState {
+                catalog: Catalog::new(store, "").with_observer(audit.clone(), 100),
+                auth: AuthMode::None,
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            tx.send(listener.local_addr().unwrap()).unwrap();
+            axum::serve(listener, router_with_audit(state, audit))
+                .await
+                .unwrap();
+        });
+    });
+
+    let addr = rx.recv().unwrap();
+    let server = format!("http://{addr}");
+    let remote_repo = format!("{server}/audited");
+
+    Command::cargo_bin("ledge")
+        .unwrap()
+        .env("LEDGE_REPO", &remote_repo)
+        .arg("init")
+        .assert()
+        .success();
+
+    // 1. Read audit log over HTTP (`ledge audit log --server ...`).
+    let log_out = Command::cargo_bin("ledge")
+        .unwrap()
+        .args([
+            "--json",
+            "audit",
+            "--server",
+            &server,
+            "log",
+            "--repository",
+            "audited",
+            "--since",
+            "24h",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let parsed: serde_json::Value = serde_json::from_slice(&log_out).unwrap();
+    assert_eq!(parsed["storage_enabled"], true);
+    assert!(parsed["events"].as_array().unwrap().len() >= 2);
+
+    // 2. Verify directly against storage (`ledge audit verify` -> exit 0).
+    Command::cargo_bin("ledge")
+        .unwrap()
+        .env("LEDGE_INTEGRITY_KEY", secret)
+        .args(["--repo", dir.path().to_str().unwrap(), "audit", "verify"])
+        .assert()
+        .success();
+
+    // 3. Wrong integrity key or tampered manifest exits with code 7!
+    Command::cargo_bin("ledge")
+        .unwrap()
+        .env("LEDGE_INTEGRITY_KEY", "wrong-secret-0123456789abcdef012345")
+        .args(["--repo", dir.path().to_str().unwrap(), "audit", "verify"])
+        .assert()
+        .failure()
+        .code(7);
+}

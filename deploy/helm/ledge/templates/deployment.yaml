@@ -53,8 +53,15 @@ spec:
             - {name: LEDGE_AUTH_MODE, value: {{ .Values.auth.mode | quote }}}
             - {name: LEDGE_LOG_FORMAT, value: {{ .Values.logFormat | quote }}}
             - {name: LEDGE_CACHE_MIB, value: {{ .Values.cacheMiB | quote }}}
+            - {name: LEDGE_AUDIT_LOG, value: {{ .Values.audit.log | quote }}}
+            - {name: LEDGE_AUDIT_STORAGE, value: {{ .Values.audit.storage.enabled | quote }}}
+            - {name: LEDGE_AUDIT_FLUSH_SECONDS, value: {{ .Values.audit.storage.flushSeconds | quote }}}
+            - {name: LEDGE_AUDIT_STORAGE_SYNC, value: {{ .Values.audit.storage.sync | quote }}}
             - {name: LEDGE_AUDIT_READS, value: {{ .Values.audit.reads | quote }}}
             - {name: LEDGE_AUDIT_MAX_PATHS, value: {{ .Values.audit.maxPaths | quote }}}
+            {{- with .Values.audit.trustedProxies }}
+            - {name: LEDGE_AUDIT_TRUSTED_PROXIES, value: {{ join "," . | quote }}}
+            {{- end }}
             {{- with .Values.auth.oidc.issuers }}
             - {name: LEDGE_OIDC_ISSUERS, value: {{ join "," . | quote }}}
             - {name: LEDGE_OIDC_AUDIENCE, value: {{ required "auth.oidc.audience is required with OIDC issuers" $.Values.auth.oidc.audience | quote }}}

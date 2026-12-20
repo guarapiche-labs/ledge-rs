@@ -9,11 +9,12 @@ use axum::Router;
 use axum::routing::get;
 use axum::serve::ListenerExt as _;
 use clap::{Parser, ValueEnum};
+use ledge_rs_server::audit::{Audit, AuditConfig, IpNet, StorageConfig};
 use ledge_rs_server::identity::{AuthMode, Authenticator};
 use ledge_rs_server::integrity::Integrity;
 use ledge_rs_server::oidc::{Oidc, OidcConfig};
 use ledge_rs_server::principals::PrincipalStore;
-use ledge_rs_server::{AppState, Catalog, observability, router, ui};
+use ledge_rs_server::{AppState, Catalog, observability, router_with_audit, ui};
 
 /// Git-style version control for data lakes: the HTTP service.
 #[derive(Debug, Parser)]
@@ -109,12 +110,31 @@ struct Args {
     /// all repositories (#148). Keep it well below the pod's memory limit.
     #[arg(long, env = "LEDGE_CACHE_MIB", default_value_t = 128)]
     cache_mib: u64,
+    /// Emit audit JSON lines on the `ledge::audit` tracing target (stdout; design 0012).
+    #[arg(long, env = "LEDGE_AUDIT_LOG", default_value_t = true, action = clap::ArgAction::Set)]
+    audit_log: bool,
+    /// Write MAC-chained audit batches into `_ledge/audit/` (needs `LEDGE_INTEGRITY_KEY`).
+    #[arg(long, env = "LEDGE_AUDIT_STORAGE", default_value_t = true, action = clap::ArgAction::Set)]
+    audit_storage: bool,
+    /// Batch flush interval (seconds) for the storage audit sink (`>= 1`).
+    #[arg(long, env = "LEDGE_AUDIT_FLUSH_SECONDS", default_value_t = 5)]
+    audit_flush_seconds: u64,
+    /// Flush every audited request to storage synchronously before returning the response.
+    #[arg(long, env = "LEDGE_AUDIT_STORAGE_SYNC", default_value_t = false, action = clap::ArgAction::Set)]
+    audit_storage_sync: bool,
     /// Audit read requests too, not only changes (design 0012).
     #[arg(long, env = "LEDGE_AUDIT_READS", default_value_t = true, action = clap::ArgAction::Set)]
     audit_reads: bool,
     /// Audit events list a commit's changed paths up to this many; above it, only the count.
     #[arg(long, env = "LEDGE_AUDIT_MAX_PATHS", default_value_t = 100)]
     audit_max_paths: usize,
+    /// Proxies (IPs or CIDRs, comma-separated) whose `X-Forwarded-For` header is trusted.
+    #[arg(
+        long = "audit-trusted-proxy",
+        env = "LEDGE_AUDIT_TRUSTED_PROXIES",
+        value_delimiter = ','
+    )]
+    audit_trusted_proxies: Vec<IpNet>,
     /// Log format.
     #[arg(long, env = "LEDGE_LOG_FORMAT", default_value = "text", value_parser = ["text", "json"])]
     log_format: String,
@@ -230,19 +250,82 @@ async fn shutdown_signal() {
 }
 
 #[tokio::main]
+#[allow(clippy::too_many_lines)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
+    if args.audit_flush_seconds == 0 {
+        return Err("LEDGE_AUDIT_FLUSH_SECONDS must be at least 1".into());
+    }
     observability::init_logging(&args.log_format);
-    ledge_rs_server::audit::configure(ledge_rs_server::audit::Settings {
-        reads: args.audit_reads,
-    });
-    tracing::info!(
-        reads = args.audit_reads,
-        "audit log: JSON lines on the ledge::audit target (stdout); the storage sink is not available yet (#153)"
-    );
     let metrics = observability::init_metrics();
 
     let (store, prefix) = ledge_rs_core::location::parse(&args.storage)?;
+    let root_store = ledge_rs_core::Store::new(store.clone(), &prefix);
+    let audit_storage = match (args.audit_storage, args.integrity_key.as_deref()) {
+        (true, Some(secret)) => {
+            let key = ledge_rs_core::AuditKey::new(secret, args.integrity_key_previous.as_deref())?;
+            let window = if args.audit_storage_sync {
+                0.0
+            } else {
+                #[allow(clippy::cast_precision_loss)]
+                {
+                    args.audit_flush_seconds as f64
+                }
+            };
+            metrics::gauge!("ledge_audit_storage_enabled").set(1.0);
+            metrics::gauge!("ledge_audit_flush_window_seconds").set(window);
+            if args.audit_storage_sync {
+                tracing::info!(
+                    log = args.audit_log,
+                    reads = args.audit_reads,
+                    "audit log: storage sink enabled in synchronous mode (0 s flush window)"
+                );
+            } else {
+                tracing::info!(
+                    log = args.audit_log,
+                    reads = args.audit_reads,
+                    flush_seconds = args.audit_flush_seconds,
+                    "audit log: storage sink enabled under _ledge/audit/ (a sudden crash may lose up to {} s of buffered events; set LEDGE_AUDIT_STORAGE_SYNC=true for 0 s)",
+                    args.audit_flush_seconds
+                );
+            }
+            Some(StorageConfig {
+                store: root_store,
+                key,
+                flush_interval: std::time::Duration::from_secs(args.audit_flush_seconds),
+                sync: args.audit_storage_sync,
+                replica: None,
+            })
+        }
+        (true, None) => {
+            metrics::gauge!("ledge_audit_storage_enabled").set(0.0);
+            metrics::gauge!("ledge_audit_flush_window_seconds").set(0.0);
+            tracing::warn!(
+                log = args.audit_log,
+                reads = args.audit_reads,
+                "LEDGE_INTEGRITY_KEY is not set: the authoritative _ledge/audit/ storage sink is DISABLED (ledge_audit_storage_enabled=0)"
+            );
+            None
+        }
+        (false, _) => {
+            metrics::gauge!("ledge_audit_storage_enabled").set(0.0);
+            metrics::gauge!("ledge_audit_flush_window_seconds").set(0.0);
+            tracing::info!(
+                log = args.audit_log,
+                reads = args.audit_reads,
+                "audit log: storage sink disabled by LEDGE_AUDIT_STORAGE=false"
+            );
+            None
+        }
+    };
+    let audit = Audit::start(AuditConfig {
+        log: args.audit_log,
+        reads: args.audit_reads,
+        trusted_proxies: args.audit_trusted_proxies.clone(),
+        storage: audit_storage,
+    })
+    .await;
+
     let auth = match args.auth {
         AuthArg::None => {
             tracing::warn!(
@@ -270,15 +353,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         None => None,
     };
+    let observer: Arc<dyn ledge_rs_core::RefObserver> = audit.clone();
     let state = Arc::new(AppState {
         catalog: Catalog::new(store, prefix)
             .with_committer("ledge-server")
             .with_signing(signer, trusted)
             .with_cache(ledge_rs_core::Cache::new(args.cache_mib << 20))
-            .with_observer(
-                Arc::new(ledge_rs_server::audit::LogSink),
-                args.audit_max_paths,
-            ),
+            .with_observer(observer, args.audit_max_paths),
         auth,
     });
     state
@@ -304,17 +385,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let listener = tokio::net::TcpListener::bind(args.listen).await?;
     tracing::info!(listen = %args.listen, metrics = %args.metrics_listen, storage = %args.storage, "ledge-server {} started", ledge_rs_core::VERSION);
-    let mut app = router(state.clone());
+    let mut app = router_with_audit(state.clone(), audit.clone());
     if args.ui {
         if args.session_key.is_none() && matches!(state.auth, AuthMode::Enforced(_)) {
             tracing::warn!(
                 "LEDGE_SESSION_KEY is not set: UI sessions use a random key, so they end on restart and do not work across replicas"
             );
         }
-        app = ui::mount(
+        app = ui::mount_with_audit(
             app,
             state,
             ui::UiConfig::new(args.session_key.as_deref(), args.ui_secure_cookies),
+            audit.clone(),
         );
     }
     // TCP_NODELAY: responses go out as headers plus body chunks; with Nagle
@@ -331,5 +413,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .with_graceful_shutdown(shutdown_signal())
     .await?;
+    audit.shutdown().await;
     Ok(())
 }

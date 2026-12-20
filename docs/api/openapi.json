@@ -157,6 +157,96 @@
         }
       }
     },
+    "/api/v1/audit": {
+      "get": {
+        "tags": [
+          "audit"
+        ],
+        "summary": "Read events from the object-storage audit sink (global admins; design 0012)",
+        "operationId": "get_audit",
+        "parameters": [
+          {
+            "name": "since",
+            "in": "query",
+            "description": "Lower time bound: relative (`24h`, `30m`, `7d`), `YYYY-MM-DD`, or Unix ms.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "repo",
+            "in": "query",
+            "description": "Filter to events concerning this repository.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "Filter to one event kind (`ref`, `request` or `admin`).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum most-recent matching events returned (default 200, max 5000).",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Audit events ordered chronologically",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditLogPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidArgument"
+          },
+          "502": {
+            "$ref": "#/components/responses/StorageError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ConcurrentUpdate"
+          }
+        }
+      }
+    },
     "/api/v1/principals": {
       "get": {
         "tags": [
@@ -2859,6 +2949,26 @@
   },
   "components": {
     "schemas": {
+      "AuditLogPage": {
+        "type": "object",
+        "description": "Response of `GET /api/v1/audit` (design 0012, #153).",
+        "required": [
+          "storage_enabled",
+          "events"
+        ],
+        "properties": {
+          "events": {
+            "type": "array",
+            "items": {},
+            "description": "Matching audit events (`ref`, `request`, `admin`), ordered chronologically."
+          },
+          "storage_enabled": {
+            "type": "boolean",
+            "description": "Whether the object-storage audit sink is enabled on this server."
+          }
+        },
+        "additionalProperties": false
+      },
       "Binding": {
         "type": "object",
         "description": "A role granted to a subject at a scope.",
@@ -4171,6 +4281,10 @@
     {
       "name": "identity",
       "description": "Who is calling"
+    },
+    {
+      "name": "audit",
+      "description": "Tamper-evident audit log (global admins; design 0012)"
     },
     {
       "name": "principals",

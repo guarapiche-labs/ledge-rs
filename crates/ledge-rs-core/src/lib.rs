@@ -36,7 +36,11 @@ pub mod store;
 pub mod tree;
 
 pub use api::{ByteStream, Repo, UploadStream};
-pub use audit::{AuditContext, RefEvent, RefObserver};
+pub use audit::{
+    AUDIT_SCHEMA, AuditContext, AuditFilter, AuditKey, AuditProblem, AuditVerifyReport,
+    AuditWriter, MAX_BATCH_EVENTS, MIN_AUDIT_SECRET_LEN, RefEvent, RefObserver, format_utc_day,
+    parse_since_ms, read_audit_events, verify_audit_log,
+};
 pub use cache::{Cache, CacheStats};
 pub use catalog::Catalog;
 pub use entry::Entry;

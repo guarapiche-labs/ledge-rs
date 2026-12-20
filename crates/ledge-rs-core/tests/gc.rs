@@ -224,3 +224,74 @@ async fn token_grace_counts_from_death_not_birth() {
     );
     assert_history_intact(&r).await;
 }
+
+/// GC with zero grace never deletes `_ledge/audit/` batches or `streams.json`
+/// (#153, design 0012), even if a repository shares the same storage root.
+#[tokio::test]
+async fn gc_never_touches_audit_log_objects() {
+    use ledge_rs_core::{
+        AuditKey, AuditWriter, Catalog, RepoOptions, Store, TreeConfig, verify_audit_log,
+    };
+    use std::sync::Arc;
+
+    let raw: Arc<dyn object_store::ObjectStore> = Arc::new(object_store::memory::InMemory::new());
+    let root = Store::new(raw.clone(), "lake");
+    let key = AuditKey::new(&"a".repeat(32), None).unwrap();
+    let writer = AuditWriter::new(root.clone(), key.clone(), Some("pod-1".into()));
+    writer.push_line(r#"{"v":1,"kind":"ref","time":1000,"repo":"sales","op":"commit"}"#.into());
+    let written = writer.flush().await.unwrap();
+    assert_eq!(written.len(), 1);
+
+    // 1. Catalog repository under `lake/repos/sales`.
+    let catalog = Catalog::new(raw.clone(), "lake");
+    let sales = catalog.create("sales", "main").await.unwrap();
+    sales.set_protected_branches(vec![]).await.unwrap();
+    sales
+        .put("main", "dead", Bytes::from_static(b"garbage"))
+        .await
+        .unwrap();
+    sales
+        .reset("main", ledge_rs_core::ResetScope::All)
+        .await
+        .unwrap();
+    let rep = sales
+        .gc(GcOptions {
+            grace: Duration::ZERO,
+            dry_run: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(rep.data_deleted, 1);
+
+    // 2. Embedded repository opened directly at `lake` itself (sharing `_ledge/`).
+    let embedded = Repository::create(
+        raw,
+        "lake",
+        "main",
+        TreeConfig::default(),
+        RepoOptions::default(),
+    )
+    .await
+    .unwrap();
+    embedded.set_protected_branches(vec![]).await.unwrap();
+    embedded
+        .put("main", "dead2", Bytes::from_static(b"garbage2"))
+        .await
+        .unwrap();
+    embedded
+        .reset("main", ledge_rs_core::ResetScope::All)
+        .await
+        .unwrap();
+    let rep2 = embedded
+        .gc(GcOptions {
+            grace: Duration::ZERO,
+            dry_run: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(rep2.data_deleted, 1);
+
+    let verify = verify_audit_log(&root, &key).await.unwrap();
+    assert!(verify.is_clean(), "{:?}", verify.problems);
+    assert_eq!(verify.batches, 1);
+}

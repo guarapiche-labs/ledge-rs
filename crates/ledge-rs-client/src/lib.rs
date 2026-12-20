@@ -377,6 +377,34 @@ impl Client {
         self.json(Method::GET, self.url(&["whoami"]), None).await
     }
 
+    /// Read events from the server's storage audit sink (global admins only):
+    /// `{storage_enabled, events}`.
+    pub async fn audit_log(
+        &self,
+        since: Option<&str>,
+        repo: Option<&str>,
+        kind: Option<&str>,
+        limit: Option<usize>,
+    ) -> Result<Value> {
+        let mut url = self.url(&["audit"]);
+        {
+            let mut q = url.query_pairs_mut();
+            if let Some(s) = since {
+                q.append_pair("since", s);
+            }
+            if let Some(r) = repo {
+                q.append_pair("repo", r);
+            }
+            if let Some(k) = kind {
+                q.append_pair("kind", k);
+            }
+            if let Some(n) = limit {
+                q.append_pair("limit", &n.to_string());
+            }
+        }
+        self.json(Method::GET, url, None).await
+    }
+
     /// Repository names.
     pub async fn list_repos(&self) -> Result<Vec<String>> {
         parse(

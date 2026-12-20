@@ -565,6 +565,29 @@
       "additionalProperties": false,
       "description": "Audit log (design 0012)",
       "properties": {
+        "log": {
+          "type": "boolean",
+          "description": "Emit JSON lines on the ledge::audit stdout target (LEDGE_AUDIT_LOG)"
+        },
+        "storage": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "description": "Write MAC-chained batches to _ledge/audit/ when integrity.existingSecret is set (LEDGE_AUDIT_STORAGE)"
+            },
+            "flushSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Batch flush window in seconds (LEDGE_AUDIT_FLUSH_SECONDS)"
+            },
+            "sync": {
+              "type": "boolean",
+              "description": "Flush to storage before returning each HTTP response (LEDGE_AUDIT_STORAGE_SYNC)"
+            }
+          }
+        },
         "reads": {
           "type": "boolean",
           "description": "Log read requests too (LEDGE_AUDIT_READS)"
@@ -573,6 +596,14 @@
           "type": "integer",
           "minimum": 0,
           "description": "List a commit's changed paths up to this many (LEDGE_AUDIT_MAX_PATHS)"
+        },
+        "trustedProxies": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Proxy IPs or CIDRs whose X-Forwarded-For header is trusted (LEDGE_AUDIT_TRUSTED_PROXIES)"
         }
       }
     }

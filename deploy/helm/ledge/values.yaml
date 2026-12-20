@@ -88,10 +88,19 @@ logFormat: json
 # repositories (LEDGE_CACHE_MIB). Keep it well below resources.limits.memory;
 # raise both together for large or many repositories.
 cacheMiB: 128
-# Audit log (design 0012): one JSON line per event on the ledge::audit log target (stdout).
+# Audit log (design 0012): stdout (`ledge::audit`) and MAC-chained batches in
+# `_ledge/audit/` (needs `integrity.existingSecret`). By default, events wait up
+# to `flushSeconds` in memory before being written to storage; set `sync: true`
+# for 0 s crash window at the cost of one storage write per request.
 audit:
+  log: true            # LEDGE_AUDIT_LOG: one JSON line per event on stdout
+  storage:
+    enabled: true      # LEDGE_AUDIT_STORAGE: authoritative MAC-chained log in `_ledge/audit/`
+    flushSeconds: 5    # LEDGE_AUDIT_FLUSH_SECONDS: batch window (>= 1)
+    sync: false        # LEDGE_AUDIT_STORAGE_SYNC: flush before returning each response
   reads: true          # LEDGE_AUDIT_READS: log read requests too, not only changes
   maxPaths: 100        # LEDGE_AUDIT_MAX_PATHS: list a commit's paths up to this many
+  trustedProxies: []   # LEDGE_AUDIT_TRUSTED_PROXIES: IPs/CIDRs whose X-Forwarded-For is believed
 extraEnv: []
 
 service:

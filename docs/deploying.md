@@ -175,6 +175,21 @@ With `fsck.enabled`, a CronJob runs it nightly through the server, which exports
 
 The chart's alerts ([Monitoring](#monitoring)) cover both. The gauges live in the replica that served the check, so aggregate them with `max by (repo)`. After a restart they reappear with the next run.
 
+### Audit log (`ledge::audit` and `_ledge/audit/`)
+ledge-server records three kinds of events ([design 0012](design/0012-audit-log.md)): `ref` (every branch or tag CAS move, with before/after commits and up to `audit.maxPaths` changed paths), `request` (every API and UI request, reads included by default, plus failed authentications), and `admin` (principals, keys, role bindings, repository creation/deletion and settings — never secrets).
+
+Both sinks are enabled by default:
+1. **Stdout (`audit.log=true`):** one JSON line per event on the `ledge::audit` tracing target for cluster log shipping.
+2. **Object storage (`audit.storage.enabled=true`):** authoritative MAC-chained JSONL batches at `_ledge/audit/<yyyy-mm-dd>/<replica>/<seq>.jsonl`, anchored by the MAC-sealed replica manifest `_ledge/audit/streams.json` so modifying a batch, deleting an intermediate batch, or deleting an entire replica's prefix is detected. Requires `integrity.existingSecret` (`LEDGE_INTEGRITY_KEY`); without it, the server starts with the storage sink disabled, logs a warning, and exports `ledge_audit_storage_enabled 0`.
+
+**Durability window:** by default, each replica flushes at most once every `audit.storage.flushSeconds` (5 s) or every 1,000 events (plus on graceful shutdown), so **an abrupt crash or `SIGKILL` can lose up to 5 s of buffered storage audit events** (exported as `ledge_audit_flush_window_seconds`). Set `audit.storage.sync=true` (`LEDGE_AUDIT_STORAGE_SYNC=true`) to flush synchronously before every HTTP response (`0 s` window) when completeness outweighs write latency. Garbage collection never touches `_ledge/audit/`; apply an object-storage lifecycle rule (and Object Lock where available) for retention.
+
+Global admins can query and verify the storage log:
+```sh
+ledge audit --server https://ledge.example.com log --since 24h --repository sales
+LEDGE_INTEGRITY_KEY=… ledge --repo s3://my-bucket/ledge audit verify   # exit 7 on tampering or gaps
+```
+
 ### Monitoring
 ledge-server exports Prometheus metrics on the `metrics` port (9090, `/metrics`):
 
@@ -184,6 +199,8 @@ ledge-server exports Prometheus metrics on the `metrics` port (9090, `/metrics`)
 | `ledge_http_request_duration_seconds` | same | Histogram |
 | `ledge_authz_denied_total` | `needed` (the role that was missing) | Requests refused by RBAC |
 | `ledge_fsck_problems`, `ledge_fsck_last_run_timestamp_seconds` | `repo` | From the fsck CronJob (above) |
+| `ledge_audit_storage_enabled`, `ledge_audit_flush_window_seconds` | | `1` when `_ledge/audit/` MAC-chained batches are active (`0` without `LEDGE_INTEGRITY_KEY`), and the configured crash window (`0` with `sync=true`) |
+| `ledge_audit_batches_written_total`, `ledge_audit_flush_errors_total` | | Storage audit sink writes and errors |
 | `ledge_cache_bytes`, `ledge_cache_max_bytes`, `ledge_cache_entries`, `ledge_cache_hits_total`, `ledge_cache_misses_total` | | The tree-node and commit cache shared by all repositories |
 
 **Memory.** Tree nodes and commits are cached in one budget for all repositories, `LEDGE_CACHE_MIB` (chart: `cacheMiB`, default 128). Entries are weighed by their size in memory, and the least useful ones are evicted first. Keep the budget well below `resources.limits.memory` (512 Mi by default) and raise both together. A low hit ratio (`ledge_cache_hits_total` against `ledge_cache_misses_total`) under steady load means the budget is too small for the working set.

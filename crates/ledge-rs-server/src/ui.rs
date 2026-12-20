@@ -255,6 +255,16 @@ impl Sessions {
 
 /// Mount the UI at `/ui` on `app` (the API router).
 pub fn mount(app: Router, state: Arc<AppState>, cfg: UiConfig) -> Router {
+    mount_with_audit(app, state, cfg, Arc::new(crate::audit::Audit::default()))
+}
+
+/// Mount the UI at `/ui` on `app` sharing `audit` with the API router.
+pub fn mount_with_audit(
+    app: Router,
+    state: Arc<AppState>,
+    cfg: UiConfig,
+    audit: Arc<crate::audit::Audit>,
+) -> Router {
     let source: Arc<dyn RepoSource> = Arc::new(Source(state.clone()));
     let ui = ledge_rs_ui::router(source, BASE);
     let ui = match &state.auth {
@@ -274,7 +284,9 @@ pub fn mount(app: Router, state: Arc<AppState>, cfg: UiConfig) -> Router {
         }
     };
     // UI requests are audited like API requests (design 0012)
-    let ui = ui.route_layer(middleware::from_fn(crate::audit::requests));
+    let ui = ui
+        .route_layer(middleware::from_fn(crate::audit::requests))
+        .layer(crate::audit::layer(audit));
     app.nest(BASE, ui)
         .route("/ui/", get(|| async { Redirect::permanent(BASE) }))
 }
@@ -285,7 +297,9 @@ async fn anonymous(mut req: Request, next: Next) -> Response {
         logout: None,
         source: None,
     });
-    next.run(req).await
+    let mut resp = next.run(req).await;
+    resp.extensions_mut().insert(Principal::anonymous());
+    resp
 }
 
 async fn require_session(State(s): State<Sessions>, mut req: Request, next: Next) -> Response {
@@ -406,11 +420,13 @@ async fn login(State(s): State<Sessions>, Form(f): Form<LoginForm>) -> Response 
             tracing::info!(principal = %p.name, "ui sign-in");
             p.groups = s.bound_groups(&p).await;
             let cookie = s.cookie(&s.issue(&p), SESSION_TTL.as_secs());
-            (
+            let mut resp = (
                 StatusCode::SEE_OTHER,
                 [(header::LOCATION, next), (header::SET_COOKIE, cookie)],
             )
-                .into_response()
+                .into_response();
+            resp.extensions_mut().insert(p);
+            resp
         }
         Err(_) => (
             StatusCode::UNAUTHORIZED,

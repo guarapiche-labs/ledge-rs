@@ -79,6 +79,12 @@ impl Catalog {
         &self.nodes
     }
 
+    /// A [`Store`] scoped to this catalog's storage root (`<root>`).
+    #[must_use]
+    pub fn root_store(&self) -> Store {
+        Store::new(self.store.clone(), &self.root)
+    }
+
     /// Default committer of the repository handles (callers usually override
     /// it per request with [`Repository::with_identity`]).
     #[must_use]

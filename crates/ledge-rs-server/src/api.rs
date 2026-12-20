@@ -44,9 +44,15 @@ const META_PREFIX: &str = "x-ledge-meta-";
 
 /// The full application router (API + probes). Metrics are served separately.
 pub fn router(state: Arc<AppState>) -> Router {
+    router_with_audit(state, Arc::new(crate::audit::Audit::default()))
+}
+
+/// Like [`router`], configured with an explicit [`crate::audit::Audit`] sink.
+pub fn router_with_audit(state: Arc<AppState>, audit: Arc<crate::audit::Audit>) -> Router {
     let api = Router::new()
         .route("/whoami", get(whoami))
         .route("/signing-keys", get(signing_keys))
+        .route("/audit", get(get_audit))
         .route("/principals", get(list_principals).post(create_principal))
         .route(
             "/principals/{name}",
@@ -112,6 +118,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .fallback(not_found)
         .route_layer(middleware::from_fn(crate::observability::track))
         .route_layer(middleware::from_fn(crate::audit::requests))
+        .layer(crate::audit::layer(audit))
         .layer(PropagateRequestIdLayer::x_request_id())
         .layer(TraceLayer::new_for_http())
         .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
@@ -321,6 +328,69 @@ pub(crate) async fn signing_keys(State(s): State<Arc<AppState>>) -> Json<Value> 
     Json(json!({"signing_key": s.catalog.signing_key_id(), "trusted": trusted}))
 }
 
+#[derive(Deserialize, IntoParams)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AuditQuery {
+    /// Lower time bound: relative (`24h`, `30m`, `7d`), `YYYY-MM-DD`, or Unix ms.
+    since: Option<String>,
+    /// Filter to events concerning this repository.
+    repo: Option<String>,
+    /// Filter to one event kind (`ref`, `request` or `admin`).
+    kind: Option<String>,
+    /// Maximum most-recent matching events returned (default 200, max 5000).
+    limit: Option<usize>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/audit",
+    tag = "audit",
+    operation_id = "get_audit",
+    summary = "Read events from the object-storage audit sink (global admins; design 0012)",
+    params(AuditQuery),
+    responses((status = 200, description = "Audit events ordered chronologically", body = crate::openapi::AuditLogPage))
+)]
+pub(crate) async fn get_audit(
+    State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
+    Extension(audit): Extension<Arc<crate::audit::Audit>>,
+    Query(q): Query<AuditQuery>,
+) -> ApiResult<Json<Value>> {
+    require_global_admin(&s, &p).await?;
+    if let Some(k) = q.kind.as_deref()
+        && !matches!(k, "ref" | "request" | "admin")
+    {
+        return Err(ApiError::invalid(format!(
+            "audit kind must be ref, request or admin, got {k:?}"
+        )));
+    }
+    let limit = q.limit.unwrap_or(200);
+    if !(1..=5_000).contains(&limit) {
+        return Err(ApiError::invalid(format!(
+            "audit limit must be between 1 and 5000, got {limit}"
+        )));
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    let since_ms = q
+        .since
+        .as_deref()
+        .map(|spec| ledge_rs_core::parse_since_ms(spec, now))
+        .transpose()?;
+    let (storage_enabled, events) = audit
+        .query(&ledge_rs_core::AuditFilter {
+            since_ms,
+            repo: q.repo,
+            kind: q.kind,
+            limit,
+        })
+        .await?;
+    Ok(Json(
+        json!({"storage_enabled": storage_enabled, "events": events}),
+    ))
+}
+
 // ---- principals (admin only) -----------------------------------------------------
 
 fn authenticator(s: &AppState) -> ApiResult<&crate::identity::Authenticator> {
@@ -408,7 +478,12 @@ pub(crate) async fn create_principal(
         .create(&b.name, b.admin)
         .await?;
     tracing::info!(by = %p.name, principal = %sp.name, admin = sp.admin, "principal created");
-    Ok(created(principal_json(&sp)))
+    let body = principal_json(&sp);
+    Ok(crate::audit::with_admin_notice(
+        created(body),
+        sp.name,
+        Some(json!({"admin": sp.admin})),
+    ))
 }
 
 #[utoipa::path(
@@ -424,13 +499,17 @@ pub(crate) async fn delete_principal(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path(name): Path<String>,
-) -> ApiResult<StatusCode> {
+) -> ApiResult<Response> {
     require_global_admin(&s, &p).await?;
     let a = authenticator(&s)?;
     let ids = a.principals.delete(&name).await?;
     a.forget_keys(&ids);
     tracing::info!(by = %p.name, principal = %name, "principal deleted");
-    Ok(StatusCode::NO_CONTENT)
+    Ok(crate::audit::with_admin_notice(
+        StatusCode::NO_CONTENT,
+        name,
+        Some(json!({"revoked_keys": ids.len()})),
+    ))
 }
 
 #[utoipa::path(
@@ -450,8 +529,11 @@ pub(crate) async fn create_key(
     require_global_admin(&s, &p).await?;
     let k = authenticator(&s)?.principals.create_key(&name).await?;
     tracing::info!(by = %p.name, principal = %name, key = %k.access_key_id, "access key created");
-    Ok(created(
-        json!({"access_key_id": k.access_key_id, "secret": k.secret}),
+    let key_id = k.access_key_id.clone();
+    Ok(crate::audit::with_admin_notice(
+        created(json!({"access_key_id": k.access_key_id, "secret": k.secret})),
+        name,
+        Some(json!({"access_key_id": key_id})),
     ))
 }
 
@@ -468,13 +550,17 @@ pub(crate) async fn delete_key(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path((name, id)): Path<(String, String)>,
-) -> ApiResult<StatusCode> {
+) -> ApiResult<Response> {
     require_global_admin(&s, &p).await?;
     let a = authenticator(&s)?;
     a.principals.delete_key(&name, &id).await?;
     a.forget_keys(std::slice::from_ref(&id));
     tracing::info!(by = %p.name, principal = %name, key = %id, "access key revoked");
-    Ok(StatusCode::NO_CONTENT)
+    Ok(crate::audit::with_admin_notice(
+        StatusCode::NO_CONTENT,
+        name,
+        Some(json!({"access_key_id": id})),
+    ))
 }
 
 // ---- role bindings (global admins) ----------------------------------------------------
@@ -517,6 +603,15 @@ pub(crate) async fn list_access(
     Ok(Json(access_of(&s)?.list().await?))
 }
 
+fn subject_label(s: &Subject) -> String {
+    let kind = match s.kind {
+        crate::access::SubjectKind::User => "user",
+        crate::access::SubjectKind::Group => "group",
+        crate::access::SubjectKind::Service => "service",
+    };
+    format!("{kind}:{}", s.name)
+}
+
 #[utoipa::path(
     post,
     path = "/api/v1/access",
@@ -536,7 +631,13 @@ pub(crate) async fn grant_access(
         .grant(b.subject, b.role, &b.scope, &p.name)
         .await?;
     tracing::info!(by = %p.name, id = %binding.id, subject = ?binding.subject, role = binding.role.as_str(), scope = %binding.scope, "role granted");
-    Ok(created(json!(binding)))
+    let subj = subject_label(&binding.subject);
+    let details = json!({"id": binding.id, "role": binding.role, "scope": binding.scope});
+    Ok(crate::audit::with_admin_notice(
+        created(json!(binding)),
+        subj,
+        Some(details),
+    ))
 }
 
 #[utoipa::path(
@@ -552,11 +653,15 @@ pub(crate) async fn revoke_access(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path(id): Path<String>,
-) -> ApiResult<StatusCode> {
+) -> ApiResult<Response> {
     require_global_admin(&s, &p).await?;
     let b = access_of(&s)?.revoke(&id).await?;
     tracing::info!(by = %p.name, id = %b.id, subject = ?b.subject, role = b.role.as_str(), scope = %b.scope, "role revoked");
-    Ok(StatusCode::NO_CONTENT)
+    Ok(crate::audit::with_admin_notice(
+        StatusCode::NO_CONTENT,
+        subject_label(&b.subject),
+        Some(json!({"id": b.id, "role": b.role, "scope": b.scope})),
+    ))
 }
 
 // ---- repositories --------------------------------------------------------------
@@ -625,7 +730,12 @@ pub(crate) async fn create_repo(
         )));
     }
     let r = s.catalog.create(&b.name, &b.default_branch).await?;
-    Ok(created(repo_info(&b.name, &r).await?))
+    let info = repo_info(&b.name, &r).await?;
+    Ok(crate::audit::with_admin_notice(
+        created(info),
+        b.name,
+        Some(json!({"default_branch": b.default_branch})),
+    ))
 }
 
 #[utoipa::path(
@@ -660,10 +770,14 @@ pub(crate) async fn delete_repo(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path(repo): Path<String>,
-) -> ApiResult<StatusCode> {
+) -> ApiResult<Response> {
     need(&s, &p, &repo, Role::Admin).await?;
     s.catalog.delete(&repo).await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(crate::audit::with_admin_notice(
+        StatusCode::NO_CONTENT,
+        repo,
+        None,
+    ))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -708,12 +822,15 @@ pub(crate) async fn put_settings(
     Extension(p): Extension<Principal>,
     Path(repo): Path<String>,
     Json(b): Json<Settings>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Response> {
     need(&s, &p, &repo, Role::Admin).await?;
     let r = s.catalog.get(&repo).await?;
     r.set_protected_branches(b.protected_branches).await?;
-    Ok(Json(
-        json!({"protected_branches": r.protected_branches().await?}),
+    let protected = r.protected_branches().await?;
+    Ok(crate::audit::with_admin_notice(
+        Json(json!({"protected_branches": protected})),
+        repo,
+        Some(json!({"protected_branches": protected})),
     ))
 }
 

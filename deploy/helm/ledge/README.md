@@ -25,7 +25,8 @@ The full guide is [docs/deploying.md](https://github.com/guarapiche-labs/ledge-r
 | `auth.oidc.issuers`, `auth.oidc.audience` | | Sign-in with your identity provider |
 | `auth.bootstrapAdmin.existingSecret` | | The first admin's access key (`key-id`, `secret`) |
 | `auth.defaultRole` | | Role every authenticated principal gets (`reader`, …) |
-| `integrity.existingSecret` | | MAC key for principals and role bindings (recommended) |
+| `integrity.existingSecret` | | MAC key for principals, role bindings and the `_ledge/audit/` storage log (recommended) |
+| `audit.*` | both sinks on | `audit.log` (stdout) and `audit.storage.*` (`flushSeconds: 5`, `sync: false`, `reads: true`, `trustedProxies: []`) |
 | `signing.existingSecret` | | Ed25519 key that signs every commit (recommended) |
 | `cacheMiB` | `128` | Shared cache for tree nodes and commits; keep it below `resources.limits.memory` |
 | `replicaCount`, `autoscaling.*`, `podDisruptionBudget.*` | 2, off, `minAvailable: 1` | Replicas are interchangeable |
