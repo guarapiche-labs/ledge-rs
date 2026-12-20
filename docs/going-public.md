@@ -1,6 +1,6 @@
 # Going public: checklist
 
-The steps that need the owner (Gian) when the repository is made public, collected in one place. Automation that depends on visibility (release-please, publishing, CodeQL, attestations) checks `github.event.repository.private` and starts by itself.
+The steps that need the owner (Gian) when the repository is made public, collected in one place. Release automation (release-please, crates.io and PyPI publishing) checks `github.event.repository.private` and starts by itself. CodeQL, secret scanning, push protection and image attestations already run while private, under the organisation's Enterprise plan (GitHub Code Security and Secret Protection).
 
 ## Before flipping visibility
 
@@ -11,10 +11,10 @@ The steps that need the owner (Gian) when the repository is made public, collect
 
 ## Right after (Settings → Code security)
 
-- [ ] **Private vulnerability reporting:** on (SECURITY.md links to it).
-- [ ] **Secret scanning** and **push protection:** on.
-- [ ] **Dependabot alerts:** on (version updates are already configured in `.github/dependabot.yml`).
-- [ ] **Code scanning:** `.github/workflows/codeql.yml` starts running; check the first results under *Security → Code scanning*.
+- [ ] **Private vulnerability reporting:** on (SECURITY.md links to it; it only applies to public repositories).
+- [x] **Secret scanning** and **push protection:** already on (Secret Protection licence).
+- [x] **Dependabot security updates:** already on (version updates are configured in `.github/dependabot.yml`).
+- [x] **Code scanning:** `.github/workflows/codeql.yml` runs while private (Code Security licence). Review open alerts under *Security → Code scanning* before going public.
 - [ ] Branch protection on `main` still requires the CI checks, signed commits and a review.
 
 ## First release (v0.1.0)

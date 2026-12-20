@@ -1,7 +1,7 @@
 # CodeQL code scanning (#65): Rust, Python and the workflows themselves.
-# Free on public repositories; on a private one it needs a paid GitHub
-# Advanced Security licence, so it stays dormant until the repository is
-# public (#24, #25).
+# Runs now, while private: the organisation's Enterprise plan includes
+# GitHub Code Security (checked 2026-12-20: code_security enabled on the
+# repository, billed per active committer).
 name: CodeQL
 
 on:
@@ -16,7 +16,6 @@ permissions:
 
 jobs:
   analyze:
-    if: ${{ !github.event.repository.private }}
     name: CodeQL (${{ matrix.language }})
     runs-on: ubuntu-latest
     permissions:
