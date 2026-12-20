@@ -41,6 +41,9 @@ pub struct Catalog {
     trusted: Option<Arc<crate::TrustedKeys>>,
     /// Node and commit cache shared by every repository of the catalog.
     nodes: crate::Cache,
+    /// Told about every branch and tag change in every repository (design 0012).
+    observer: Option<Arc<dyn crate::RefObserver>>,
+    audit_max_paths: usize,
     cache: RwLock<HashMap<String, Repository>>,
 }
 
@@ -55,6 +58,8 @@ impl Catalog {
             signer: None,
             trusted: None,
             nodes: crate::Cache::global(),
+            observer: None,
+            audit_max_paths: 100,
             cache: RwLock::default(),
         }
     }
@@ -95,6 +100,19 @@ impl Catalog {
         self
     }
 
+    /// Report every branch and tag change of every repository to `observer`
+    /// (design 0012), listing up to `max_paths` changed paths per event.
+    #[must_use]
+    pub fn with_observer(
+        mut self,
+        observer: Arc<dyn crate::RefObserver>,
+        max_paths: usize,
+    ) -> Self {
+        self.observer = Some(observer);
+        self.audit_max_paths = max_paths;
+        self
+    }
+
     /// The signing key's id, if commits are signed.
     #[must_use]
     pub fn signing_key_id(&self) -> Option<&str> {
@@ -119,8 +137,11 @@ impl Catalog {
         }
     }
 
-    fn opts(&self) -> RepoOptions {
+    fn opts(&self, name: &str) -> RepoOptions {
         RepoOptions {
+            name: name.to_owned(),
+            observer: self.observer.clone(),
+            audit_max_paths: self.audit_max_paths,
             committer: self.committer.clone(),
             signer: self.signer.clone(),
             trusted: self.trusted.clone(),
@@ -145,7 +166,7 @@ impl Catalog {
             &self.repo_root(name),
             default_branch,
             TreeConfig::default(),
-            self.opts(),
+            self.opts(name),
         )
         .await?;
         self.cache.write().await.insert(name.to_owned(), r.clone());
@@ -165,7 +186,8 @@ impl Catalog {
                 Err(e) => return Err(e),
             }
         }
-        let r = match Repository::open(self.store.clone(), &self.repo_root(name), self.opts()).await
+        let r = match Repository::open(self.store.clone(), &self.repo_root(name), self.opts(name))
+            .await
         {
             Err(Error::NotFound(_)) => return Err(Error::NotFound(format!("repository {name}"))),
             other => other?,

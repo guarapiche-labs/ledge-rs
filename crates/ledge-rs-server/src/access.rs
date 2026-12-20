@@ -430,6 +430,7 @@ mod tests {
             admin: false,
             kind,
             groups: groups.iter().map(|g| (*g).to_owned()).collect(),
+            request_id: None,
         }
     }
 

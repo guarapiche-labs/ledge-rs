@@ -111,6 +111,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/readyz", get(readyz))
         .fallback(not_found)
         .route_layer(middleware::from_fn(crate::observability::track))
+        .route_layer(middleware::from_fn(crate::audit::requests))
         .layer(PropagateRequestIdLayer::x_request_id())
         .layer(TraceLayer::new_for_http())
         .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
@@ -129,7 +130,12 @@ async fn repo_as(
     Ok(s.catalog
         .get(name)
         .await?
-        .with_identity(p.name.clone(), author))
+        .with_identity(p.name.clone(), author)
+        .with_context(ledge_rs_core::AuditContext {
+            request_id: p.request_id.clone(),
+            principal_kind: Some(p.kind.to_owned()),
+            admin: p.admin,
+        }))
 }
 
 // ---- authorization (ADR 0008) ---------------------------------------------------
@@ -807,7 +813,10 @@ pub(crate) async fn delete_branch(
     Path((repo, branch)): Path<(String, String)>,
 ) -> ApiResult<StatusCode> {
     need_on_branch(&s, &p, &repo, &branch).await?;
-    s.catalog.get(&repo).await?.delete_branch(&branch).await?;
+    repo_as(&s, &repo, &p, None)
+        .await?
+        .delete_branch(&branch)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -883,7 +892,7 @@ pub(crate) async fn delete_tag(
     Path((repo, tag)): Path<(String, String)>,
 ) -> ApiResult<StatusCode> {
     need(&s, &p, &repo, Role::Maintainer).await?;
-    s.catalog.get(&repo).await?.delete_tag(&tag).await?;
+    repo_as(&s, &repo, &p, None).await?.delete_tag(&tag).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

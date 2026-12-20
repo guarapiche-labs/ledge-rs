@@ -40,6 +40,8 @@ pub struct Principal {
     pub kind: &'static str,
     /// OIDC groups, from the configured groups claim (empty for service principals).
     pub groups: Vec<String>,
+    /// The request this principal made (`x-request-id`), for audit events.
+    pub request_id: Option<String>,
 }
 
 impl Principal {
@@ -51,6 +53,7 @@ impl Principal {
             admin: true,
             kind: "anonymous",
             groups: Vec::new(),
+            request_id: None,
         }
     }
 }
@@ -119,6 +122,7 @@ impl Authenticator {
             admin: sp.admin,
             kind: "service",
             groups: Vec::new(),
+            request_id: None,
         };
         let mut cache = self.cache();
         if cache.len() > 10_000 {
@@ -141,6 +145,7 @@ impl Authenticator {
             name: id.name,
             kind: "oidc",
             groups: id.groups,
+            request_id: None,
         })
     }
 
@@ -186,8 +191,17 @@ pub async fn authenticate(
         }
     };
     tracing::Span::current().record("principal", principal.name.as_str());
-    req.extensions_mut().insert(principal);
-    Ok(next.run(req).await)
+    let mut principal = principal;
+    principal.request_id = req
+        .headers()
+        .get("x-request-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    req.extensions_mut().insert(principal.clone());
+    let mut resp = next.run(req).await;
+    // for the audit middleware outside this one (design 0012)
+    resp.extensions_mut().insert(principal);
+    Ok(resp)
 }
 
 /// Reject non-admins.

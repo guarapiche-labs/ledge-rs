@@ -223,6 +223,7 @@ impl Sessions {
             admin,
             kind,
             groups,
+            request_id: None,
         })
     }
 
@@ -272,6 +273,8 @@ pub fn mount(app: Router, state: Arc<AppState>, cfg: UiConfig) -> Router {
             )
         }
     };
+    // UI requests are audited like API requests (design 0012)
+    let ui = ui.route_layer(middleware::from_fn(crate::audit::requests));
     app.nest(BASE, ui)
         .route("/ui/", get(|| async { Redirect::permanent(BASE) }))
 }
@@ -295,6 +298,7 @@ async fn require_session(State(s): State<Sessions>, mut req: Request, next: Next
         None => None,
     };
     if let Some(principal) = principal {
+        let who = principal.clone();
         req.extensions_mut().insert(Viewer {
             name: principal.name.clone(),
             logout: Some(format!("{BASE}/logout")),
@@ -303,7 +307,9 @@ async fn require_session(State(s): State<Sessions>, mut req: Request, next: Next
                 principal,
             })),
         });
-        next.run(req).await
+        let mut resp = next.run(req).await;
+        resp.extensions_mut().insert(who); // for the audit log (design 0012)
+        resp
     } else {
         let next_url = req
             .uri()

@@ -114,6 +114,12 @@ pub struct RepoOptions {
     /// [`Cache::global`](crate::Cache::global). Share one across
     /// repositories to bound their total memory (#148).
     pub cache: Option<crate::Cache>,
+    /// Repository name, recorded in audit events.
+    pub name: String,
+    /// Told about every successful branch and tag change (design 0012).
+    pub observer: Option<Arc<dyn crate::RefObserver>>,
+    /// Audit events list the changed paths up to this many; above it, only the count.
+    pub audit_max_paths: usize,
     /// Disable the write-validation step of the staging protocol.
     ///
     /// **Unsafe.** Exists only so experiments can show the write loss that
@@ -129,6 +135,9 @@ impl Default for RepoOptions {
             signer: None,
             trusted: None,
             cache: None,
+            name: String::new(),
+            observer: None,
+            audit_max_paths: 100,
             unsafe_skip_write_validation: false,
         }
     }
@@ -153,6 +162,8 @@ pub struct Repository {
 struct Identity {
     committer: String,
     author: Option<String>,
+    /// The request this handle serves, for audit events (design 0012).
+    context: Option<crate::AuditContext>,
 }
 
 #[derive(Debug)]
@@ -374,6 +385,7 @@ impl Repository {
         let identity = Arc::new(Identity {
             committer: opts.committer.clone(),
             author: None,
+            context: None,
         });
         Self {
             inner: Arc::new(Inner {
@@ -399,8 +411,68 @@ impl Repository {
         let author = author.filter(|a| a != &committer);
         Self {
             inner: self.inner.clone(),
-            identity: Arc::new(Identity { committer, author }),
+            identity: Arc::new(Identity {
+                committer,
+                author,
+                context: self.identity.context.clone(),
+            }),
         }
+    }
+
+    /// A handle to the same repository whose ref changes are reported with
+    /// `context` (the request they belong to; design 0012). Explicit, so it
+    /// survives spawned tasks and retries.
+    #[must_use]
+    pub fn with_context(&self, context: crate::AuditContext) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            identity: Arc::new(Identity {
+                committer: self.identity.committer.clone(),
+                author: self.identity.author.clone(),
+                context: Some(context),
+            }),
+        }
+    }
+
+    /// Whether ref changes are reported (callers skip collecting paths otherwise).
+    fn observed(&self) -> bool {
+        self.inner.opts.observer.is_some()
+    }
+
+    /// Report a ref change to the observer, if any.
+    fn emit(
+        &self,
+        reference: String,
+        op: &'static str,
+        before: Option<CommitId>,
+        after: Option<CommitId>,
+        paths: Option<Vec<String>>,
+    ) {
+        let Some(observer) = &self.inner.opts.observer else {
+            return;
+        };
+        let (paths, changed, paths_truncated) = match paths {
+            Some(p) if p.len() > self.inner.opts.audit_max_paths => (None, Some(p.len()), true),
+            Some(mut p) => {
+                p.sort();
+                let n = p.len();
+                (Some(p), Some(n), false)
+            }
+            None => (None, None, false),
+        };
+        observer.ref_moved(&crate::RefEvent {
+            repo: self.inner.opts.name.clone(),
+            reference,
+            op,
+            before,
+            after,
+            committer: self.identity.committer.clone(),
+            author: self.identity.author.clone(),
+            context: self.identity.context.clone(),
+            paths,
+            changed,
+            paths_truncated,
+        });
     }
 
     /// Committer recorded by this handle.
@@ -631,6 +703,7 @@ impl Repository {
     pub async fn create_branch(&self, name: &str, from: &str) -> Result<CommitId> {
         let commit = self.resolve(from).await?;
         self.create_branch_at(name, commit).await?;
+        self.emit(format!("branch:{name}"), "create", None, Some(commit), None);
         Ok(commit)
     }
 
@@ -640,8 +713,16 @@ impl Repository {
         if name == self.inner.config.default_branch {
             return Err(Error::invalid("branch to delete (default branch)", name));
         }
-        self.branch(name).await?;
-        self.inner.store.delete(&branch_key(name)).await
+        let (state, _) = self.branch(name).await?;
+        self.inner.store.delete(&branch_key(name)).await?;
+        self.emit(
+            format!("branch:{name}"),
+            "delete",
+            Some(state.commit),
+            None,
+            None,
+        );
+        Ok(())
     }
 
     /// Branch names.
@@ -663,10 +744,13 @@ impl Repository {
     pub async fn delete_tag(&self, name: &str) -> Result<()> {
         validate_name("tag name", name)?;
         let key = tag_key(name);
-        if self.inner.store.get(&key).await?.is_none() {
+        let Some((bytes, _)) = self.inner.store.get(&key).await? else {
             return Err(Error::NotFound(format!("tag {name}")));
-        }
-        self.inner.store.delete(&key).await
+        };
+        let before = from_json::<TagState>(&bytes, &key).ok().map(|t| t.commit);
+        self.inner.store.delete(&key).await?;
+        self.emit(format!("tag:{name}"), "delete", before, None, None);
+        Ok(())
     }
 
     /// Fail with [`Error::NotFound`] if the repository was deleted (possibly
@@ -724,6 +808,7 @@ impl Repository {
             .put_if_absent(&tag_key(name), to_json(&TagState { commit }))
             .await?
         {
+            self.emit(format!("tag:{name}"), "create", None, Some(commit), None);
             Ok(commit)
         } else {
             Err(Error::AlreadyExists(format!("tag {name}")))
@@ -885,10 +970,19 @@ impl Repository {
                     signature: None,
                 })
                 .await?;
+            let before = state.commit;
             let mut next = state;
             next.commit = id;
             next.seq += 1;
             if self.cas_branch(branch, &next, &version).await?.is_some() {
+                let paths = self.observed().then(|| changes.keys().cloned().collect());
+                self.emit(
+                    format!("branch:{branch}"),
+                    "commit",
+                    Some(before),
+                    Some(id),
+                    paths,
+                );
                 return Ok(id);
             }
         }
@@ -1247,6 +1341,8 @@ impl Repository {
             // 2. build
             let head = self.commit_info(state.commit).await?;
             let staged = self.read_staged(&remaining).await?;
+            let staged_paths: Option<Vec<String>> =
+                self.observed().then(|| staged.keys().cloned().collect());
             let tree = self.inner.trees.apply(head.tree, staged).await?;
             let mut publish = state.clone();
             publish.sealed.retain(|t| !remaining.contains(t));
@@ -1274,6 +1370,16 @@ impl Repository {
             // 3. publish
             if self.cas_branch(branch, &publish, &version).await?.is_some() {
                 // Committed tokens are now garbage; deleting them is left to GC.
+                if let Some(new) = id {
+                    let before = Some(state.commit);
+                    self.emit(
+                        format!("branch:{branch}"),
+                        "commit",
+                        before,
+                        Some(new),
+                        staged_paths,
+                    );
+                }
                 return id.ok_or_else(|| Error::NoChanges(branch.into()));
             }
             // 4. rebase: the branch moved; start again from its current state.
@@ -1302,6 +1408,8 @@ impl Repository {
                         seq: s.seq + 1,
                     };
                     if self.cas_branch(branch, &next, &v).await?.is_some() {
+                        let at = Some(s.commit);
+                        self.emit(format!("branch:{branch}"), "reset", at, at, None);
                         return Ok(());
                     }
                 }
@@ -1342,6 +1450,14 @@ impl Repository {
                 seq: s.seq + 1,
             };
             if self.cas_branch(branch, &next, &v).await?.is_some() {
+                let before = Some(s.commit);
+                self.emit(
+                    format!("branch:{branch}"),
+                    "reset-hard",
+                    before,
+                    Some(target),
+                    None,
+                );
                 return Ok(target);
             }
         }
@@ -1392,6 +1508,8 @@ impl Repository {
             let changes = self
                 .three_way(c.tree, pc.tree, head.tree, MergeStrategy::Fail)
                 .await?;
+            let changed_paths: Option<Vec<String>> =
+                self.observed().then(|| changes.keys().cloned().collect());
             let tree = self.inner.trees.apply(head.tree, changes).await?;
             if tree == head.tree {
                 return Err(Error::NoChanges(branch.into()));
@@ -1415,10 +1533,19 @@ impl Repository {
                     signature: None,
                 })
                 .await?;
+            let before = state.commit;
             let mut next = state;
             next.commit = new;
             next.seq += 1;
             if self.cas_branch(branch, &next, &version).await?.is_some() {
+                let before = Some(before);
+                self.emit(
+                    format!("branch:{branch}"),
+                    "revert",
+                    before,
+                    Some(new),
+                    changed_paths,
+                );
                 return Ok(new);
             }
         }
@@ -1499,6 +1626,8 @@ impl Repository {
             let changes = self
                 .three_way(bc.tree, sc.tree, dc.tree, opts.strategy)
                 .await?;
+            let changed_paths: Option<Vec<String>> =
+                self.observed().then(|| changes.keys().cloned().collect());
             let tree = self.inner.trees.apply(dc.tree, changes).await?;
             let message = if opts.message.is_empty() {
                 format!("Merge {source} into {dest}")
@@ -1523,6 +1652,14 @@ impl Repository {
             next.commit = id;
             next.seq += 1;
             if self.cas_branch(dest, &next, &version).await?.is_some() {
+                let before = Some(dest_head);
+                self.emit(
+                    format!("branch:{dest}"),
+                    "merge",
+                    before,
+                    Some(id),
+                    changed_paths,
+                );
                 return Ok(id);
             }
             // dest moved: recompute against its new head.

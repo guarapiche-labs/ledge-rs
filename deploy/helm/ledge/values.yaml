@@ -88,6 +88,10 @@ logFormat: json
 # repositories (LEDGE_CACHE_MIB). Keep it well below resources.limits.memory;
 # raise both together for large or many repositories.
 cacheMiB: 128
+# Audit log (design 0012): one JSON line per event on the ledge::audit log target (stdout).
+audit:
+  reads: true          # LEDGE_AUDIT_READS: log read requests too, not only changes
+  maxPaths: 100        # LEDGE_AUDIT_MAX_PATHS: list a commit's paths up to this many
 extraEnv: []
 
 service:

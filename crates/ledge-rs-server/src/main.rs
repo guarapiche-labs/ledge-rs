@@ -18,6 +18,7 @@ use ledge_rs_server::{AppState, Catalog, observability, router, ui};
 /// Git-style version control for data lakes: the HTTP service.
 #[derive(Debug, Parser)]
 #[command(name = "ledge-server", version = ledge_rs_core::VERSION, about)]
+#[allow(clippy::struct_excessive_bools)] // CLI flags, one per setting
 struct Args {
     /// Where repositories live: a directory, `file:///path`, `s3://bucket/prefix` or `az://container/prefix`
     /// (configured with the standard `AWS_*` or `AZURE_*` variables).
@@ -108,6 +109,12 @@ struct Args {
     /// all repositories (#148). Keep it well below the pod's memory limit.
     #[arg(long, env = "LEDGE_CACHE_MIB", default_value_t = 128)]
     cache_mib: u64,
+    /// Audit read requests too, not only changes (design 0012).
+    #[arg(long, env = "LEDGE_AUDIT_READS", default_value_t = true, action = clap::ArgAction::Set)]
+    audit_reads: bool,
+    /// Audit events list a commit's changed paths up to this many; above it, only the count.
+    #[arg(long, env = "LEDGE_AUDIT_MAX_PATHS", default_value_t = 100)]
+    audit_max_paths: usize,
     /// Log format.
     #[arg(long, env = "LEDGE_LOG_FORMAT", default_value = "text", value_parser = ["text", "json"])]
     log_format: String,
@@ -226,6 +233,13 @@ async fn shutdown_signal() {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     observability::init_logging(&args.log_format);
+    ledge_rs_server::audit::configure(ledge_rs_server::audit::Settings {
+        reads: args.audit_reads,
+    });
+    tracing::info!(
+        reads = args.audit_reads,
+        "audit log: JSON lines on the ledge::audit target (stdout); the storage sink is not available yet (#153)"
+    );
     let metrics = observability::init_metrics();
 
     let (store, prefix) = ledge_rs_core::location::parse(&args.storage)?;
@@ -260,7 +274,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         catalog: Catalog::new(store, prefix)
             .with_committer("ledge-server")
             .with_signing(signer, trusted)
-            .with_cache(ledge_rs_core::Cache::new(args.cache_mib << 20)),
+            .with_cache(ledge_rs_core::Cache::new(args.cache_mib << 20))
+            .with_observer(
+                Arc::new(ledge_rs_server::audit::LogSink),
+                args.audit_max_paths,
+            ),
         auth,
     });
     state
@@ -307,8 +325,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             tracing::warn!("TCP_NODELAY: {e}");
         }
     });
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
     Ok(())
 }

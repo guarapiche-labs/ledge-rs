@@ -213,6 +213,20 @@ helm upgrade ledge … \
 
 The rules and the dashboard's queries are checked with `promtool`, and the chart CI validates the resources against the Operator's CRD schemas.
 
+### Audit log
+
+Every request and every change is logged as one JSON line on the `ledge::audit` log target (stdout), so the cluster's log pipeline ships it ([design 0012](design/0012-audit-log.md)). Filter on that target, or on `"kind":` in the line, to route these events to your SIEM. Each event has `v` (schema version), `kind` and `time` (Unix ms):
+
+| `kind` | When | Main fields |
+| --- | --- | --- |
+| `ref` | A branch or tag moved (`op`: `create`, `delete`, `commit`, `merge`, `revert`, `reset`, `reset-hard`) | `repo`, `ref`, `before`, `after`, `committer`, `author`, `context` (`request_id`, `principal_kind`, `admin`), `paths` (up to `LEDGE_AUDIT_MAX_PATHS`, default 100) or `changed` + `paths_truncated` |
+| `request` | Every API and UI request (reads too, unless `LEDGE_AUDIT_READS=false`) and every failed authentication | `request_id`, `principal` (`name`, `kind`, `admin`; absent if authentication failed), `method`, `route` (template), `path`, `repo`, `status`, `duration_ms`, `client` |
+| `admin` | A successful change to principals, keys, role bindings, repositories or settings | `request_id`, `principal`, `action` (`principal.create`, `binding.grant`, `settings.update`, …), `subject` |
+
+Secrets and object contents are never logged. Health checks, metrics and the stylesheet aren't logged either. Chart: `audit.reads`, `audit.maxPaths`.
+
+The stdout log is only as tamper-resistant as your log pipeline. The audit log inside the bucket (MAC-chained batches that show no other identity changed the lake) comes with #153.
+
 ### Record integrity (principals and role bindings)
 Service principals and role bindings are stored in the bucket. Without protection, anyone who can write the bucket can plant an admin principal or grant themselves a role. With `LEDGE_INTEGRITY_KEY` (chart: `integrity.existingSecret`), every such record carries a MAC keyed by that secret, which never goes into storage. **Records without a valid MAC are ignored.** A planted principal can't log in. A tampered role-binding document counts as empty (fail closed) until an admin grants again through ledge. A warning is logged each time, and `ledge_integrity_rejected_total{kind}` counts it: alert on any increase.
 
