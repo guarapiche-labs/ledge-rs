@@ -57,7 +57,8 @@ if printf 'x' | "$LEDGE" put main - direct.txt; then echo "FAIL: main should be 
 step "kill a replica mid-test: the service must keep serving"
 victim="$(kubectl get pods -l app.kubernetes.io/name=ledge -o jsonpath='{.items[0].metadata.name}')"
 kubectl delete pod "$victim" --wait=false
-kill $pf; sleep 1
+kill "$pf" 2>/dev/null || true  # the port-forward exits by itself if its pod was the victim
+sleep 1
 kubectl port-forward svc/ledge 18080:8080 >/tmp/pf.log 2>&1 &
 pf=$!
 for _ in $(seq 1 30); do curl -sf localhost:18080/readyz >/dev/null && break; sleep 1; done
