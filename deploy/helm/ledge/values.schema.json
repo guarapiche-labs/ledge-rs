@@ -107,6 +107,10 @@
             },
             "groupsClaim": {
               "type": "string"
+            },
+            "kubernetesDiscovery": {
+              "type": "boolean",
+              "description": "Mount the cluster CA and a service-account token for issuer discovery (#20)"
             }
           }
         },
