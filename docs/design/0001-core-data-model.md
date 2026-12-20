@@ -1,6 +1,6 @@
 # 0001: Core data model and protocols
 
-- **Status:** Draft. Prototype implemented and measured; needs review.
+- **Status:** Implemented. The storage format is frozen as `FORMAT = 1` ([ADR 0010](../adr/0010-storage-format-v1.md)) and checked on every build by a golden repository fixture (#154). Measurements: [findings](../verification/2026-12-17-core-prototype.md).
 - **Date:** 2026-12-17
 - **Crates:** `ledge-rs-core`
 - **Findings:** [verification/2026-12-17-core-prototype.md](../verification/2026-12-17-core-prototype.md)

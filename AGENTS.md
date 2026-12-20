@@ -4,7 +4,7 @@ You are working on **ledge-rs**, a clean-room Rust reimplementation of Git-style
 
 **Start every session by:**
 1. Reading [CLEAN_ROOM.md](CLEAN_ROOM.md) and confirming the clean-room wall is active in your harness.
-2. Reading [docs/status.md](docs/status.md) (current state, key decisions, roadmap) and [docs/architecture-review-2026-12.md](docs/architecture-review-2026-12.md) (active remediation waves).
+2. Reading [docs/status.md](docs/status.md) (current state, key decisions, roadmap), [docs/architecture-review-2026-12.md](docs/architecture-review-2026-12.md) (active remediation waves), and the **Handover** section of the latest log in [docs/sessions/](docs/sessions/README.md).
 3. Checking every open pull request for unanswered review comments (including inline comments).
 
 ## Rule zero: the clean-room wall
@@ -52,11 +52,20 @@ Read [CLEAN_ROOM.md](CLEAN_ROOM.md) before doing anything else. In short:
      cargo test -j 4 --workspace --all-features --locked
      cargo deny check
      python3 -m unittest discover -s tools/clean-room && python3 -m unittest discover -s tools/adr && python3 tools/clean-room/wall.py scan
-     uv sync --project crates/ledge-rs-py --extra demo && uv run --project crates/ledge-rs-py --no-sync pytest -q crates/ledge-rs-py/tests
+     uv sync --project crates/ledge-rs-py --extra demo --extra fsspec && uv run --project crates/ledge-rs-py --no-sync pytest -q crates/ledge-rs-py/tests
      ```
    - **API changes:** `LEDGE_UPDATE_OPENAPI=1 cargo test -p ledge-rs-server --test openapi` and validate `docs/api/openapi.json` with `openapi-spec-validator`.
-   - **Workflows:** validate with `actionlint -shellcheck=`.
-   - **Helm chart / containers:** validate with `helm lint` + `kubeconform` (mirroring `.github/workflows/k8s.yml`'s `chart` job) and rootless `podman`.
+   - **Workflows:** validate with `actionlint -shellcheck=`. If it isn't installed, download the release binary (`gh release download -R rhysd/actionlint`).
+   - **Helm chart / containers:** validate with `helm lint` + `kubeconform` (mirroring `.github/workflows/k8s.yml`'s `chart` job; `gh release download v0.8.0 -R yannh/kubeconform`) and rootless `podman`.
+   - **After any merge to `main`, re-check open PRs for conflicts** (`gh pr list --json number,mergeable`). Rebase, re-run the checks, force-push, and update the SHA permalinks in the PR body.
+8. **Invariants that are easy to break.**
+   - **Storage format:** `FORMAT = 1` is frozen ([ADR 0010](docs/adr/0010-storage-format-v1.md)). If `format_v1` tests fail, the change breaks existing repositories: it needs `format = 2` and an ADR. **Never regenerate the golden fixture to make a test pass.**
+   - **`Repo` trait:** a new method needs both backends (`Repository`, `RemoteRepository`) and a case in `crates/ledge-rs-client/tests/conformance.rs`. Large objects go through the streaming methods, never whole-buffer `get` or `put`.
+   - **Audit log (design 0012):** a core operation that moves a branch or tag must call `emit(...)` after its CAS succeeds. A mutating server handler must build its handle with `repo_as` (it carries the request context). A new admin route must be added to `audit::admin_action`.
+   - **Chart:** every new value goes into `values.yaml` **and** `values.schema.json`. The schema is strict, so Helm refuses unknown keys.
+   - **Release and publishing** are gated on the repository being public (#25). Don't remove those gates. CodeQL, secret scanning and attestations run while private, because the Enterprise plan includes GitHub Code Security and Secret Protection.
+   - **Bot token limits:** the GitHub App token can't re-run workflows or read security or billing settings. Ask Gian to re-run, or use his `gh` login for **read-only** queries only.
+   - **UI screenshots:** `ledge --repo <dir> ui --listen 127.0.0.1:8099`, then `google-chrome --headless=new --screenshot=… --window-size=1440,900 <url>`. Stop the previous `ledge ui` first; a stale process keeps the port and serves old code.
 
 ## Map
 
@@ -70,3 +79,5 @@ Read [CLEAN_ROOM.md](CLEAN_ROOM.md) before doing anything else. In short:
 - `docs/status.md`: concise live state, decisions and roadmap pointers.
 - `docs/architecture-review-2026-12.md`: architectural audit tracker and `v0.1` execution waves.
 - `docs/adr/`: architecture decision records. `docs/design/`: living design notes. `docs/verification/`: protocol and benchmark findings. `docs/sessions/`: archived session logs.
+- `docs/releasing.md`, `docs/verifying-releases.md`, `docs/going-public.md`: the release pipeline, how users verify artifacts, and Gian's checklist for going public.
+- `crates/ledge-rs-core/tests/fixtures/format-v1/`: the golden `FORMAT = 1` repository (never regenerate; see 8.).

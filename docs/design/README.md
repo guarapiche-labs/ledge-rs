@@ -6,16 +6,16 @@ The **Sources** section is required. It is how ledge-rs shows that its behavior 
 
 | # | Note | Status |
 | --- | --- | --- |
-| [0001](0001-core-data-model.md) | Core data model and protocols (prolly tree, staging, commit, merge) | Draft, prototyped and measured ([findings](../verification/2026-12-17-core-prototype.md)) |
-| [0002](0002-service.md) | The service: git-style HTTP API, OIDC, clients, Kubernetes packaging | Draft, for review |
-| [0003](0003-web-ui.md) | Web UI: browse, git-style and row-level diffs, SQL (DataFusion), sessions | Implemented (v0, read-only) |
-| [0004](0004-storage-protection.md) | Protecting the storage: isolation, immutability, fsck, signed commits | Draft, for review |
-| [0005](0005-rbac.md) | Authorization (RBAC): roles, scopes, enforcement | Draft: plan |
+| [0001](0001-core-data-model.md) | Core data model and protocols (prolly tree, staging, commit, merge) | Implemented; `FORMAT = 1` frozen (ADR 0010, golden fixture #154) |
+| [0002](0002-service.md) | The service: git-style HTTP API, OIDC, clients, Kubernetes packaging | Accepted and implemented (API, OIDC including in-cluster service-account tokens #20, clients, chart) |
+| [0003](0003-web-ui.md) | Web UI: browse, git-style and row-level diffs, SQL (DataFusion), sessions | Implemented (v0, read-only); layout v1: PR 1 (frame) done, PRs 2–5 pending (#97) |
+| [0004](0004-storage-protection.md) | Protecting the storage: isolation, immutability, fsck, signed commits | Mostly implemented; storage audit sink (#153) and Object Lock (#36) pending |
+| [0005](0005-rbac.md) | Authorization (RBAC): roles, scopes, enforcement | Accepted (ADR 0008); steps 1–3 implemented |
 | [0006](0006-filesystem-operations.md) | Filesystem operations: metadata-only copy, move, recursive delete, directory listing | Implemented |
 | [0007](0007-fsck.md) | `ledge fsck`: integrity checking of refs, commits, trees, staging and data | Implemented |
 | [0008](0008-path-history.md) | Path history: which commits changed a file or directory (`log -- path`) | Implemented |
 | [0009](0009-row-diffs.md) | Row-level diffs of tables in the UI, CLI and Python (`ledge-rs-tables`) | Implemented |
 | [0010](0010-fsspec.md) | `ledge://` paths for Python data tools (fsspec) | Implemented |
 | [0011](0011-zero-copy-import.md) | Zero-copy import: register existing objects as a commit | Draft, for review |
-| [0012](0012-audit-log.md) | Audit log: who moved which ref (events, sinks, hash-chained batches) | Draft, for review |
+| [0012](0012-audit-log.md) | Audit log: who moved which ref (events, sinks, hash-chained batches) | Accepted; events and stdout sink implemented (#177), storage sink pending (#153) |
 | [0013](0013-cli-login.md) | `ledge login`: OIDC device flow and token cache for the CLI | Draft, for review |

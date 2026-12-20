@@ -18,18 +18,18 @@ Update the status checkboxes and PR links below as items land.
 | `AR-02` | Core, Client, Security | Deserialize `Commit` canonically in `ledge-rs-client` and pin byte-for-byte signed-commit golden test vectors | P1 | S | [#145](https://github.com/guarapiche-labs/ledge-rs/issues/145) | `v0.1` | - [x] Done ([#161](https://github.com/guarapiche-labs/ledge-rs/pull/161)) |
 | `AR-03` | Core, Server, UI | Add streaming byte I/O to `Repo` trait and fix unbounded full-file buffering in `/ui` `raw` downloads (pod OOM) | P1 | M | [#146](https://github.com/guarapiche-labs/ledge-rs/issues/146) | `v0.1` | - [x] Done ([#167](https://github.com/guarapiche-labs/ledge-rs/pull/167)) |
 | `AR-04` | Web UI (SQL) | Extract referenced SQL tables from `sqlparser` AST instead of substring matching; surface name collisions; cap tree scan | P1 | S | [#147](https://github.com/guarapiche-labs/ledge-rs/issues/147) | `v0.1` | - [x] Done ([#162](https://github.com/guarapiche-labs/ledge-rs/pull/162)) |
-| `AR-05` | Core, Server | Replace isolated per-repo `.clear()` caches with a process-wide byte-bounded LRU cache across `Catalog` | P2 | M | [#148](https://github.com/guarapiche-labs/ledge-rs/issues/148) | `v0.1` | - [ ] In review ([#169](https://github.com/guarapiche-labs/ledge-rs/pull/169), `moka`) |
+| `AR-05` | Core, Server | Replace isolated per-repo `.clear()` caches with a process-wide byte-bounded LRU cache across `Catalog` | P2 | M | [#148](https://github.com/guarapiche-labs/ledge-rs/issues/148) | `v0.1` | - [x] Done ([#169](https://github.com/guarapiche-labs/ledge-rs/pull/169), `moka`) |
 | `AR-06` | Core | Two-tier hot-branch merge contention fix: per-branch local FIFO queue + group-merge commit chaining into one CAS | P2 | M | [#135](https://github.com/guarapiche-labs/ledge-rs/issues/135) | `v0.2` | - [ ] Todo |
 | `AR-07` | Core, Server | Stream `Store::list_meta` in `gc`/`fsck` and add paginated `Repo::list` / `Repo::diff` for 10M+ object lakes | P2 | M | [#149](https://github.com/guarapiche-labs/ledge-rs/issues/149) | `v0.2` | - [ ] Todo |
 | `AR-08` | Core, UI, Compat | Pull `object_store::ObjectStore` branch adapter and ranged Parquet DataFusion reads forward from `v0.3` to `v0.2` | P2 | M | [#55](https://github.com/guarapiche-labs/ledge-rs/issues/55), [#51](https://github.com/guarapiche-labs/ledge-rs/issues/51) | `v0.2` | - [x] Moved to `v0.2` |
 | `AR-09` | CLI | Feature-gate `ui` (DataFusion) and `tables` (Arrow/Parquet) in `ledge-rs-cli` for optional lean CLI builds | P2 | S | [#150](https://github.com/guarapiche-labs/ledge-rs/issues/150) | `v0.2` | - [ ] Todo |
-| `AR-10` | Core | Freeze `FORMAT = 1` contract ([ADR 0010](adr/0010-storage-format-v1.md)), add golden compatibility fixtures, remove prototype banner | P1 | S | [#154](https://github.com/guarapiche-labs/ledge-rs/issues/154) | `v0.1` | - [ ] ADR 0010 accepted ([#157](https://github.com/guarapiche-labs/ledge-rs/pull/157)); golden fixture in review |
+| `AR-10` | Core | Freeze `FORMAT = 1` contract ([ADR 0010](adr/0010-storage-format-v1.md)), add golden compatibility fixtures, remove prototype banner | P1 | S | [#154](https://github.com/guarapiche-labs/ledge-rs/issues/154) | `v0.1` | - [x] Done ([#157](https://github.com/guarapiche-labs/ledge-rs/pull/157), [#171](https://github.com/guarapiche-labs/ledge-rs/pull/171)) |
 
 ### Open Design Draft Refinements
 
 | ID | Design Note | Architectural Adjustment Required Before Coding | Issue | Target | Status |
 | --- | --- | --- | --- | --- | --- |
-| `DR-01` | [0012 Audit log](design/0012-audit-log.md) | Pass `{request_id, principal}` explicitly on `Repository::with_identity` (do **not** use Tokio `task_local!`); anchor replica streams or tie storage sink to Object Lock | [#31](https://github.com/guarapiche-labs/ledge-rs/issues/31), [#153](https://github.com/guarapiche-labs/ledge-rs/issues/153) | `v0.1` (both sinks; Gian 2026-12-20) | - [x] Design accepted |
+| `DR-01` | [0012 Audit log](design/0012-audit-log.md) | Pass `{request_id, principal}` explicitly on `Repository::with_identity` (do **not** use Tokio `task_local!`); anchor replica streams or tie storage sink to Object Lock | [#31](https://github.com/guarapiche-labs/ledge-rs/issues/31), [#153](https://github.com/guarapiche-labs/ledge-rs/issues/153) | `v0.1` (both sinks; Gian 2026-12-20) | - [x] Design accepted; stdout sink done ([#177](https://github.com/guarapiche-labs/ledge-rs/pull/177)); storage sink #153 open |
 | `DR-02` | [0011 Zero-copy import](design/0011-zero-copy-import.md) | Verify `object_store` versioned `GetOptions` on RustFS/Azurite first; avoid synchronous 1M-object HTTP `POST` (60 s proxy timeout) | [#100](https://github.com/guarapiche-labs/ledge-rs/issues/100) | `v0.2` | - [x] Design updated |
 | `DR-03` | [0013 `ledge login`](design/0013-cli-login.md) | Document dedicated OIDC public `client_id` requirement when sharing an IdP tenant across multiple apps | [#44](https://github.com/guarapiche-labs/ledge-rs/issues/44) | `v0.2` | - [x] Design updated |
 
@@ -167,23 +167,28 @@ Two criteria govern what belongs in `v0.1` (target **2027-01-31**):
 
 ### Recommended `v0.1` Execution Waves (Conflict-Free)
 
-1. **Wave 1 — Core & Security Invariants (disjoint touches, fast PRs):**
+**Progress (end of session 5, 2026-12-20):** Waves 1 and 2 are done. Wave 3 is done except #97 PRs 2–5. Wave 4 is done except Gian's gates (#69 legal review, #25 name reservation). One item was added: **#153** (storage audit sink), moved into v0.1 by Gian's design 0012 decision. Remaining engineering for v0.1: **#153** and **#97 PRs 2–5**.
+
+1. **Wave 1 — Core & Security Invariants (disjoint touches, fast PRs):** ✅
    - `#144` (shared linear-time glob matcher)
    - `#145` (canonical `Commit` client deserialization + signed-commit golden vectors)
    - `#114` / `#151` (`k8s.yml` `paths-ignore` + prebuilt `cargo-chef` + `AGENTS.md`/`status.md` split)
-2. **Wave 2 — Streaming & Memory Bounds:**
+2. **Wave 2 — Streaming & Memory Bounds:** ✅ (#165–#169)
    - `#146` (streaming `Repo` trait + streaming `/ui` `raw` downloads + CLI streaming)
    - `#148` (process-wide byte-bounded `Catalog` cache)
    - `#118` remainder (`fsspec` ranged `_fetch_range` on top of `#119` + `#126`)
    - *(Session 5)* design 0003 change: the query lives in the file view, and the SQL tab becomes **SQL Studio** (docs only, so `#97` can start right after `#146`)
    - *(Session 5)* dependency update superseding `#142` (maud 0.28 port, `rsa` 0.10, ADR 0007 ignore removed)
-3. **Wave 3 — UI & Audit Closure:**
+3. **Wave 3 — UI & Audit Closure:** ✅ except #97 PRs 2–5 (PR 1: #170; #154: #171; #31: #177; #20: #179)
    - `#147` (UI SQL AST table extraction & collision handling) — done in Wave 1 (`#162`)
    - `#97` (Web UI layout v1, in its planned PR sequence; PR 1 waits for `#146` because both edit `pages.rs`)
    - `#154` (`FORMAT = 1` golden fixtures; core tests only)
    - `#31` (revised Design 0012: explicit `Identity` audit context + stdout `ledge::audit` sink) and `#20` (OIDC in `kind` e2e)
-4. **Wave 4 — Public Launch Polish:**
+4. **Wave 4 — Public Launch Polish:** ✅ engineering (#172, #173, #174, #178, #180); #24 decided; #25 and #69 open with Gian.
    - `#21`, `#23`, `#61`, `#65`, `#70`, plus closing decision gates `#24`, `#25`, `#69`.
+5. **Wave 5 — Close v0.1 (next session):**
+   - `#153` storage audit sink (core and server; on by default with the integrity key; disclose the flush window)
+   - `#97` PR 2 (files tree and the file view with the inline query), then PR 4 (SQL Studio), PR 3 (Compare split view) and PR 5 (Overview ahead/behind). These are sequential PRs in `ledge-rs-ui`; run them alongside `#153`, which touches other crates.
 
 ---
 

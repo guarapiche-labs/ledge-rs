@@ -1,6 +1,6 @@
 # Audit log: who moved which ref, and what else changed
 
-- **Status:** Accepted by Gian on 2026-12-20, as proposed, with the answers under *Decisions* below. Not implemented yet.
+- **Status:** Accepted by Gian on 2026-12-20, with the answers under *Decisions* below. **Implemented:** ref, request and admin events, and the stdout `ledge::audit` sink (#177). **Pending:** the storage sink, the replica manifest and `ledge audit verify` (#153, v0.1).
 - **Date:** 2026-12-19
 - **Crates:** `ledge-rs-core` (a ref-update hook), `ledge-rs-server` (events, sinks, API), `ledge-rs-cli` (`ledge audit`), Helm chart
 
