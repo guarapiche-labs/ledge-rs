@@ -28,7 +28,9 @@ helm install ledge "$here/../helm/ledge" --wait --timeout 5m \
   --set auth.bootstrapAdmin.existingSecret=ledge-admin \
   --set gc.enabled=true --set 'gc.repositories={e2e}' --set gc.grace=0s \
   --set fsck.enabled=true --set 'fsck.repositories={e2e}' --set fsck.sample=1 \
-  --set signing.existingSecret=ledge-signing
+  --set signing.existingSecret=ledge-signing \
+  --set 'auth.oidc.issuers={https://kubernetes.default.svc.cluster.local}' \
+  --set auth.oidc.audience=ledge --set auth.oidc.kubernetesDiscovery=true
 kubectl get pods -l app.kubernetes.io/name=ledge -o wide
 
 kubectl port-forward svc/ledge 18080:8080 >/tmp/pf.log 2>&1 &
@@ -57,7 +59,8 @@ if printf 'x' | "$LEDGE" put main - direct.txt; then echo "FAIL: main should be 
 step "kill a replica mid-test: the service must keep serving"
 victim="$(kubectl get pods -l app.kubernetes.io/name=ledge -o jsonpath='{.items[0].metadata.name}')"
 kubectl delete pod "$victim" --wait=false
-kill $pf; sleep 1
+kill "$pf" 2>/dev/null || true  # the port-forward exits by itself if its pod was the victim
+sleep 1
 kubectl port-forward svc/ledge 18080:8080 >/tmp/pf.log 2>&1 &
 pf=$!
 for _ in $(seq 1 30); do curl -sf localhost:18080/readyz >/dev/null && break; sleep 1; done
@@ -91,6 +94,41 @@ kubectl create job --from=cronjob/ledge-fsck fsck-now
 kubectl wait --for=condition=complete job/fsck-now --timeout=180s
 kubectl logs job/fsck-now | tee /tmp/fsck.json
 python3 -c 'import json; r=json.load(open("/tmp/fsck.json")); assert r["problems"] == [] and r["commits"] > 1 and r["data_verified"] >= 1, r'
+
+step "OIDC: a pod signs in with its own service-account token (#20)"
+kubectl create serviceaccount e2e-client
+kubectl apply -f - <<'YAML'
+apiVersion: v1
+kind: Pod
+metadata: {name: oidc-client}
+spec:
+  serviceAccountName: e2e-client
+  restartPolicy: Never
+  containers:
+    - name: curl
+      image: docker.io/curlimages/curl:8.11.1
+      command: [sh, -c]
+      args:
+        - |
+          set -e
+          ok=$(curl -s -H "Authorization: Bearer $(cat /tokens/ledge)" http://ledge:8080/api/v1/whoami)
+          wrong=$(curl -s -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer $(cat /var/run/secrets/kubernetes.io/serviceaccount/token)" \
+            http://ledge:8080/api/v1/whoami)
+          echo "OK $ok"
+          echo "WRONG_AUDIENCE $wrong"
+      volumeMounts: [{name: tokens, mountPath: /tokens}]
+  volumes:
+    - name: tokens
+      projected:
+        sources:
+          - serviceAccountToken: {path: ledge, audience: ledge, expirationSeconds: 600}
+YAML
+kubectl wait --for=jsonpath='{.status.phase}'=Succeeded pod/oidc-client --timeout=120s
+kubectl logs oidc-client | tee /tmp/oidc.txt
+# the projected token (aud: ledge) names the service account; the default token (aud: the API server) is refused
+grep -q '^OK .*"name":"system:serviceaccount:default:e2e-client"' /tmp/oidc.txt
+grep -q '^WRONG_AUDIENCE 401$' /tmp/oidc.txt
 
 step "metrics"
 kubectl port-forward svc/ledge 19090:9090 >/dev/null 2>&1 &

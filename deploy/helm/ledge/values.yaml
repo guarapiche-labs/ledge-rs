@@ -39,6 +39,11 @@ auth:
     nameClaim: email
     # Claim with the caller's groups, for `group:` role bindings ("" disables).
     groupsClaim: groups
+    # Trust tokens of the cluster's own service accounts (#20): list the
+    # cluster's issuer in `issuers` (e.g. https://kubernetes.default.svc.cluster.local),
+    # and set this to mount the cluster CA and a service-account token for
+    # issuer discovery, which the API server only serves to authenticated callers.
+    kubernetesDiscovery: false
   # OIDC principal names that are admins.
   admins: []
   # Role every authenticated principal has in every repository

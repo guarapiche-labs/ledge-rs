@@ -49,6 +49,14 @@ struct Args {
     /// (a list of strings, or one string). Empty: groups are not read.
     #[arg(long, env = "LEDGE_OIDC_GROUPS_CLAIM", default_value = "groups")]
     oidc_groups_claim: String,
+    /// Extra CA certificates (PEM) trusted for OIDC discovery and JWKS, e.g.
+    /// the cluster CA when the issuer is the Kubernetes API server.
+    #[arg(long, env = "LEDGE_OIDC_CA_FILE")]
+    oidc_ca_file: Option<std::path::PathBuf>,
+    /// File with a bearer token sent with OIDC discovery and JWKS requests
+    /// (re-read on every fetch), e.g. a service-account token.
+    #[arg(long, env = "LEDGE_OIDC_DISCOVERY_TOKEN_FILE")]
+    oidc_discovery_token_file: Option<std::path::PathBuf>,
     /// OIDC principal names that are admins (comma-separated in the env var).
     #[arg(long, env = "LEDGE_ADMINS", value_delimiter = ',')]
     admins: Vec<String>,
@@ -155,7 +163,15 @@ async fn auth_on(
             audience,
             name_claim: args.oidc_name_claim.clone(),
             groups_claim: args.oidc_groups_claim.clone(),
-        });
+            ca_pem: match &args.oidc_ca_file {
+                Some(p) => Some(
+                    std::fs::read_to_string(p)
+                        .map_err(|e| format!("LEDGE_OIDC_CA_FILE {}: {e}", p.display()))?,
+                ),
+                None => None,
+            },
+            discovery_token_file: args.oidc_discovery_token_file.clone(),
+        })?;
         if let Err(e) = oidc.warm_up().await {
             tracing::warn!("OIDC discovery failed at startup (will retry on demand): {e}");
         }

@@ -57,6 +57,10 @@ spec:
             - {name: LEDGE_OIDC_AUDIENCE, value: {{ required "auth.oidc.audience is required with OIDC issuers" $.Values.auth.oidc.audience | quote }}}
             - {name: LEDGE_OIDC_NAME_CLAIM, value: {{ $.Values.auth.oidc.nameClaim | quote }}}
             - {name: LEDGE_OIDC_GROUPS_CLAIM, value: {{ $.Values.auth.oidc.groupsClaim | quote }}}
+            {{- if $.Values.auth.oidc.kubernetesDiscovery }}
+            - {name: LEDGE_OIDC_CA_FILE, value: /etc/ledge/cluster-ca/ca.crt}
+            - {name: LEDGE_OIDC_DISCOVERY_TOKEN_FILE, value: /etc/ledge/discovery/token}
+            {{- end }}
             {{- end }}
             {{- with .Values.auth.admins }}
             - {name: LEDGE_ADMINS, value: {{ join "," . | quote }}}
@@ -94,7 +98,7 @@ spec:
             periodSeconds: 5
             failureThreshold: 3
           resources: {{- toYaml .Values.resources | nindent 12 }}
-          {{- if or .Values.signing.existingSecret .Values.signing.trustedKeys .Values.signing.trustedKeysConfigMap }}
+          {{- if or .Values.signing.existingSecret .Values.signing.trustedKeys .Values.signing.trustedKeysConfigMap .Values.auth.oidc.kubernetesDiscovery }}
           volumeMounts:
             {{- if .Values.signing.existingSecret }}
             - {name: signing-key, mountPath: /etc/ledge/signing, readOnly: true}
@@ -102,8 +106,12 @@ spec:
             {{- if or .Values.signing.trustedKeys .Values.signing.trustedKeysConfigMap }}
             - {name: trusted-keys, mountPath: /etc/ledge/trusted, readOnly: true}
             {{- end }}
+            {{- if .Values.auth.oidc.kubernetesDiscovery }}
+            - {name: cluster-ca, mountPath: /etc/ledge/cluster-ca, readOnly: true}
+            - {name: discovery-token, mountPath: /etc/ledge/discovery, readOnly: true}
+            {{- end }}
           {{- end }}
-      {{- if or .Values.signing.existingSecret .Values.signing.trustedKeys .Values.signing.trustedKeysConfigMap }}
+      {{- if or .Values.signing.existingSecret .Values.signing.trustedKeys .Values.signing.trustedKeysConfigMap .Values.auth.oidc.kubernetesDiscovery }}
       volumes:
         {{- with .Values.signing.existingSecret }}
         - name: signing-key
@@ -113,6 +121,16 @@ spec:
         {{- if or .Values.signing.trustedKeys .Values.signing.trustedKeysConfigMap }}
         - name: trusted-keys
           configMap: {name: {{ .Values.signing.trustedKeysConfigMap | default (printf "%s-trusted-keys" (include "ledge.fullname" .)) }}}
+        {{- end }}
+        {{- if .Values.auth.oidc.kubernetesDiscovery }}
+        # the cluster CA, published in every namespace by Kubernetes
+        - name: cluster-ca
+          configMap: {name: kube-root-ca.crt}
+        # a short-lived token for issuer discovery only (the account is not automounted)
+        - name: discovery-token
+          projected:
+            sources:
+              - serviceAccountToken: {path: token, expirationSeconds: 3600}
         {{- end }}
       {{- end }}
       {{- with .Values.nodeSelector }}

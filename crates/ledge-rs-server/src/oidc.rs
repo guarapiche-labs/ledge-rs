@@ -30,6 +30,13 @@ pub struct OidcConfig {
     /// Claim holding the caller's groups (a list of strings, or one string);
     /// empty: groups are not read.
     pub groups_claim: String,
+    /// Extra trusted CA certificates (PEM bundle) for discovery and JWKS,
+    /// e.g. the cluster CA when the issuer is the Kubernetes API server.
+    pub ca_pem: Option<String>,
+    /// A bearer token sent with discovery and JWKS requests, read from this
+    /// file on every fetch (rotated service-account tokens). Kubernetes only
+    /// serves issuer discovery to authenticated callers.
+    pub discovery_token_file: Option<std::path::PathBuf>,
 }
 
 /// What a valid token says about the caller.
@@ -96,19 +103,40 @@ fn asymmetric(alg: Algorithm) -> bool {
 impl Oidc {
     /// A validator for `cfg`.
     ///
-    /// # Panics
-    /// If the HTTP client cannot be built (TLS backend unavailable).
-    #[must_use]
-    pub fn new(cfg: OidcConfig) -> Self {
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
-            .build()
-            .expect("http client");
-        Self {
+    /// # Errors
+    /// If `ca_pem` holds no valid certificate, or the HTTP client can't be built.
+    pub fn new(cfg: OidcConfig) -> Result<Self, String> {
+        let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(10));
+        if let Some(pem) = &cfg.ca_pem {
+            let certs = reqwest::Certificate::from_pem_bundle(pem.as_bytes())
+                .map_err(|e| format!("OIDC CA bundle: {e}"))?;
+            if certs.is_empty() {
+                return Err("OIDC CA bundle: no certificate found".into());
+            }
+            for c in certs {
+                builder = builder.add_root_certificate(c);
+            }
+        }
+        let http = builder.build().map_err(|e| format!("http client: {e}"))?;
+        Ok(Self {
             cfg,
             http,
             keys: RwLock::default(),
+        })
+    }
+
+    /// `GET url`, with the discovery token if one is configured.
+    async fn fetch(&self, url: &str) -> Result<reqwest::Response, String> {
+        let mut req = self.http.get(url);
+        if let Some(path) = &self.cfg.discovery_token_file {
+            let token = std::fs::read_to_string(path)
+                .map_err(|e| format!("OIDC discovery token {}: {e}", path.display()))?;
+            req = req.bearer_auth(token.trim());
         }
+        req.send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|e| format!("{url}: {e}"))
     }
 
     /// Fetch discovery documents and key sets of all issuers (readiness).
@@ -125,22 +153,14 @@ impl Oidc {
             issuer.trim_end_matches('/')
         );
         let d: Discovery = self
-            .http
-            .get(&url)
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(|e| format!("{url}: {e}"))?
+            .fetch(&url)
+            .await?
             .json()
             .await
             .map_err(|e| format!("{url}: {e}"))?;
         let set: JwkSet = self
-            .http
-            .get(&d.jwks_uri)
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(|e| format!("{}: {e}", d.jwks_uri))?
+            .fetch(&d.jwks_uri)
+            .await?
             .json()
             .await
             .map_err(|e| format!("{}: {e}", d.jwks_uri))?;

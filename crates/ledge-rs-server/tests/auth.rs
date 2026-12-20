@@ -97,7 +97,10 @@ async fn start_server(store: Arc<dyn ObjectStore>, issuer: &str) -> String {
         audience: AUD.into(),
         name_claim: "email".into(),
         groups_claim: "groups".into(),
-    });
+        ca_pem: None,
+        discovery_token_file: None,
+    })
+    .unwrap();
     let auth = Authenticator::new(
         principals,
         Some(oidc),
@@ -645,4 +648,97 @@ async fn oidc_groups_grant_roles() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
+}
+
+/// #20: an issuer that, like the Kubernetes API server, only serves
+/// discovery and JWKS to authenticated callers.
+async fn start_private_issuer(secret: &'static str) -> String {
+    use axum::http::{HeaderMap, StatusCode};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let b = base.clone();
+    let authorized = move |h: &HeaderMap| {
+        h.get("authorization").and_then(|v| v.to_str().ok()) == Some(&format!("Bearer {secret}"))
+    };
+    let app = axum::Router::new()
+        .route(
+            "/.well-known/openid-configuration",
+            get(move |h: HeaderMap| {
+                let b = b.clone();
+                async move {
+                    if !authorized(&h) {
+                        return Err(StatusCode::UNAUTHORIZED);
+                    }
+                    Ok(Json(json!({"issuer": b, "jwks_uri": format!("{b}/jwks")})))
+                }
+            }),
+        )
+        .route(
+            "/jwks",
+            get(move |h: HeaderMap| async move {
+                if !authorized(&h) {
+                    return Err(StatusCode::UNAUTHORIZED);
+                }
+                Ok(Json(JwkSet {
+                    keys: vec![rsa_key().1.clone()],
+                }))
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    base
+}
+
+#[tokio::test]
+async fn oidc_discovery_with_a_bearer_token_file() {
+    let issuer = start_private_issuer("sa-token").await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("token");
+    let cfg = |token_file: Option<std::path::PathBuf>| OidcConfig {
+        issuers: vec![issuer.clone()],
+        audience: AUD.into(),
+        name_claim: "email".into(),
+        groups_claim: String::new(),
+        ca_pem: None,
+        discovery_token_file: token_file,
+    };
+    let jwt = token(
+        &issuer,
+        json!({"sub": "system:serviceaccount:e2e:client"}),
+        Algorithm::RS256,
+        "k1",
+    );
+
+    // without the token, discovery is refused, so no token validates
+    let anon = Oidc::new(cfg(None)).unwrap();
+    assert!(anon.warm_up().await.is_err());
+    assert!(anon.validate(&jwt).await.is_err());
+
+    // with it (trailing newline as in mounted files; re-read on every fetch)
+    std::fs::write(&file, "sa-token\n").unwrap();
+    let oidc = Oidc::new(cfg(Some(file.clone()))).unwrap();
+    oidc.warm_up().await.unwrap();
+    let id = oidc.validate(&jwt).await.unwrap();
+    assert_eq!(id.name, "system:serviceaccount:e2e:client"); // no email claim: falls back to sub
+
+    // a missing token file is an error, not an anonymous fetch
+    let gone = Oidc::new(cfg(Some(dir.path().join("missing")))).unwrap();
+    assert!(
+        gone.warm_up()
+            .await
+            .unwrap_err()
+            .contains("discovery token")
+    );
+}
+
+#[test]
+fn oidc_ca_bundle_must_hold_a_certificate() {
+    let cfg = OidcConfig {
+        issuers: vec![],
+        audience: AUD.into(),
+        name_claim: "email".into(),
+        groups_claim: String::new(),
+        ca_pem: Some("not a certificate".into()),
+        discovery_token_file: None,
+    };
+    assert!(Oidc::new(cfg).is_err());
 }

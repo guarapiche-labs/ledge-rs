@@ -131,6 +131,26 @@ ledge access list
 ledge access revoke <id>
 ```
 
+**Workloads in the same cluster** can sign in with their own service-account tokens: no secret to distribute, and the principal is `system:serviceaccount:<namespace>:<name>` (#20). List the cluster's issuer, require an audience of your choice, and let ledge fetch the cluster's keys:
+
+```sh
+helm upgrade ledge … \
+  --set 'auth.oidc.issuers={https://kubernetes.default.svc.cluster.local}' \
+  --set auth.oidc.audience=ledge --set auth.oidc.kubernetesDiscovery=true
+```
+
+`kubernetesDiscovery` mounts the cluster CA (`kube-root-ca.crt`) and a short-lived token of ledge's own service account, used only for issuer discovery and keys, because the API server serves those only to authenticated callers. Outside the chart, the same settings are `LEDGE_OIDC_CA_FILE` and `LEDGE_OIDC_DISCOVERY_TOKEN_FILE`. The issuer must match the tokens' `iss`: check it with `kubectl get --raw /.well-known/openid-configuration`. On EKS, GKE and AKS it is a public URL that needs neither setting. Client pods mount a projected token with that audience and send it as a bearer token (for example `LEDGE_TOKEN_FILE` for the CLI and the Rust client):
+
+```yaml
+volumes:
+  - name: ledge-token
+    projected:
+      sources:
+        - serviceAccountToken: {path: token, audience: ledge, expirationSeconds: 3600}
+```
+
+Grant roles to `system:serviceaccount:<namespace>:<name>` like any other user. A token with another audience, such as the pod's default API token, is refused. The `kind` end-to-end test checks both cases.
+
 **Groups** come from the OIDC token's groups claim: `groups` by default, set with `LEDGE_OIDC_GROUPS_CLAIM` (chart: `auth.oidc.groupsClaim`; `""` turns it off). The claim may be a list of strings or one string. Bind the names exactly as the identity provider sends them; Microsoft Entra, for example, sends group object ids unless configured otherwise. `GET /api/v1/whoami` shows the groups the server saw. Web UI sessions keep the groups that had bindings at sign-in, so a group binding added later applies to the UI from the next sign-in (sessions last 8 h); the API applies it at once.
 
 Changes apply at once on the pod that served them, and within 10 s on the others. `LEDGE_DEFAULT_ROLE` (chart: `auth.defaultRole`) gives every authenticated principal a role everywhere, e.g. `reader`.
