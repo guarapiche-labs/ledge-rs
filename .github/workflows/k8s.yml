@@ -167,6 +167,7 @@ jobs:
           labels: |
             org.opencontainers.image.licenses=MIT OR Apache-2.0
       - name: Build and push (amd64 + arm64, cross-compiled)
+        id: build
         uses: docker/build-push-action@v7.4.0
         with:
           context: .
@@ -183,6 +184,16 @@ jobs:
             type=gha,scope=publish-${{ startsWith(github.ref, 'refs/tags/v') && 'release' || 'ci' }}
             type=gha,scope=e2e-ci
           cache-to: type=gha,scope=publish-${{ startsWith(github.ref, 'refs/tags/v') && 'release' || 'ci' }},mode=max
+      # A GitHub artifact attestation besides BuildKit's own provenance and SBOM,
+      # so users can run `gh attestation verify` (#65, docs/verifying-releases.md).
+      # Public repositories only: attestations of private ones need a paid plan.
+      - name: Attest build provenance
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
       - name: Verify the license label
         env:
           REF: ${{ fromJSON(steps.meta.outputs.json).tags[0] }}
