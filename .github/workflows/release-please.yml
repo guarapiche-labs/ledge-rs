@@ -1,0 +1,47 @@
+# Release PRs (#21): release-please keeps one PR open that bumps the version
+# (Cargo workspace, chart) and writes CHANGELOG.md from Conventional Commit
+# subjects. Merging it tags vX.Y.Z and creates the GitHub release; the tag
+# then runs release.yml (crates.io, PyPI) and k8s.yml (image, chart).
+#
+# Dormant while the repository is private: nothing is versioned or
+# published before the repository is public (#25).
+name: release-please
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    steps:
+      - id: rp
+        uses: googleapis/release-please-action@v5.0.4
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+      # release-please bumps the versions in Cargo.toml but not Cargo.lock;
+      # CI builds with --locked, so refresh the workspace's own entries.
+      - name: Refresh Cargo.lock on the release PR
+        if: ${{ steps.rp.outputs.pr }}
+        env:
+          BRANCH: ${{ fromJSON(steps.rp.outputs.pr).headBranchName }}
+        run: |
+          git clone --depth 1 --branch "$BRANCH" "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" rp
+          cd rp
+          cargo update --workspace
+          if ! git diff --quiet Cargo.lock; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -s -m "chore: refresh Cargo.lock for the release" Cargo.lock
+            git push origin "HEAD:$BRANCH"
+          fi
