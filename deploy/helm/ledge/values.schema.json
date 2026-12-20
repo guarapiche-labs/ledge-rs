@@ -555,6 +555,22 @@
     },
     "affinity": {
       "type": "object"
+    },
+    "audit": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Audit log (design 0012)",
+      "properties": {
+        "reads": {
+          "type": "boolean",
+          "description": "Log read requests too (LEDGE_AUDIT_READS)"
+        },
+        "maxPaths": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "List a commit's changed paths up to this many (LEDGE_AUDIT_MAX_PATHS)"
+        }
+      }
     }
   }
 }
