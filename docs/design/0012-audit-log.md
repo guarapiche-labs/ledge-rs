@@ -1,6 +1,6 @@
 # Audit log: who moved which ref, and what else changed
 
-- **Status:** Draft, for review (no code yet)
+- **Status:** Accepted by Gian on 2026-12-20, as proposed, with the answers under *Decisions* below. Not implemented yet.
 - **Date:** 2026-12-19
 - **Crates:** `ledge-rs-core` (a ref-update hook), `ledge-rs-server` (events, sinks, API), `ledge-rs-cli` (`ledge audit`), Helm chart
 
@@ -19,25 +19,27 @@ JSON objects with a schema version. Three kinds:
 | Kind | When | Fields (besides `v`, `kind`, `time`, `request_id`, `principal`) |
 | --- | --- | --- |
 | `ref` | Every time a branch or tag ref changes, emitted by **core** at the compare-and-swap that moves it | `repo`, `ref` (`branch:main`, `tag:v1`), `before` and `after` commit ids (`null` for create and delete), `op` (`commit`, `merge`, `reset`, `revert`, `create`, `delete`, …) |
-| `request` | Every mutating API request (`POST`/`PUT`/`PATCH`/`DELETE`), and every failed authentication | `method`, `route` (the template, e.g. `/repos/{repo}/branches/{branch}/commits`), `repo`, `status`, `duration_ms`, `client` (peer address; `X-Forwarded-For` only from trusted proxies) |
+| `request` | Every API and UI request, **reads included** (`audit.reads`, default on), and every failed authentication. Health checks, metrics and static assets are not logged | `method`, `route` (the template, e.g. `/repos/{repo}/branches/{branch}/commits`), `repo`, `status`, `duration_ms`, `client` (peer address; `X-Forwarded-For` only from trusted proxies) |
 | `admin` | Principals, keys, role bindings, repository settings, repository create and delete | `action` (`principal.create`, `key.create`, `binding.grant`, `settings.protected_branches`, …), `subject`, `details` (e.g. role and scope; **never** secrets) |
 
-`principal` is `{name, kind, admin}`, as authenticated. Object contents and paths are not logged: a commit's paths can run to millions. The commit id points at them, and the commit is signed.
+`principal` is `{name, kind, admin}`, as authenticated. Object contents are never logged.
+
+**Paths.** A `ref` event lists the paths that changed when there are at most `audit.maxPaths` of them (default 100), and otherwise only the counts, with `paths_truncated: true`. A large commit can touch millions of paths, but the commit id points at them and the commit is signed. A `request` event carries the request's own path (for example the object read).
 
 **Linking core events to requests (explicit `Identity`, no `task_local!`).** The server already creates a per-request repository handle via `Repository::with_identity(...)`. Attach optional audit metadata (`request_id`, principal `kind` and `admin` flag) directly to `Identity` (e.g. `Repository::with_request_context(...)`), and pass that `Identity` snapshot to `RepoOptions.observer: Option<Arc<dyn RefObserver>>` after every successful ref compare-and-swap with `(repo, ref, before, after, op, identity)`. Avoid Tokio `task_local!`: any `tokio::spawn` inside a handler or stream combinator silently drops task-locals and would lose principal attribution. Core stays free of HTTP types while every ref move carries deterministic attribution across retries and spawned tasks.
 
-### Sinks and milestone split (`v0.1` vs `v0.2`)
+### Sinks (both in v0.1)
 
-At least one sink is always on; delivery is split across `v0.1` ([#31](https://github.com/guarapiche-labs/ledge-rs/issues/31)) and `v0.2` ([#153](https://github.com/guarapiche-labs/ledge-rs/issues/153)):
+Both sinks are on by default, and both ship in **v0.1** (#31 and #153; decided 2026-12-20):
 
-1. **Log (default; ships in `v0.1`, closes #31):** one JSON line per event on the `ledge::audit` tracing target, to stdout, so the cluster's log pipeline ships it. It is cheap and needs no new storage. Its tamper resistance is the pipeline's.
-2. **Storage (opt-in; ships in `v0.2` under #153, recommended with #36):** events are batched into create-only objects:
+1. **Log:** one JSON line per event on the `ledge::audit` tracing target, to stdout, so the cluster's log pipeline ships it. It is cheap and needs no new storage. Its tamper resistance is the pipeline's.
+2. **Storage (the authoritative record):** the log *inside* the lake, so the lake itself shows that no identity other than ledge's changed it. It is on by default and needs the integrity secret (#112). Without the secret, the server starts with the storage sink off, logs a loud warning, and reports `ledge_audit_storage_enabled 0`; the chart's notes say the same. Events are batched into create-only objects:
    ```text
    _ledge/audit/<yyyy-mm-dd>/<replica>/<seq>.jsonl
    ```
-   - **Batching:** at most one write every 5 s per replica, or every 1,000 events, whichever comes first, so the request rate never becomes a write rate.
-   - **Tamper evidence and replica-stream anchoring:** each batch carries a MAC keyed by the integrity secret (#112) and the hash of the previous batch of the same replica, so its stream is a **hash chain**. To prevent an attacker with bucket write access (when Object Lock #36 is off) from deleting an entire ephemeral pod's `<replica>/` prefix undetected, active replica stream heads are also recorded in a MAC-sealed manifest (`_ledge/audit/streams.json`, updated by CAS). With Object Lock on `_ledge/audit/` (#36), batches can't be deleted at all during retention.
-   - **Durability:** events wait in memory until the next flush, so a crash loses at most one batch window. `audit.storage.sync=true` writes each event before the response, trading latency for completeness. **GC never touches `_ledge/audit/`**; retention is a bucket lifecycle rule.
+   - **Batching:** at most one write every 5 s per replica, or every 1,000 events, whichever comes first, so the request rate never becomes a write rate. With reads on, 1,000 requests/s is about one object per second per replica.
+   - **Tamper evidence and replica-stream anchoring:** each batch carries a MAC keyed by the integrity secret (#112) and the hash of the previous batch of the same replica, so its stream is a **hash chain**. When Object Lock (#36) is off, an attacker with write access to the bucket could delete a whole ephemeral pod's `<replica>/` prefix. To detect that, the active replica stream heads are also recorded in a MAC-sealed manifest (`_ledge/audit/streams.json`, updated by CAS). With Object Lock on `_ledge/audit/` (#36), batches can't be deleted at all during retention.
+   - **Durability, disclosed:** by default, events wait in memory until the next flush, so **a crash or a killed pod can lose up to one batch window (5 s) of audit events**. This is written in `docs/deploying.md`, logged at startup, and exported as `ledge_audit_flush_window_seconds`. `audit.storage.sync=true` writes each event before the response instead, trading latency for completeness. **GC never touches `_ledge/audit/`**; retention is a bucket lifecycle rule.
 
 ### Reading and verifying
 
@@ -47,7 +49,7 @@ At least one sink is always on; delivery is split across `v0.1` ([#31](https://g
 
 ### Chart
 
-`audit.log` (default `true`), `audit.storage.enabled` (default `false`), `audit.storage.flushSeconds`, `audit.storage.sync`, and `audit.trustedProxies` (CIDRs whose `X-Forwarded-For` is believed). Turning on the storage sink requires the integrity secret (#112).
+`audit.log` (default `true`), `audit.storage.enabled` (default `true`; effective only with the integrity secret, #112), `audit.storage.flushSeconds` (5), `audit.storage.sync` (`false`), `audit.reads` (`true`), `audit.maxPaths` (100), and `audit.trustedProxies` (CIDRs whose `X-Forwarded-For` is believed).
 
 ## Alternatives considered
 
@@ -57,12 +59,20 @@ At least one sink is always on; delivery is split across `v0.1` ([#31](https://g
 - **Logging in the HTTP layer only:** it can't see *before* and *after* for operations that retry or move refs in several steps; the core hook can.
 - **Signing batches with the commit-signing key** instead of a MAC: also possible, and verifiable without the secret. It is held back to keep one key per purpose; revisit if third parties should verify the log.
 
-## Open questions (for Gian)
+## Decisions (Gian, 2026-12-20)
 
-1. **Defaults:** log sink on and storage sink off (as proposed), or both on when the integrity secret is configured?
-2. **`sync` mode:** is losing up to 5 s of audit events on a crash acceptable by default?
-3. **Paths:** log only counts (as proposed), or the paths of small commits too?
-4. **Scope of `request` events:** mutating requests and failed logins only (as proposed), or reads too (much more volume)?
+1. **Defaults:** both sinks on. The storage log is what proves that no identity other than ledge's tampered with the repositories, so it is not optional in a normal deployment. It is moved into v0.1 with #153.
+2. **`sync` mode:** losing up to one 5 s window on a crash is acceptable by default, **as long as it is disclosed** (docs, startup log, metric). `sync=true` stays available.
+3. **Paths:** logged for small commits (up to `audit.maxPaths`, default 100); otherwise counts only. Without paths, observability is lost.
+4. **Reads:** logged too (`audit.reads`, default on), for full observability.
+
+**Does this need a database? No.** The log is append-only, written in batches, and read rarely: by time range, by repository, or end to end for verification. Create-only JSONL objects under `_ledge/audit/<day>/<replica>/` fit that pattern:
+- **Writes:** one object per replica every 5 s (or per 1,000 events), whatever the request rate.
+- **Reads:** a time-range query lists one day's prefix.
+- **Tamper evidence:** MACs and hash chains, with Object Lock where available.
+- **Retention:** a bucket lifecycle rule.
+
+A database would add the stateful component that ADR 0004 rules out, and would be a second store to protect. For analytics, the batches are plain JSON lines: SQL Studio (DataFusion) can query them, and the stdout sink feeds any SIEM or log store that is already in place. Revisit only if interactive search over months of high-volume read events becomes a requirement. Even then, the answer would be an export to an existing log store, not a database inside ledge.
 
 ## Sources
 

@@ -29,7 +29,7 @@ Update the status checkboxes and PR links below as items land.
 
 | ID | Design Note | Architectural Adjustment Required Before Coding | Issue | Target | Status |
 | --- | --- | --- | --- | --- | --- |
-| `DR-01` | [0012 Audit log](design/0012-audit-log.md) | Pass `{request_id, principal}` explicitly on `Repository::with_identity` (do **not** use Tokio `task_local!`); anchor replica streams or tie storage sink to Object Lock | [#31](https://github.com/guarapiche-labs/ledge-rs/issues/31), [#153](https://github.com/guarapiche-labs/ledge-rs/issues/153) | `v0.1` (stdout) / `v0.2` (storage) | - [x] Design updated |
+| `DR-01` | [0012 Audit log](design/0012-audit-log.md) | Pass `{request_id, principal}` explicitly on `Repository::with_identity` (do **not** use Tokio `task_local!`); anchor replica streams or tie storage sink to Object Lock | [#31](https://github.com/guarapiche-labs/ledge-rs/issues/31), [#153](https://github.com/guarapiche-labs/ledge-rs/issues/153) | `v0.1` (both sinks; Gian 2026-12-20) | - [x] Design accepted |
 | `DR-02` | [0011 Zero-copy import](design/0011-zero-copy-import.md) | Verify `object_store` versioned `GetOptions` on RustFS/Azurite first; avoid synchronous 1M-object HTTP `POST` (60 s proxy timeout) | [#100](https://github.com/guarapiche-labs/ledge-rs/issues/100) | `v0.2` | - [x] Design updated |
 | `DR-03` | [0013 `ledge login`](design/0013-cli-login.md) | Document dedicated OIDC public `client_id` requirement when sharing an IdP tenant across multiple apps | [#44](https://github.com/guarapiche-labs/ledge-rs/issues/44) | `v0.2` | - [x] Design updated |
 
