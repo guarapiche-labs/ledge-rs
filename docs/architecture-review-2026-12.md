@@ -187,7 +187,12 @@ Two criteria govern what belongs in `v0.1` (target **2027-01-31**):
    - `#31` (revised Design 0012: explicit `Identity` audit context + stdout `ledge::audit` sink) and `#20` (OIDC in `kind` e2e)
 4. **Wave 4 — Public Launch Polish:** ✅ engineering (#172, #173, #174, #178, #180); #24 decided; #25 and #69 open with Gian.
    - `#21`, `#23`, `#61`, `#65`, `#70`, plus closing decision gates `#24`, `#25`, `#69`.
-5. **Wave 5 — Close v0.1 (next session):**
+5. **Wave 5 — Close v0.1:** #153 done (#182). The [2026-12-21 review](architecture-review-2026-12-21.md) and [craftsmanship audit](craftsmanship-audit-2026-12-21.md) added `AR-11`–`AR-16`, filed in session 6:
+   - **5A, one PR per crate (in review):** #187 `AR-11` core (#196), #188 `AR-12` server (#197), #189 `AR-13` Python (#198), #190 `RC-02` UI (#199).
+   - **5B:** #97 PRs 2–5 (with `AR-14`: `list_dir` for the Files tree, shared refs), #114 `AR-15`, then the pre-release audit #200.
+   - **Later (v0.2, alongside feature work):** #191 (`AR-16`), #192–#195 and #150 (modularity, typed responses, Python streaming and ergonomics).
+
+   Session 5's plan for this wave:
    - `#153` storage audit sink (core and server; on by default with the integrity key; disclose the flush window)
    - `#97` PR 2 (files tree and the file view with the inline query), then PR 4 (SQL Studio), PR 3 (Compare split view) and PR 5 (Overview ahead/behind). These are sequential PRs in `ledge-rs-ui`; run them alongside `#153`, which touches other crates.
 
