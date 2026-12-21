@@ -163,6 +163,8 @@ impl IntoResponse for UiError {
             Error::Invalid { .. } => StatusCode::BAD_REQUEST,
             Error::Unauthenticated(_) => StatusCode::UNAUTHORIZED,
             Error::Forbidden(_) => StatusCode::FORBIDDEN,
+            // The object store failed (as the API reports it, design 0002).
+            Error::Store(_) => StatusCode::BAD_GATEWAY,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
         // The stylesheet is inlined: the error page does not know the base path.

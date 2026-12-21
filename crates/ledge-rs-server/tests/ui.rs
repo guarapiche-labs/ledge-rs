@@ -251,3 +251,145 @@ async fn ui_shows_only_readable_repositories() {
     auth.principals.delete("viewer").await.unwrap();
     assert_eq!(get("/ui/r/silver").await.0, StatusCode::SEE_OTHER);
 }
+
+/// #190: an object store whose data-object reads fail (like an S3 `503
+/// SlowDown`) once `fail` is set. Metadata reads keep working, so pages load
+/// up to the point where they read file contents.
+#[derive(Debug)]
+struct FlakyData {
+    inner: Arc<dyn ObjectStore>,
+    fail: std::sync::atomic::AtomicBool,
+}
+
+impl std::fmt::Display for FlakyData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "FlakyData({})", self.inner)
+    }
+}
+
+#[async_trait::async_trait]
+impl ObjectStore for FlakyData {
+    async fn put_opts(
+        &self,
+        location: &object_store::path::Path,
+        payload: object_store::PutPayload,
+        opts: object_store::PutOptions,
+    ) -> object_store::Result<object_store::PutResult> {
+        self.inner.put_opts(location, payload, opts).await
+    }
+    async fn put_multipart_opts(
+        &self,
+        location: &object_store::path::Path,
+        opts: object_store::PutMultipartOptions,
+    ) -> object_store::Result<Box<dyn object_store::MultipartUpload>> {
+        self.inner.put_multipart_opts(location, opts).await
+    }
+    async fn get_opts(
+        &self,
+        location: &object_store::path::Path,
+        options: object_store::GetOptions,
+    ) -> object_store::Result<object_store::GetResult> {
+        if self.fail.load(std::sync::atomic::Ordering::SeqCst)
+            && location.as_ref().contains("/data/")
+        {
+            return Err(object_store::Error::Generic {
+                store: "flaky",
+                source: "503 SlowDown".into(),
+            });
+        }
+        self.inner.get_opts(location, options).await
+    }
+    fn delete_stream(
+        &self,
+        locations: futures::stream::BoxStream<
+            'static,
+            object_store::Result<object_store::path::Path>,
+        >,
+    ) -> futures::stream::BoxStream<'static, object_store::Result<object_store::path::Path>> {
+        self.inner.delete_stream(locations)
+    }
+    fn list(
+        &self,
+        prefix: Option<&object_store::path::Path>,
+    ) -> futures::stream::BoxStream<'static, object_store::Result<object_store::ObjectMeta>> {
+        self.inner.list(prefix)
+    }
+    async fn list_with_delimiter(
+        &self,
+        prefix: Option<&object_store::path::Path>,
+    ) -> object_store::Result<object_store::ListResult> {
+        self.inner.list_with_delimiter(prefix).await
+    }
+    async fn copy_opts(
+        &self,
+        from: &object_store::path::Path,
+        to: &object_store::path::Path,
+        options: object_store::CopyOptions,
+    ) -> object_store::Result<()> {
+        self.inner.copy_opts(from, to, options).await
+    }
+}
+
+/// #190: a storage error while reading file contents must fail the page (502),
+/// never render as a diff of an empty file ("every line deleted") with 200.
+#[tokio::test]
+async fn storage_errors_in_diffs_fail_the_page() {
+    let flaky = Arc::new(FlakyData {
+        inner: Arc::new(object_store::memory::InMemory::new()),
+        fail: std::sync::atomic::AtomicBool::new(false),
+    });
+    let state = Arc::new(AppState {
+        catalog: Catalog::new(flaky.clone(), "lake"),
+        auth: AuthMode::None,
+    });
+    let r = state.catalog.create("silver", "main").await.unwrap();
+    r.create_branch("dev", "main").await.unwrap();
+    let mut commit = String::new();
+    for csv in [&b"id,name\n1,Ada\n"[..], b"id,name\n1,Ada\n2,Grace\n"] {
+        Repo::put(
+            &r,
+            "dev",
+            "people.csv",
+            bytes::Bytes::copy_from_slice(csv),
+            &ObjectOptions::default(),
+        )
+        .await
+        .unwrap();
+        commit = Repo::commit(
+            &r,
+            "dev",
+            "edit",
+            std::collections::BTreeMap::default(),
+            None,
+        )
+        .await
+        .unwrap()
+        .to_string();
+    }
+    let app = ui::mount(
+        router(state.clone()),
+        state,
+        ui::UiConfig::new(Some("test-key"), false),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (base, c) = (format!("http://{addr}"), http());
+    let pages = [
+        format!("/ui/r/silver/commit/{commit}"),
+        "/ui/r/silver/compare?base=main&head=dev".to_owned(),
+    ];
+
+    for page in &pages {
+        let res = c.get(format!("{base}{page}")).send().await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "{page}");
+        assert!(res.text().await.unwrap().contains("Grace"), "{page}");
+    }
+    flaky.fail.store(true, std::sync::atomic::Ordering::SeqCst);
+    for page in &pages {
+        let res = c.get(format!("{base}{page}")).send().await.unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_GATEWAY, "{page}");
+        let body = res.text().await.unwrap();
+        assert!(body.contains("503 SlowDown"), "{page}: {body}");
+    }
+}

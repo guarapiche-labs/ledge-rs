@@ -977,7 +977,7 @@ pub(crate) async fn commit(
         None => Vec::new(),
     };
     let base = c.parents.first().map(ToString::to_string);
-    let files = render_changes(&ui, &name, r.as_ref(), base.as_deref(), &full, &changes).await;
+    let files = render_changes(&ui, &name, r.as_ref(), base.as_deref(), &full, &changes).await?;
     let body = html! {
         h1 { (c.message) }
         p.sub {
@@ -1045,7 +1045,7 @@ pub(crate) async fn compare(
         .into_iter()
         .take_while(|(id, _)| !base_ids.contains(id))
         .collect();
-    let files = render_changes(&ui, &name, r.as_ref(), Some(&base), &head, &changes).await;
+    let files = render_changes(&ui, &name, r.as_ref(), Some(&base), &head, &changes).await?;
     let select = |id: &str, current: &str| {
         html! {
             select id=(id) name=(id) {
@@ -1088,12 +1088,22 @@ fn kind(c: &Change) -> &'static str {
     }
 }
 
-async fn fetch(repo: &dyn Repo, reference: Option<&str>, path: &str, e: Option<&Entry>) -> Bytes {
+/// The contents of one side of a change, for its diff. A side that doesn't
+/// exist (added or removed file) or is too large to diff is empty. A storage
+/// error is an error: it must never render as an empty file, which would show
+/// a made-up "every line deleted" diff (#190).
+async fn fetch(
+    repo: &dyn Repo,
+    reference: Option<&str>,
+    path: &str,
+    e: Option<&Entry>,
+) -> ledge_rs_core::Result<Bytes> {
     match (reference, e) {
-        (Some(r), Some(e)) if e.size <= sql::MAX_INPUT => {
-            repo.get(r, path).await.ok().flatten().unwrap_or_default()
-        }
-        _ => Bytes::new(),
+        (Some(r), Some(e)) if e.size <= sql::MAX_INPUT => Ok(repo
+            .get(r, path)
+            .await?
+            .ok_or_else(|| ledge_rs_core::Error::NotFound(format!("{path} at {r}")))?),
+        _ => Ok(Bytes::new()),
     }
 }
 
@@ -1105,22 +1115,22 @@ async fn render_changes(
     base: Option<&str>,
     head: &str,
     changes: &[Change],
-) -> Html {
+) -> ledge_rs_core::Result<Html> {
     let mut panels = Vec::new();
     let (mut plus, mut minus) = (0, 0);
     for (i, c) in changes.iter().enumerate() {
         if i >= MAX_DIFFED_FILES {
             break;
         }
-        let old = fetch(repo, base, &c.path, c.left.as_ref()).await;
-        let new = fetch(repo, Some(head), &c.path, c.right.as_ref()).await;
+        let old = fetch(repo, base, &c.path, c.left.as_ref()).await?;
+        let new = fetch(repo, Some(head), &c.path, c.right.as_ref()).await?;
         let (content, stats) = file_diff(&c.path, c, &old, &new);
         plus += stats.0;
         minus += stats.1;
         panels.push((c, content, stats));
     }
     let k = kind;
-    html! {
+    Ok(html! {
         div.panel {
             div.head {
                 span.title { "Changed files" } span { (changes.len()) }
@@ -1154,7 +1164,7 @@ async fn render_changes(
         @if changes.len() > MAX_DIFFED_FILES {
             p.muted { "Diffs are shown for the first " (MAX_DIFFED_FILES) " files." }
         }
-    }
+    })
 }
 
 /// One file's diff: row-level for tables, unified for text, a summary
