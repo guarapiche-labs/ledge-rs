@@ -78,9 +78,24 @@ class WorkflowGuardTests(unittest.TestCase):
             "git agent-push --base main",
             "git agent-push origin docs/main-readme",
             "git agent-push origin feat/remaster",
+            'git agent commit -m "docs: document gh-app-token usage"',
+            "cat > /tmp/pr.md <<'EOF'\nUse GH_TOKEN=$(gh-app-token) gh pr create.\nEOF",
+            "rg gh-app-token AGENTS.md scripts/",
+            "GH_TOKEN=$(gh-app-token) ./scripts/board.py sync",
+            'GH_TOKEN="$(~/.local/bin/gh-app-token)" scripts/board.py status 185 "In progress"',
+            "# Make sure parameter expansion $# and URLs https://example.com/a#L1 work\necho $#",
         ):
             hits = evaluate_tool_call("bash", {"command": cmd})
             self.assertEqual(hits, [], f"unexpected block for: {cmd} -> {hits}")
+
+    def test_shell_comments_with_apostrophes_do_not_mask_following_commands(self) -> None:
+        for cmd, rule in (
+            ("# Verify branch isn't stale\ngit commit -m wip", "no-human-commit-or-sign"),
+            ("git status # don't merge yet\ngh pr merge 186", "no-pr-merge"),
+            ("cat <<EOF | sh # run script; don't skip\ngit push origin main\nEOF", "no-direct-main-push"),
+        ):
+            hits = evaluate_tool_call("bash", {"command": cmd})
+            self.assertTrue(any(h.rule_id == rule for h in hits), f"{cmd} -> {hits}")
 
     def test_executed_nested_shell_code_is_still_checked(self) -> None:
         for cmd, rule in (
@@ -207,6 +222,24 @@ class WorkflowGuardTests(unittest.TestCase):
         self.assertTrue(
             evaluate_tool_call("bash", {"command": "echo $(~/.local/bin/gh-app-token)"}),
         )
+        self.assertTrue(
+            evaluate_tool_call("bash", {"command": 'echo "$(gh-app-token)"'}),
+        )
+        self.assertTrue(
+            evaluate_tool_call("bash", {"command": "gh-app-token"}),
+        )
+        self.assertTrue(
+            evaluate_tool_call("bash", {"command": "TOK=$(gh-app-token); echo $TOK"}),
+        )
+
+    def test_every_app_credentials_dir_is_protected(self) -> None:
+        for d in ("gfvioli-piagent", "gfvioli-personal-piagent", "gfvioli-piagent-personal", "acme-piagent"):
+            for path in (f"/home/gfvioli/.config/{d}/private-key.pem", f"~/.config/{d}/app-id"):
+                self.assertTrue(evaluate_tool_call("read", {"path": path}), path)
+            self.assertTrue(evaluate_tool_call("bash", {"command": f"cat ~/.config/{d}/private-key.pem"}), d)
+            self.assertTrue(evaluate_tool_call("bash", {"command": f"ls $HOME/.config/{d}"}), d)
+        for path in ("/home/gfvioli/.config/git/config", "/home/gfvioli/.config/pianist/notes"):
+            self.assertEqual(evaluate_tool_call("read", {"path": path}), [], path)
 
     def test_blocks_manual_adr_acceptance_but_allows_proposed_and_amendments(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

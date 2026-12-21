@@ -11,7 +11,7 @@ Mechanically enforces the hard boundaries in AGENTS.md across agent harnesses:
   - no-package-publish:      Agents never publish packages or cut GitHub releases.
   - no-ci-cancel:            Agents never cancel running GitHub Actions workflows.
   - no-hook-bypass:          Agents never pass --no-verify or unset core.hooksPath.
-  - no-secret-key-access:    Agents never read ~/.ssh/, ~/.config/gfvioli-piagent/, or dump tokens.
+  - no-secret-key-access:    Agents never read ~/.ssh/, ~/.config/*piagent*/, or dump tokens.
   - no-adr-manual-accept:    New ADRs/Amendments start as Proposed; adr-accept.yml marks Accepted.
 
 Exit codes:
@@ -184,6 +184,11 @@ def _mask_shell(cmd: str) -> tuple[str, list[str]]:
         if c == "\\" and i + 1 < n:
             out.append(cmd[i : i + 2])
             i += 2
+        elif c == "#" and (i == 0 or cmd[i - 1] in " \t\n\r;&|(`{"):
+            e = cmd.find("\n", i)
+            e = n if e == -1 else e
+            out.append(" " * (e - i))
+            i = e
         elif c == "'":
             j = cmd.find("'", i + 1)
             j = n if j == -1 else j
@@ -247,12 +252,17 @@ def _command_views(cmd: str, depth: int = 0) -> list[str]:
 
 
 _SECRET_DIR_RE = re.compile(
-    r"(?:~|\$HOME|/home/[^/\s'\"]+)/(?:\.config/gfvioli-piagent|\.ssh)(?:/|\b|$)"
+    r"(?:~|\$HOME|/home/[^/\s'\"]+)/(?:\.config/[^/\s'\"]*piagent[^/\s'\"]*|\.ssh)(?:/|\b|$)"
 )
-_APP_TOKEN_ANY_RE = re.compile(r"\bgh-app-token\b")
+# Any GitHub App credentials directory (`~/.config/*piagent*`, one per agent identity).
+_SECRET_PATH_RE = re.compile(r"/\.config/[^/]*piagent[^/]*(?:/|$)")
+_APP_TOKEN_BIN = r"(?:(?:~|\$HOME|/home/[^/\s\"')]+)/\.local/bin/)?gh-app-token"
+_APP_TOKEN_EXEC_RE = re.compile(
+    rf"{_CMD_START}(?:(?:{_SHELLS})\s+)?{_APP_TOKEN_BIN}{_END}"
+)
 _APP_TOKEN_ALLOWED_RE = re.compile(
-    r"GH_TOKEN=\"?\$\(\s*(?:~|\$HOME|/home/[^/\s)]+)?/\.local/bin/gh-app-token\s*\)\"?\s+"
-    r"(?:gh|python3?|uv|curl)\b"
+    rf"GH_TOKEN=(?:\"\$\(\s*{_APP_TOKEN_BIN}\s*\)\"|\$\(\s*{_APP_TOKEN_BIN}\s*\))\s+"
+    r"(?:gh|git|python3?|uv|curl|(?:\./)?scripts/[A-Za-z0-9_.-]+)\b"
 )
 
 _ADR_PATH_RE = re.compile(r"(?:^|/)docs/adr/(?!0000-)(\d{4}-[a-z0-9-]+\.md)$")
@@ -339,20 +349,22 @@ def _check_shell(cmd: str) -> list[Violation]:
         hits.append(
             Violation(
                 "no-secret-key-access",
-                "Never read, list, or modify SSH keys (~/.ssh/) or app credentials (~/.config/gfvioli-piagent/) (AGENTS.md).",
+                "Never read, list, or modify SSH keys (~/.ssh/) or app credentials (~/.config/*piagent*/) (AGENTS.md).",
                 m_sec.group(0),
             )
         )
-    elif _APP_TOKEN_ANY_RE.search(cmd):
+    else:
         scrubbed = _APP_TOKEN_ALLOWED_RE.sub("", cmd)
-        if _APP_TOKEN_ANY_RE.search(scrubbed):
-            hits.append(
-                Violation(
-                    "no-secret-key-access",
-                    "Only invoke gh-app-token inline as `GH_TOKEN=$(~/.local/bin/gh-app-token) gh ...`; never print or inspect raw tokens.",
-                    "gh-app-token",
+        for view in _command_views(scrubbed):
+            if _APP_TOKEN_EXEC_RE.search(view):
+                hits.append(
+                    Violation(
+                        "no-secret-key-access",
+                        "Only invoke gh-app-token inline as `GH_TOKEN=$(~/.local/bin/gh-app-token) <gh|python3|scripts/...>`; never print or inspect raw tokens.",
+                        "gh-app-token",
+                    )
                 )
-            )
+                break
     return hits
 
 
@@ -363,11 +375,11 @@ def _check_path_and_edits(tool: str, args: dict) -> list[Violation]:
         return hits
 
     expanded = os.path.expanduser(raw_path).replace("\\", "/")
-    if "/.config/gfvioli-piagent" in expanded or "/.ssh/" in f"{expanded}/":
+    if _SECRET_PATH_RE.search(expanded) or "/.ssh/" in f"{expanded}/":
         hits.append(
             Violation(
                 "no-secret-key-access",
-                "Never access private keys or credentials in ~/.ssh/ or ~/.config/gfvioli-piagent/ (AGENTS.md).",
+                "Never access private keys or credentials in ~/.ssh/ or ~/.config/*piagent*/ (AGENTS.md).",
                 raw_path,
             )
         )
@@ -504,7 +516,7 @@ def main(argv: list[str]) -> int:
                 if r.id not in listed:
                     listed.add(r.id)
                     print(f"{r.id:24} {r.why}")
-            print(f"{'no-secret-key-access':24} Never read ~/.ssh/, ~/.config/gfvioli-piagent/, or raw app tokens.")
+            print(f"{'no-secret-key-access':24} Never read ~/.ssh/, ~/.config/*piagent*/, or raw app tokens.")
             print(f"{'no-adr-manual-accept':24} Never mark ADRs Accepted by hand; adr-accept.yml owns acceptance.")
             return 0
     except Exception as exc:  # noqa: BLE001 - fail closed
