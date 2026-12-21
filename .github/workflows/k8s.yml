@@ -138,8 +138,11 @@ jobs:
             esac
           done
           [ "${#files[@]}" -gt 0 ] || exit 0
-          if docker pull "$IMAGE:main"; then
-            docker tag "$IMAGE:main" "$IMAGE:e2e"
+          if docker pull --platform linux/amd64 "$IMAGE:main"; then
+            # main's image is multi-platform, and `kind load` can't import an
+            # index whose arm64 half isn't local, so wrap the amd64 image in
+            # a single-platform one.
+            echo "FROM $IMAGE:main" | docker build --platform linux/amd64 -t "$IMAGE:e2e" -
             echo "reused=true" >> "$GITHUB_OUTPUT"
             echo "testing the changed chart against $IMAGE:main ($(docker image inspect -f '{{index .RepoDigests 0}}' "$IMAGE:main"))"
           else
