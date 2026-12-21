@@ -189,6 +189,27 @@ fn now_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
+/// Creation time of a new repository: the wall clock, but strictly increasing
+/// within the process. A repository deleted and recreated here, even within
+/// one millisecond, is then always a different incarnation (#187). Across
+/// processes this relies on clocks: an equal `created_ms` would need the
+/// recreation's clock to land on the original creation's millisecond, which
+/// takes a skew equal to the time between them (deleting and recreating takes
+/// several storage round trips).
+fn creation_ms() -> i64 {
+    use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
+    static LAST: AtomicI64 = AtomicI64::new(0);
+    let now = now_ms();
+    let mut last = LAST.load(Relaxed);
+    loop {
+        let next = now.max(last + 1);
+        match LAST.compare_exchange_weak(last, next, Relaxed, Relaxed) {
+            Ok(_) => return next,
+            Err(seen) => last = seen,
+        }
+    }
+}
+
 fn new_token() -> String {
     ulid::Ulid::generate().to_string().to_lowercase()
 }
@@ -325,7 +346,7 @@ impl Repository {
             format: FORMAT,
             default_branch: default_branch.into(),
             tree,
-            created_ms: now_ms(),
+            created_ms: creation_ms(),
             protected_branches: vec![default_branch.to_owned()],
         };
         let repo = Self::from_parts(store, config, opts);
@@ -506,6 +527,7 @@ impl Repository {
             .await?
             .ok_or_else(|| Error::NotFound("repository".into()))?;
         let cfg: RepoConfig = from_json(&bytes, REPO_KEY)?;
+        self.ensure_same_incarnation(&cfg)?;
         *self
             .inner
             .protection
@@ -534,6 +556,7 @@ impl Repository {
                 .await?
                 .ok_or_else(|| Error::NotFound("repository".into()))?;
             let mut cfg: RepoConfig = from_json(&bytes, REPO_KEY)?;
+            self.ensure_same_incarnation(&cfg)?;
             cfg.protected_branches.clone_from(&patterns);
             if self
                 .inner
@@ -753,10 +776,44 @@ impl Repository {
         Ok(())
     }
 
-    /// Fail with [`Error::NotFound`] if the repository was deleted (possibly
-    /// by another process; noticed within the 10 s settings cache).
+    /// Forget the cached settings, so the next settings read goes to storage,
+    /// as it would once the 10 s settings cache expires. For tests that
+    /// simulate another replica's view without waiting.
+    #[doc(hidden)]
+    pub fn forget_cached_settings(&self) {
+        *self
+            .inner
+            .protection
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    /// Fail with [`Error::NotFound`] if the repository was deleted, or deleted
+    /// and recreated (possibly by another process; noticed within the 10 s
+    /// settings cache). A recreated repository is a different one: reopen it.
     pub async fn ensure_exists(&self) -> Result<()> {
         self.protected_branches().await.map(|_| ())
+    }
+
+    /// `repo.json` must still describe the repository this handle opened. A
+    /// repository deleted and recreated under the same name has the same
+    /// `repo.json` key but a different creation time (and possibly default
+    /// branch or tree parameters). Serving it from this handle would report the
+    /// old settings and, worse, reuse this handle's cache namespace, whose
+    /// nodes may no longer exist in storage: tree writes skip cached nodes, so
+    /// a commit could point at a missing node (#187).
+    fn ensure_same_incarnation(&self, cfg: &RepoConfig) -> Result<()> {
+        let mine = &self.inner.config;
+        if cfg.created_ms == mine.created_ms
+            && cfg.default_branch == mine.default_branch
+            && cfg.tree == mine.tree
+        {
+            Ok(())
+        } else {
+            Err(Error::NotFound(
+                "repository (deleted and recreated since this handle was opened)".into(),
+            ))
+        }
     }
 
     /// Delete the repository: its settings first (so it disappears at once),

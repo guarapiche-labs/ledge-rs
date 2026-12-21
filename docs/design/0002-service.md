@@ -46,6 +46,7 @@ The server is configured with one **storage root**, for example `s3://bucket/led
 - Create: `Repository::create` (its settings object is written create-only, so two concurrent creates cannot both win).
 - Delete: removes the repository's settings object first, so it disappears immediately. Its objects become garbage for a storage-level sweep (a later, separate `ledge gc --repository-deleted`).
 - Names: `[a-z0-9][a-z0-9-]{2,62}` (DNS-label-like; safe in URLs and prefixes).
+- Other replicas: each replica caches one handle per repository. When the handle's settings cache expires (10 s), it re-reads `repo.json`. If the repository is gone, or was deleted and **recreated** (a different creation time, default branch or tree parameters), the handle is dropped and the repository reopened with a fresh cache namespace (#187). Within those 10 s, a replica may still serve the old handle. Reusing a stale handle beyond that would report old settings, and could skip writing tree nodes that only exist in its cache.
 
 Per-repository storage locations (one bucket per repository) are a later extension.
 

@@ -31,7 +31,8 @@ pub fn validate_repo_name(name: &str) -> Result<(), Error> {
 }
 
 /// The set of repositories served by this process. Handles are cached;
-/// deletions by other replicas are noticed within the core's 10 s settings cache.
+/// deletions and recreations by other replicas are noticed within the core's
+/// 10 s settings cache.
 #[derive(Debug)]
 pub struct Catalog {
     store: Arc<dyn ObjectStore>,
@@ -180,14 +181,21 @@ impl Catalog {
     }
 
     /// Open a repository (cached).
+    ///
+    /// A cached handle is dropped once its repository is gone: deleted, or
+    /// deleted and recreated (a different incarnation), possibly by another
+    /// replica. The repository is then opened afresh, with its own cache
+    /// namespace (#187).
     pub async fn get(&self, name: &str) -> Result<Repository, Error> {
         validate_repo_name(name)?;
-        if let Some(r) = self.cache.read().await.get(name).cloned() {
+        // Bind the clone first: the read guard must be released before the
+        // write lock below is taken, or the catalog deadlocks (#187).
+        let cached = self.cache.read().await.get(name).cloned();
+        if let Some(r) = cached {
             match r.ensure_exists().await {
                 Ok(()) => return Ok(r),
                 Err(Error::NotFound(_)) => {
                     self.cache.write().await.remove(name);
-                    return Err(Error::NotFound(format!("repository {name}")));
                 }
                 Err(e) => return Err(e),
             }
