@@ -2,6 +2,7 @@
 #![allow(clippy::too_many_lines, clippy::needless_pass_by_value)] // end-to-end stories
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use axum::Json;
@@ -741,4 +742,127 @@ fn oidc_ca_bundle_must_hold_a_certificate() {
         discovery_token_file: None,
     };
     assert!(Oidc::new(cfg).is_err());
+}
+
+/// #188: an issuer that counts discovery and JWKS requests, optionally failing
+/// every one of them.
+async fn start_counting_issuer(fail: bool) -> (String, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+    use axum::http::StatusCode;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (discovery, jwks) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (b, d, j) = (base.clone(), discovery.clone(), jwks.clone());
+    let app = axum::Router::new()
+        .route(
+            "/.well-known/openid-configuration",
+            get(move || {
+                let (b, d) = (b.clone(), d.clone());
+                async move {
+                    d.fetch_add(1, Ordering::SeqCst);
+                    if fail {
+                        return Err(StatusCode::SERVICE_UNAVAILABLE);
+                    }
+                    Ok(Json(json!({"issuer": b, "jwks_uri": format!("{b}/jwks")})))
+                }
+            }),
+        )
+        .route(
+            "/jwks",
+            get(move || {
+                let j = j.clone();
+                async move {
+                    j.fetch_add(1, Ordering::SeqCst);
+                    Json(JwkSet {
+                        keys: vec![rsa_key().1.clone()],
+                    })
+                }
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (base, discovery, jwks)
+}
+
+fn counting_oidc(issuer: &str) -> Arc<Oidc> {
+    Arc::new(
+        Oidc::new(OidcConfig {
+            issuers: vec![issuer.to_owned()],
+            audience: AUD.into(),
+            name_claim: "email".into(),
+            groups_claim: String::new(),
+            ca_pem: None,
+            discovery_token_file: None,
+        })
+        .unwrap(),
+    )
+}
+
+/// Validate `jwt` from `n` concurrent tasks; returns how many succeeded.
+async fn validate_concurrently(oidc: &Arc<Oidc>, jwt: &str, n: usize) -> usize {
+    let tasks: Vec<_> = (0..n)
+        .map(|_| {
+            let (oidc, jwt) = (oidc.clone(), jwt.to_owned());
+            tokio::spawn(async move { oidc.validate(&jwt).await.is_ok() })
+        })
+        .collect();
+    let mut ok = 0;
+    for t in tasks {
+        ok += usize::from(t.await.unwrap());
+    }
+    ok
+}
+
+/// #188: a burst of tokens naming an unknown `kid` (key rotation, or forged
+/// tokens with a valid `iss`) refreshes the issuer's keys once, not once per
+/// request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn oidc_unknown_kid_burst_fetches_keys_once() {
+    let (issuer, discovery, jwks) = start_counting_issuer(false).await;
+    let oidc = counting_oidc(&issuer);
+    let forged = token(&issuer, json!({}), Algorithm::RS256, "rotated-away");
+
+    assert_eq!(validate_concurrently(&oidc, &forged, 50).await, 0);
+    assert_eq!(validate_concurrently(&oidc, &forged, 50).await, 0);
+    assert_eq!(discovery.load(Ordering::SeqCst), 1, "discovery fetches");
+    assert_eq!(jwks.load(Ordering::SeqCst), 1, "JWKS fetches");
+
+    // The one refresh loaded the issuer's real keys.
+    let valid = token(
+        &issuer,
+        json!({"email": "a@example.com"}),
+        Algorithm::RS256,
+        "k1",
+    );
+    assert_eq!(validate_concurrently(&oidc, &valid, 20).await, 20);
+    assert_eq!(jwks.load(Ordering::SeqCst), 1);
+}
+
+/// #188: a failing issuer is retried at most once per refresh interval, not on
+/// every request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn oidc_failing_issuer_is_not_hammered() {
+    let (issuer, discovery, _) = start_counting_issuer(true).await;
+    let oidc = counting_oidc(&issuer);
+    let jwt = token(&issuer, json!({}), Algorithm::RS256, "k1");
+
+    assert_eq!(validate_concurrently(&oidc, &jwt, 30).await, 0);
+    for _ in 0..5 {
+        assert!(oidc.validate(&jwt).await.is_err());
+    }
+    assert_eq!(discovery.load(Ordering::SeqCst), 1, "discovery fetches");
+}
+
+/// #188: a failed warm-up (the issuer was down at startup) doesn't count as a
+/// refresh attempt: the first token that needs the keys still fetches them.
+#[tokio::test]
+async fn oidc_failed_warm_up_does_not_delay_the_first_refresh() {
+    let (down, discovery, _) = start_counting_issuer(true).await;
+    let oidc = counting_oidc(&down);
+    assert!(oidc.warm_up().await.is_err());
+    let jwt = token(&down, json!({}), Algorithm::RS256, "k1");
+    assert!(oidc.validate(&jwt).await.is_err());
+    assert_eq!(
+        discovery.load(Ordering::SeqCst),
+        2,
+        "warm-up, then one refresh for the first token"
+    );
 }

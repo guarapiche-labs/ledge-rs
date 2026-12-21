@@ -2,7 +2,9 @@
 //!
 //! For each configured issuer: `<issuer>/.well-known/openid-configuration`
 //! gives `jwks_uri`; keys are cached and re-fetched when a token names an
-//! unknown `kid` (at most every 30 s per issuer). Tokens must be signed with
+//! unknown `kid`: at most once every 30 s per issuer, successful or not, and by
+//! one task at a time, so a burst of tokens with an unknown `kid` (key rotation,
+//! or forged tokens) causes one fetch, not one per request (#188). Tokens must be signed with
 //! an asymmetric algorithm (RSA, RSA-PSS, ECDSA or EdDSA) by a key of a
 //! configured issuer, carry that `iss`, the configured `aud`, and be
 //! within `exp`/`nbf` (60 s leeway).
@@ -73,7 +75,8 @@ fn groups_from(v: Option<&Value>) -> Vec<String> {
 #[derive(Default)]
 struct IssuerKeys {
     keys: HashMap<String, (DecodingKey, Option<Algorithm>)>,
-    fetched: Option<Instant>,
+    /// Last refresh attempt, successful or not.
+    attempted: Option<Instant>,
 }
 
 /// Validates bearer tokens.
@@ -81,6 +84,9 @@ pub struct Oidc {
     cfg: OidcConfig,
     http: reqwest::Client,
     keys: RwLock<HashMap<String, IssuerKeys>>,
+    /// One refresh at a time per issuer (single-flight). Built from the
+    /// configured issuers, so the map itself never changes.
+    refreshing: HashMap<String, tokio::sync::Mutex<()>>,
 }
 
 impl std::fmt::Debug for Oidc {
@@ -118,10 +124,16 @@ impl Oidc {
             }
         }
         let http = builder.build().map_err(|e| format!("http client: {e}"))?;
+        let refreshing = cfg
+            .issuers
+            .iter()
+            .map(|i| (i.clone(), tokio::sync::Mutex::new(())))
+            .collect();
         Ok(Self {
             cfg,
             http,
             keys: RwLock::default(),
+            refreshing,
         })
     }
 
@@ -129,7 +141,8 @@ impl Oidc {
     async fn fetch(&self, url: &str) -> Result<reqwest::Response, String> {
         let mut req = self.http.get(url);
         if let Some(path) = &self.cfg.discovery_token_file {
-            let token = std::fs::read_to_string(path)
+            let token = tokio::fs::read_to_string(path)
+                .await
                 .map_err(|e| format!("OIDC discovery token {}: {e}", path.display()))?;
             req = req.bearer_auth(token.trim());
         }
@@ -140,14 +153,34 @@ impl Oidc {
     }
 
     /// Fetch discovery documents and key sets of all issuers (readiness).
+    ///
+    /// A failure here is not recorded as a refresh attempt, so the first token
+    /// that needs the keys still triggers one fetch.
     pub async fn warm_up(&self) -> Result<(), String> {
         for iss in &self.cfg.issuers {
-            self.refresh(iss).await?;
+            let keys = self.fetch_keys(iss).await?;
+            let mut all = self.keys.write().await;
+            let entry = all.entry(iss.clone()).or_default();
+            entry.keys = keys;
+            entry.attempted = Some(Instant::now());
         }
         Ok(())
     }
 
+    /// Fetch `issuer`'s keys, recording the attempt whether or not it succeeds.
     async fn refresh(&self, issuer: &str) -> Result<(), String> {
+        let fetched = self.fetch_keys(issuer).await;
+        let mut all = self.keys.write().await;
+        let entry = all.entry(issuer.to_owned()).or_default();
+        entry.attempted = Some(Instant::now());
+        entry.keys = fetched?;
+        Ok(())
+    }
+
+    async fn fetch_keys(
+        &self,
+        issuer: &str,
+    ) -> Result<HashMap<String, (DecodingKey, Option<Algorithm>)>, String> {
         let url = format!(
             "{}/.well-known/openid-configuration",
             issuer.trim_end_matches('/')
@@ -176,22 +209,26 @@ impl Oidc {
                 .and_then(|a| a.to_string().parse::<Algorithm>().ok());
             keys.insert(kid, (key, alg));
         }
-        let mut all = self.keys.write().await;
-        let entry = all.entry(issuer.to_owned()).or_default();
-        entry.keys = keys;
-        entry.fetched = Some(Instant::now());
-        Ok(())
+        Ok(keys)
     }
 
-    async fn key(&self, issuer: &str, kid: &str) -> Option<(DecodingKey, Option<Algorithm>)> {
-        if let Some(k) = self
-            .keys
+    async fn cached(&self, issuer: &str, kid: &str) -> Option<(DecodingKey, Option<Algorithm>)> {
+        self.keys
             .read()
             .await
             .get(issuer)
             .and_then(|i| i.keys.get(kid))
             .cloned()
-        {
+    }
+
+    async fn key(&self, issuer: &str, kid: &str) -> Option<(DecodingKey, Option<Algorithm>)> {
+        if let Some(k) = self.cached(issuer, kid).await {
+            return Some(k);
+        }
+        // Single-flight: concurrent requests for an unknown kid wait here, and
+        // all but the first find either the key or a recent attempt.
+        let _refreshing = self.refreshing.get(issuer)?.lock().await;
+        if let Some(k) = self.cached(issuer, kid).await {
             return Some(k);
         }
         let recently = self
@@ -199,21 +236,16 @@ impl Oidc {
             .read()
             .await
             .get(issuer)
-            .and_then(|i| i.fetched)
+            .and_then(|i| i.attempted)
             .is_some_and(|t| t.elapsed() < REFETCH_MIN_INTERVAL);
         if recently {
-            return None; // don't let unknown kids hammer the IdP
+            return None; // don't let unknown kids, or a failing IdP, cause refetches
         }
         if let Err(e) = self.refresh(issuer).await {
             tracing::warn!(issuer, "fetching OIDC keys failed: {e}");
             return None;
         }
-        self.keys
-            .read()
-            .await
-            .get(issuer)
-            .and_then(|i| i.keys.get(kid))
-            .cloned()
+        self.cached(issuer, kid).await
     }
 
     /// Validate `token`; returns the principal name and groups.
