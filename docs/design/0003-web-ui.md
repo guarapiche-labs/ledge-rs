@@ -1,6 +1,6 @@
 # Web UI
 
-- **Status:** Implemented (v0, read-only). Layout v1: accepted as proposed (2026-12-19), with the file-view query and SQL Studio change (2026-12-20); PRs 1 (frame), 2 (files and file view) and 4 (SQL Studio) implemented, PRs 3 and 5 pending
+- **Status:** Implemented (v0, read-only). Layout v1: accepted as proposed (2026-12-19), with the file-view query and SQL Studio change (2026-12-20); PRs 1 (frame), 2 (files and file view), 3 (Compare) and 4 (SQL Studio) implemented, PR 5 pending
 - **Date:** 2026-12-18 (layout v1: 2026-12-19)
 - **Crates:** `ledge-rs-ui` (new), `ledge-rs-server` (`/ui`, sessions), `ledge-rs-cli` (`ledge ui`)
 
@@ -28,7 +28,7 @@ Requirements from the project owner: as much Rust as possible, and a look inspir
 | `/r/{repo}/raw?ref&path` | download (`application/octet-stream`, `attachment`, `nosniff`: never rendered inline) |
 | `/r/{repo}/log?ref` | first-parent history |
 | `/r/{repo}/commit/{id}` | commit details and its diff against the first parent |
-| `/r/{repo}/compare?base&head` | commits on head that are not on base, changed files, and a diff per file |
+| `/r/{repo}/compare?base&head[&file]` | the changed files as a tree on the left; base and head, totals and Swap on one line; the commits on head that are not on base folded into one line; a collapsible diff per file (`file` starts open) |
 | `/r/{repo}/sql?ref&q` | SQL Studio: the tables at the ref with their columns on the left; a free-form query (the ref is free text: branch, tag, commit id, `main~3`), its result, and when each file it read was last committed |
 
 **Diffs.**
@@ -139,7 +139,12 @@ Five PRs, each usable on its own:
    - The ref switcher, the Versions links and History keep `q`. History's "Query" buttons became "View" (the file view at that version).
    - Pages that already list branches and tags pass them to the frame (`Page::with_refs`) instead of listing them twice (AR-14).
    - screenshots: [files](mockups/ui-layout/img/v1-pr2-files.png) · [file](mockups/ui-layout/img/v1-pr2-file.png) · [900 px](mockups/ui-layout/img/v1-pr2-narrow.png);
-3. Compare as a split view;
+3. Compare as a split view. **Done:**
+   - One line: the base and head pickers, the number of commits and files, the total `+`/`−` rows or lines, and Swap. The commits fold into one line (`<details>`) that shows the first three.
+   - Left: the changed files grouped by directory, with `A`/`M`/`D` and `+`/`−` per file and per directory (the first 1,000 files), each linked to its diff.
+   - Right: one `<details>` per diff with a sticky header (kind, path, "rows (multiset)" for tables, `+`/`−`, View). Table diffs always start open; with more than six diffs on the page, text diffs start collapsed, except the file named by `file` (History's "Diff vs previous" sets it). Numbers are right-aligned in row diffs.
+   - A commit's page uses the same view for its diff.
+   - screenshot: [compare](mockups/ui-layout/img/v1-pr3-compare.png);
 4. SQL Studio as a split view (table list with columns), reusing PR 2's components. **Done:**
    - The left column lists every table found by the bounded scan (#147), each a `<details>` with its size, its columns and types, the file it reads, and a starter query. The tables the current query reads start open. Names shared by two paths are listed by their quoted path.
    - Columns come from a few bytes of each file, not the whole file: the first 64 KiB of a CSV, TSV or JSON-lines file (its complete lines; types inferred from them), or a Parquet file's footer (one ranged read of 64 KiB, a second one for footers up to 4 MiB). This is done for the first 100 tables, eight at a time. A file whose columns can't be read says so; the query reports real errors.
