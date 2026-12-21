@@ -132,6 +132,45 @@ table.diff tr.hunk td { background: color-mix(in srgb, var(--secondary) 8%, tran
 pre.file { background: var(--bg-inset); padding: 14px 18px; font: 12.5px/1.6 var(--mono); overflow-x: auto; }
 tr.row-add td { background: var(--add-bg); } tr.row-del td { background: var(--del-bg); }
 
+/* Split views (Files, file view): a sticky navigation column and the content. */
+.split { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 16px; align-items: start; }
+.split.r { grid-template-columns: minmax(0, 1fr) 320px; }
+.split > * { min-width: 0; }
+.side { position: sticky; top: 64px; max-height: calc(100vh - 80px); overflow: auto; margin-bottom: 0; }
+.headline { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; min-height: 28px; }
+.headline .path { margin-bottom: 0; }
+.headline .meta { color: var(--muted); font-size: 12.5px; }
+.headline .meta b { color: var(--text); font-weight: 500; }
+.actions { display: flex; gap: 6px; margin-left: auto; align-self: center; }
+.strip { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center; padding: 8px 12px; font-size: 12.5px; color: var(--muted); }
+.strip b { color: var(--text); font-weight: 500; }
+.faint { color: var(--faint); }
+td.name { max-width: 420px; overflow: hidden; text-overflow: ellipsis; }
+
+/* The directory tree (no JavaScript: <details>). */
+.tree { padding: 6px 0; font-size: 13px; }
+.tree details > summary { list-style: none; cursor: pointer; }
+.tree summary::-webkit-details-marker { display: none; }
+.tree .item { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tree .item:hover { background: var(--bg-hover); color: var(--text); }
+.tree .item.on { background: var(--bg-hover); color: var(--text); box-shadow: inset 2px 0 0 var(--accent); }
+.tree .item.more { font-style: italic; }
+.tree .ic { width: 14px; flex: none; color: var(--faint); font-size: 11px; text-align: center; }
+.tree .d1 { padding-left: 26px; } .tree .d2 { padding-left: 40px; } .tree .d3 { padding-left: 54px; } .tree .d4 { padding-left: 68px; }
+.tree .d5 { padding-left: 82px; } .tree .d6 { padding-left: 96px; } .tree .d7 { padding-left: 110px; } .tree .d8 { padding-left: 124px; }
+
+/* Query box and results: row numbers, types in headers, numbers right-aligned. */
+form.query { background: var(--bg-surface); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; margin-bottom: 14px; }
+form.query textarea { display: block; border: 0; border-radius: 0; min-height: 76px; }
+form.query .qbar { display: flex; align-items: center; gap: 10px; padding: 6px 10px 6px 12px; border-top: 1px solid var(--border); font-size: 12px; }
+form.query .qbar a { color: var(--secondary); }
+table.data th.rn, table.data td.rn { color: var(--faint); text-align: right; padding-right: 4px; user-select: none; }
+table.data th .ty { color: var(--faint); text-transform: none; letter-spacing: 0; margin-left: 2px; }
+table.data th.num { text-align: right; }
+table.data td.num { color: #cfe7ff; }
+.versions tr.on td { background: var(--bg-hover); }
+.versions tr.on td:first-child { box-shadow: inset 2px 0 0 var(--accent); }
+
 .notice { padding: 10px 14px; border-radius: 6px; background: var(--bg-surface); border-left: 3px solid var(--secondary); margin-bottom: 18px; }
 .notice.error { border-left-color: var(--error); background: color-mix(in srgb, var(--error) 8%, var(--bg-surface)); }
 .login { max-width: 380px; margin: 12vh auto; }
@@ -140,6 +179,8 @@ tr.row-add td { background: var(--add-bg); } tr.row-del td { background: var(--d
 /* Laptops and below: drop the go-to box; phones: let the header wrap. */
 @media (max-width: 1100px) {
   form.search { display: none; }
+  .split, .split.r { grid-template-columns: minmax(0, 1fr); }
+  .side { position: static; max-height: 260px; margin-bottom: 14px; }
 }
 @media (max-width: 700px) {
   .appbar { height: auto; flex-wrap: wrap; padding: 8px 12px; }

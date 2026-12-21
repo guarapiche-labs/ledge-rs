@@ -5,7 +5,9 @@
 //! rejected, referenced tables are extracted from the parsed SQL AST, and
 //! memory is capped.
 
-pub(crate) use ledge_rs_tables::{Format, MAX_INPUT, format_of};
+#[cfg(feature = "sql")]
+pub(crate) use ledge_rs_tables::Format;
+pub(crate) use ledge_rs_tables::{MAX_INPUT, format_of};
 
 /// SQL table name for a path: `sales/2024/q1.parquet` -> `sales_2024_q1`.
 pub(crate) fn table_name(path: &str) -> String {
@@ -45,9 +47,23 @@ pub(crate) fn exact_path_query(path: &str) -> String {
 #[derive(Debug, Default)]
 pub(crate) struct Table {
     pub(crate) columns: Vec<String>,
+    /// Short type name per column (`i64`, `str`, `date`, …), for headers.
+    pub(crate) types: Vec<String>,
     pub(crate) rows: Vec<Vec<Option<String>>>,
     /// More rows existed than were returned.
     pub(crate) truncated: bool,
+}
+
+impl Table {
+    /// Whether column `i` holds numbers (right-aligned in the UI).
+    pub(crate) fn numeric(&self, i: usize) -> bool {
+        self.types.get(i).is_some_and(|t| {
+            t == "decimal"
+                || (t.len() > 1
+                    && t.starts_with(['i', 'u', 'f'])
+                    && t[1..].bytes().all(|b| b.is_ascii_digit()))
+        })
+    }
 }
 
 #[cfg(feature = "sql")]
@@ -60,7 +76,7 @@ mod engine {
     use std::sync::Arc;
 
     use datafusion::arrow::array::RecordBatch;
-    use datafusion::arrow::datatypes::SchemaRef;
+    use datafusion::arrow::datatypes::{DataType, SchemaRef};
     use datafusion::arrow::util::display::{ArrayFormatter, FormatOptions};
     use datafusion::common::TableReference;
     use datafusion::datasource::MemTable;
@@ -318,10 +334,50 @@ mod engine {
         Ok(())
     }
 
+    /// A short name for a column type, as shown in result headers.
+    fn short_type(t: &DataType) -> String {
+        match t {
+            DataType::Int8 => "i8",
+            DataType::Int16 => "i16",
+            DataType::Int32 => "i32",
+            DataType::Int64 => "i64",
+            DataType::UInt8 => "u8",
+            DataType::UInt16 => "u16",
+            DataType::UInt32 => "u32",
+            DataType::UInt64 => "u64",
+            DataType::Float16 => "f16",
+            DataType::Float32 => "f32",
+            DataType::Float64 => "f64",
+            DataType::Decimal128(..) | DataType::Decimal256(..) => "decimal",
+            DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => "str",
+            DataType::Boolean => "bool",
+            DataType::Date32 | DataType::Date64 => "date",
+            DataType::Timestamp(..) => "timestamp",
+            DataType::Time32(_) | DataType::Time64(_) => "time",
+            DataType::Duration(_) | DataType::Interval(_) => "interval",
+            DataType::Binary
+            | DataType::LargeBinary
+            | DataType::BinaryView
+            | DataType::FixedSizeBinary(_) => "bytes",
+            DataType::List(_) | DataType::LargeList(_) | DataType::FixedSizeList(..) => "list",
+            DataType::Struct(_) => "struct",
+            DataType::Map(..) => "map",
+            DataType::Null => "null",
+            DataType::Dictionary(_, v) => return short_type(v),
+            other => return other.to_string().to_lowercase(),
+        }
+        .to_owned()
+    }
+
     fn render(batches: &[RecordBatch], schema: &SchemaRef, limit: usize) -> Res<Table> {
         let opts = FormatOptions::default();
         let mut t = Table {
             columns: schema.fields().iter().map(|f| f.name().clone()).collect(),
+            types: schema
+                .fields()
+                .iter()
+                .map(|f| short_type(f.data_type()))
+                .collect(),
             ..Table::default()
         };
         'outer: for b in batches {
@@ -401,6 +457,16 @@ mod tests {
         assert_eq!(t.columns, ["name"]);
         assert_eq!(t.rows, [[Some("b".into())], [Some("c".into())]]);
         assert!(!t.truncated);
+
+        // Column types, for the headers; numbers are right-aligned.
+        let t = query(vec![csv("id,name,score\n1,a,0.5\n")], "SELECT * FROM t", 10)
+            .await
+            .unwrap();
+        assert_eq!(t.types, ["i64", "str", "f64"]);
+        assert_eq!(
+            (t.numeric(0), t.numeric(1), t.numeric(2)),
+            (true, false, true)
+        );
 
         // Quoted exact file paths (containing `/` and `.`) register as bare tables.
         let t = query(

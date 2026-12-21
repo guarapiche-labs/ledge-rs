@@ -1,6 +1,6 @@
 # Web UI
 
-- **Status:** Implemented (v0, read-only). Layout v1: accepted as proposed (2026-12-19), with the file-view query and SQL Studio change (2026-12-20); PR 1 (frame) implemented, PRs 2–5 pending
+- **Status:** Implemented (v0, read-only). Layout v1: accepted as proposed (2026-12-19), with the file-view query and SQL Studio change (2026-12-20); PRs 1 (frame) and 2 (files and file view) implemented, PRs 3–5 pending
 - **Date:** 2026-12-18 (layout v1: 2026-12-19)
 - **Crates:** `ledge-rs-ui` (new), `ledge-rs-server` (`/ui`, sessions), `ledge-rs-cli` (`ledge ui`)
 
@@ -22,8 +22,8 @@ Requirements from the project owner: as much Rust as possible, and a look inspir
 | --- | --- |
 | `/` | repositories, default branch, last commit |
 | `/r/{repo}` | branches (protected, uncommitted count, head), tags, "Compare" per branch |
-| `/r/{repo}/tree?ref&path` | one directory level at a ref; clicking a tabular file opens the SQL console with `SELECT * FROM <table> LIMIT 20` |
-| `/r/{repo}/blob?ref&path` | metadata, **when the file was last committed** (and by which commit), and a preview: 20 rows for tabular files, text otherwise |
+| `/r/{repo}/tree?ref&path[&after]` | the directory tree on the left; one directory level at a ref on the right (pages of 200), with the commit that last changed each file |
+| `/r/{repo}/blob?ref&path[&q]` | the tree, a metadata strip with **when the file was last committed**, the recent **versions**, and for a tabular file an editable query whose result is the preview (text otherwise) |
 | `/r/{repo}/history?ref&path` | **versions of one file**: each commit (in the last 200) that changed it, with age, author and size, plus "Query" at that version and "Diff vs previous". This compares pipeline runs. |
 | `/r/{repo}/raw?ref&path` | download (`application/octet-stream`, `attachment`, `nosniff`: never rendered inline) |
 | `/r/{repo}/log?ref` | first-parent history |
@@ -59,7 +59,7 @@ Requirements from the project owner: as much Rust as possible, and a look inspir
 
 ## Layout v1 (#97)
 
-Status: **accepted as proposed** by Gian on 2026-12-19 (#121), as mocked and with no changes. It is **not implemented yet**; the plan is at the end of this section. Smaller improvements come later, as separate issues. The mockups are static HTML in [`mockups/ui-layout/`](mockups/ui-layout/) (open `overview.html`, `files.html`, `file.html`, `compare.html` or `sql.html` in a browser), with screenshots at 1440×900 next to the current UI on the same data (the demo lake plus five pipeline runs).
+Status: **accepted as proposed** by Gian on 2026-12-19 (#121), as mocked and with no changes. It is implemented in the PRs listed at the end of this section. Smaller improvements come later, as separate issues. The mockups are static HTML in [`mockups/ui-layout/`](mockups/ui-layout/) (open `overview.html`, `files.html`, `file.html`, `compare.html` or `sql.html` in a browser), with screenshots at 1440×900 next to the current UI on the same data (the demo lake plus five pipeline runs).
 
 ### What's wrong with v0 (from the screenshots)
 
@@ -131,7 +131,14 @@ Five PRs, each usable on its own:
    - tables size their columns to their content, with one flexible column that truncates;
    - everything below the app bar is centred (reading pages 1,240 px, data pages 1,600 px), and the tabs align with the page;
    - screenshots: [overview](mockups/ui-layout/img/v1-pr1-overview.png) · [file](mockups/ui-layout/img/v1-pr1-file.png) · [600 px](mockups/ui-layout/img/v1-pr1-narrow.png);
-2. the files tree and the file view **with the inline query** (this carries the shared query box and result components);
+2. the files tree and the file view **with the inline query** (this carries the shared query box and result components). **Done:**
+   - Files and the file view are split views. The tree is `<details>` menus opened down to the current directory, one `list_dir` page (200 entries) per open level, so a page never reads the whole lake (AR-14). Other directories are links.
+   - The Files table shows one directory level (`list_dir`, pages of 200 with "Next page"), each file with the commit that last changed it. That costs one `list_dir` per commit (at most 50), not one history walk per file, and only when the directory fits on one page.
+   - The file view: path, History and Download on one line; a strip with size, format, last commit, checksum and write time; the query box and its result (row numbers, column types, numbers right-aligned); and a Versions column (the commits among the last 50 that changed the file, each linked to the file at that commit **with the same query**).
+   - In the file view, the file's own table name always means this file. No catalog scan is needed unless the query names other tables; then the bounded scan of the SQL page is used, and another file with the same name must be quoted. This replaces "quoted exact path on a collision" for the default query.
+   - The ref switcher, the Versions links and History keep `q`. History's "Query" buttons became "View" (the file view at that version).
+   - Pages that already list branches and tags pass them to the frame (`Page::with_refs`) instead of listing them twice (AR-14).
+   - screenshots: [files](mockups/ui-layout/img/v1-pr2-files.png) · [file](mockups/ui-layout/img/v1-pr2-file.png) · [900 px](mockups/ui-layout/img/v1-pr2-narrow.png);
 3. Compare as a split view;
 4. SQL Studio as a split view (table list with columns), reusing PR 2's components;
 5. the overview with ahead/behind.

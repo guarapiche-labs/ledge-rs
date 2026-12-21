@@ -83,7 +83,12 @@ async fn pages_render_without_auth() {
         ("/ui/r/silver/log?ref=dev", "add people"),
         ("/ui/r/silver/history?ref=dev&path=people.csv", "add people"),
         ("/ui/r/silver/blob?ref=dev&path=people.csv", "committed"),
-        ("/ui/r/silver/tree?ref=dev", "LIMIT%2020"),
+        // a tabular file opens the file view, whose preview is a query
+        (
+            "/ui/r/silver/tree?ref=dev",
+            "/blob?ref=dev&amp;path=people.csv",
+        ),
+        ("/ui/r/silver/blob?ref=dev&path=people.csv", "LIMIT 20"),
         ("/ui/r/silver/compare?base=main&head=dev", "Grace"),
         (
             "/ui/r/silver/sql?ref=dev&q=SELECT%20name%20FROM%20people%20WHERE%20id%3D2",

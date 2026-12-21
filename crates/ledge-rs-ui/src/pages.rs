@@ -1,6 +1,6 @@
 //! Page handlers and the shared layout.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -10,11 +10,11 @@ use axum::extract::{Path, Query, State};
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
-use ledge_rs_core::{Change, Commit, CommitId, Entry, Error, Repo, glob_match as glob};
+use ledge_rs_core::{Change, Commit, CommitId, Entry, Error, Listing, Repo, glob_match as glob};
 use maud::{DOCTYPE, Html, html};
 use serde::Deserialize;
 
-use crate::sql::{self, Format, Table};
+use crate::sql::{self, Table};
 use crate::{LOGO, Ui, UiResult, Viewer, diff};
 
 type St = State<Arc<Ui>>;
@@ -24,9 +24,15 @@ type Who = Option<Extension<Viewer>>;
 const MAX_DIFFED_FILES: usize = 50;
 /// Rows shown per table preview or row diff.
 const ROWS: usize = 200;
-/// Rows in a file preview.
+/// Rows a query returns (file view and SQL Studio).
 #[cfg(feature = "sql")]
-const PREVIEW_ROWS: usize = 20;
+const RESULT_ROWS: usize = 1000;
+/// Entries per directory, in the tree column and per page of the Files table.
+const DIR_PAGE: usize = 200;
+/// Commits searched for when a file last changed (file view, Files, SQL).
+const LAST_CHANGE_DEPTH: usize = 50;
+/// Versions listed next to a file.
+const VERSION_ROWS: usize = 12;
 
 // ---- helpers -------------------------------------------------------------------
 
@@ -120,6 +126,8 @@ struct Page<'a> {
     width: Width,
     title: String,
     crumbs: Vec<(String, Option<String>)>,
+    /// Branches and tags the handler already listed, for the ref switcher.
+    refs: Option<(Vec<String>, Vec<String>)>,
 }
 
 impl<'a> Page<'a> {
@@ -138,7 +146,21 @@ impl<'a> Page<'a> {
             width,
             title: title.into(),
             crumbs: Vec::new(),
+            refs: None,
         }
+    }
+
+    /// Reuse branches and tags the handler already listed, instead of
+    /// listing them again for the ref switcher (AR-14).
+    fn with_refs<'t>(
+        mut self,
+        branches: &[String],
+        tags: impl IntoIterator<Item = &'t String>,
+    ) -> Self {
+        let b = branches.iter().take(REF_MENU).cloned().collect();
+        let t = tags.into_iter().take(REF_MENU).cloned().collect();
+        self.refs = Some((b, t));
+        self
     }
 
     fn in_repo(mut self, repo: &'a str, reference: Option<&'a str>) -> Self {
@@ -163,23 +185,10 @@ impl<'a> Page<'a> {
         self
     }
 
-    /// Crumbs for `path` at `reference`: the repository root, then each
-    /// directory (linked to Files), then the last segment.
+    /// Crumbs for `path` at `reference` (see [`path_crumbs`]).
     fn path(mut self, repo: &str, reference: &str, path: &str) -> Self {
-        let ui = self.ui;
-        self = self.crumb(repo.to_owned(), Some(ui.tree_url(repo, reference, "")));
-        let parts: Vec<&str> = path
-            .trim_end_matches('/')
-            .split('/')
-            .filter(|p| !p.is_empty())
-            .collect();
-        let mut dir = String::new();
-        for (i, part) in parts.iter().enumerate() {
-            dir.push_str(part);
-            dir.push('/');
-            let href = (i + 1 < parts.len()).then(|| ui.tree_url(repo, reference, &dir));
-            self = self.crumb((*part).to_owned(), href);
-        }
+        self.crumbs
+            .extend(path_crumbs(self.ui, repo, reference, path));
         self
     }
 
@@ -207,11 +216,12 @@ impl<'a> Page<'a> {
         (branches, tags)
     }
 
-    async fn render(self, body: &Html) -> Html {
+    async fn render(mut self, body: &Html) -> Html {
         let base = &self.ui.base;
-        let (branches, tags) = match self.repo {
-            Some(repo) => self.refs(repo).await,
-            None => (Vec::new(), Vec::new()),
+        let (branches, tags) = match (self.refs.take(), self.repo) {
+            (Some(refs), _) => refs,
+            (None, Some(repo)) => self.refs(repo).await,
+            (None, None) => (Vec::new(), Vec::new()),
         };
         let tab = |nav: Nav, href: String, label: &str| {
             html! { a.on[self.nav == nav] href=(href) { (label) } }
@@ -284,19 +294,43 @@ impl<'a> Page<'a> {
                         } }
                     }
                     main.page.read[self.width == Width::Read].wide[self.width == Width::Wide] {
-                        @if !self.crumbs.is_empty() {
-                            div.path {
-                                @for (i, (label, href)) in self.crumbs.iter().enumerate() {
-                                    @if i > 0 { span.sep { "/" } }
-                                    @match href {
-                                        Some(h) => a href=(h) { (label) },
-                                        None => b { (label) },
-                                    }
-                                }
-                            }
-                        }
+                        @if !self.crumbs.is_empty() { (crumbs_html(&self.crumbs)) }
                         (body)
                     }
+                }
+            }
+        }
+    }
+}
+
+/// Crumbs for `path` at `reference`: the repository root, then each
+/// directory (linked to Files), then the last segment (not linked).
+fn path_crumbs(ui: &Ui, repo: &str, reference: &str, path: &str) -> Vec<(String, Option<String>)> {
+    let mut out = vec![(repo.to_owned(), Some(ui.tree_url(repo, reference, "")))];
+    let parts: Vec<&str> = path
+        .trim_end_matches('/')
+        .split('/')
+        .filter(|p| !p.is_empty())
+        .collect();
+    let mut dir = String::new();
+    for (i, part) in parts.iter().enumerate() {
+        dir.push_str(part);
+        dir.push('/');
+        let href = (i + 1 < parts.len()).then(|| ui.tree_url(repo, reference, &dir));
+        out.push(((*part).to_owned(), href));
+    }
+    out
+}
+
+/// A path line: every segment but the last is a link.
+fn crumbs_html(crumbs: &[(String, Option<String>)]) -> Html {
+    html! {
+        div.path {
+            @for (i, (label, href)) in crumbs.iter().enumerate() {
+                @if i > 0 { span.sep { "/" } }
+                @match href {
+                    Some(h) => a href=(h) { (label) },
+                    None => b { (label) },
                 }
             }
         }
@@ -312,6 +346,20 @@ impl Ui {
     }
     fn blob_url(&self, repo: &str, r: &str, path: &str) -> String {
         self.repo_url(repo, &format!("/blob?ref={}&path={}", enc(r), enc(path)))
+    }
+    /// The file view, keeping the user's query (if any) on another version.
+    fn blob_q_url(&self, repo: &str, r: &str, path: &str, q: Option<&str>) -> String {
+        match q {
+            Some(q) => format!("{}&q={}", self.blob_url(repo, r, path), enc(q)),
+            None => self.blob_url(repo, r, path),
+        }
+    }
+    fn history_url(&self, repo: &str, r: &str, path: &str, q: Option<&str>) -> String {
+        let mut url = self.repo_url(repo, &format!("/history?ref={}&path={}", enc(r), enc(path)));
+        if let Some(q) = q {
+            let _ = write!(url, "&q={}", enc(q));
+        }
+        url
     }
     fn commit_url(&self, repo: &str, id: &str) -> String {
         self.repo_url(repo, &format!("/commit/{id}"))
@@ -330,20 +378,26 @@ impl Ui {
     }
 }
 
-fn data_table(t: &Table, row_class: &str, sign: Option<&str>) -> Html {
+/// A query result: row numbers, column types in the header, numbers
+/// right-aligned (design 0003, layout v1).
+fn data_table(t: &Table) -> Html {
     html! {
         div.scroll { table.grid.data {
             thead { tr {
-                @if sign.is_some() { th { "±" } }
-                @for c in &t.columns { th { (c) } }
+                th.rn {}
+                @for (i, c) in t.columns.iter().enumerate() {
+                    th.num[t.numeric(i)] {
+                        (c) @if let Some(ty) = t.types.get(i) { " " span.ty { (ty) } }
+                    }
+                }
             } }
             tbody {
-                @for row in &t.rows {
-                    tr class=(row_class) {
-                        @if let Some(s) = sign { td { (s) } }
-                        @for v in row {
+                @for (n, row) in t.rows.iter().enumerate() {
+                    tr {
+                        td.rn { (n + 1) }
+                        @for (i, v) in row.iter().enumerate() {
                             @match v {
-                                Some(v) => td { (v) },
+                                Some(v) => td.num[t.numeric(i)] { (v) },
                                 None => td.null { "null" },
                             }
                         }
@@ -351,6 +405,39 @@ fn data_table(t: &Table, row_class: &str, sign: Option<&str>) -> Html {
                 }
             }
         } }
+    }
+}
+
+/// The result of a query (nothing for a blank query).
+fn result_panel(result: Option<&std::result::Result<Table, String>>) -> Html {
+    html! {
+        @match result {
+            None => {},
+            Some(Ok(t)) => div.panel {
+                div.head {
+                    span.title { "Result" }
+                    span { (t.rows.len()) " rows" @if t.truncated { " (the first " (t.rows.len()) ")" } }
+                }
+                @if t.rows.is_empty() { div.empty { "No rows." } } @else { (data_table(t)) }
+            },
+            Some(Err(e)) => div.notice.error { (e) },
+        }
+    }
+}
+
+/// An editable read-only SQL query that reruns on submit (`GET`, so the
+/// query is in the URL and can be shared).
+fn query_box(action: &str, hidden: &[(&str, &str)], query: &str, hint: &Html) -> Html {
+    html! {
+        form.query method="get" action=(action) {
+            @for (k, v) in hidden { input type="hidden" name=(k) value=(v); }
+            textarea name="q" spellcheck="false" aria-label="SQL query" { (query) }
+            div.qbar {
+                span.muted { (hint) }
+                span.spacer {}
+                button.primary type="submit" { "Run" }
+            }
+        }
     }
 }
 
@@ -413,39 +500,136 @@ enum LastChange {
     Older(usize),
 }
 
-/// Walk first-parent history (at most 50 commits) for the commit that last changed `path`.
-async fn last_change(
-    repo: &dyn Repo,
-    reference: &str,
-    path: &str,
-) -> ledge_rs_core::Result<LastChange> {
-    const DEPTH: usize = 50;
-    let commits = repo.log(reference, DEPTH + 1).await?;
-    let current = repo.stat(reference, path).await?;
-    let same = |a: &Option<Entry>, b: &Option<Entry>| match (a, b) {
+/// Whether two versions of a path (`None`: absent) are the same.
+fn same(a: Option<&Entry>, b: Option<&Entry>) -> bool {
+    match (a, b) {
         (Some(a), Some(b)) => a.same_as(b),
         (None, None) => true,
         _ => false,
-    };
-    let mut newer = current;
-    let mut prev: Option<(CommitId, Commit)> = None;
-    for (id, c) in commits {
-        let here = repo.stat(&id.to_string(), path).await?;
-        if !same(&here, &newer) {
-            return Ok(match prev {
-                Some((pid, pc)) => LastChange::Commit(pid, Box::new(pc)),
-                None => LastChange::Uncommitted,
-            });
+    }
+}
+
+/// The versions of one file in recent first-parent history.
+struct Versions {
+    /// The version at the ref is not committed yet (staged on a branch).
+    uncommitted: bool,
+    /// Commits that changed the file, newest first, with the entry each
+    /// left (`None`: the commit deleted it).
+    changes: Vec<(CommitId, Commit, Option<Entry>)>,
+    /// Commits searched.
+    searched: usize,
+    /// The search reached the first commit, so `changes` is complete.
+    complete: bool,
+}
+
+impl Versions {
+    /// When the version at the ref was made.
+    fn last(&self) -> LastChange {
+        match self.changes.first() {
+            _ if self.uncommitted => LastChange::Uncommitted,
+            Some((id, c, _)) => LastChange::Commit(*id, Box::new(c.clone())),
+            None => LastChange::Older(self.searched),
         }
-        newer = here;
-        prev = Some((id, c));
     }
-    // Reached the end of history (or the search depth): the oldest commit seen
-    // is the change if history ended, otherwise we don't know.
-    match prev {
-        Some((id, c)) if c.parents.is_empty() => Ok(LastChange::Commit(id, Box::new(c))),
-        _ => Ok(LastChange::Older(DEPTH)),
+}
+
+/// The commits among the last `depth` on `reference` (first parent) that
+/// changed `path`: one `stat` per commit.
+async fn file_versions(
+    repo: &dyn Repo,
+    reference: &str,
+    path: &str,
+    depth: usize,
+) -> ledge_rs_core::Result<Versions> {
+    let commits = repo.log(reference, depth).await?;
+    let current = repo.stat(reference, path).await?;
+    let mut states = Vec::with_capacity(commits.len());
+    for (id, _) in &commits {
+        states.push(repo.stat(&id.to_string(), path).await?);
     }
+    let complete = commits.last().is_some_and(|(_, c)| c.parents.is_empty());
+    let mut changes = Vec::new();
+    for (i, (id, c)) in commits.iter().enumerate() {
+        // The version before this commit; past the root there is nothing.
+        let before = match states.get(i + 1) {
+            Some(s) => s.as_ref(),
+            None if complete => None,
+            None => break,
+        };
+        if !same(states[i].as_ref(), before) {
+            changes.push((*id, c.clone(), states[i].clone()));
+        }
+    }
+    Ok(Versions {
+        uncommitted: !same(current.as_ref(), states.first().and_then(Option::as_ref)),
+        changes,
+        searched: commits.len(),
+        complete,
+    })
+}
+
+/// When each file of a directory listing last changed on `reference`: one
+/// `list_dir` per commit (at most [`LAST_CHANGE_DEPTH`]), not one history
+/// walk per file. `files` must be the whole directory (one page). A file
+/// missing from the result is older than the search.
+async fn dir_last_changes(
+    repo: &dyn Repo,
+    reference: &str,
+    prefix: &str,
+    files: &[(String, Entry)],
+) -> ledge_rs_core::Result<HashMap<String, LastChange>> {
+    let mut out = HashMap::new();
+    if files.is_empty() {
+        return Ok(out);
+    }
+    let commits = repo.log(reference, LAST_CHANGE_DEPTH).await?;
+    // Each file's version just after the commit being looked at.
+    let mut newer: HashMap<&str, Option<Entry>> = files
+        .iter()
+        .map(|(p, e)| (p.as_str(), Some(e.clone())))
+        .collect();
+    let mut prev: Option<&(CommitId, Commit)> = None;
+    let mut complete = false;
+    for c in &commits {
+        if out.len() == files.len() {
+            break;
+        }
+        let l = repo
+            .list_dir(&c.0.to_string(), prefix, None, DIR_PAGE)
+            .await?;
+        if l.next.is_some() {
+            // The directory was bigger then: leave the rest unknown.
+            complete = false;
+            break;
+        }
+        let here: HashMap<&str, &Entry> = l.entries.iter().map(|(p, e)| (p.as_str(), e)).collect();
+        for (p, _) in files {
+            if out.contains_key(p) {
+                continue;
+            }
+            let then = here.get(p.as_str()).copied();
+            if !same(then, newer[p.as_str()].as_ref()) {
+                out.insert(
+                    p.clone(),
+                    match prev {
+                        Some((id, c)) => LastChange::Commit(*id, Box::new(c.clone())),
+                        None => LastChange::Uncommitted,
+                    },
+                );
+            }
+            newer.insert(p.as_str(), then.cloned());
+        }
+        prev = Some(c);
+        complete = c.1.parents.is_empty();
+    }
+    // History ended: the first commit made whatever is still unexplained.
+    if complete && let Some((id, c)) = prev {
+        for (p, _) in files {
+            out.entry(p.clone())
+                .or_insert_with(|| LastChange::Commit(*id, Box::new(c.clone())));
+        }
+    }
+    Ok(out)
 }
 
 fn last_change_html(ui: &Ui, repo: &str, l: &LastChange) -> Html {
@@ -522,6 +706,7 @@ pub(crate) async fn repo(State(ui): St, who: Who, Path(name): Path<String>) -> U
         branches.push((b, id, c, dirty, is_protected));
     }
     branches.sort_by_key(|(b, ..)| *b != default);
+    let names: Vec<String> = branches.iter().map(|(b, ..)| b.clone()).collect();
     let tags = r.tags().await?;
     let body = html! {
         h1 { (name) }
@@ -568,6 +753,7 @@ pub(crate) async fn repo(State(ui): St, who: Who, Path(name): Path<String>) -> U
     };
     Ok(Page::new(&ui, &who, Nav::Overview, name.clone())
         .in_repo(&name, Some(&default))
+        .with_refs(&names, tags.iter().map(|(t, _)| t))
         .render(&body)
         .await)
 }
@@ -582,162 +768,409 @@ pub(crate) struct RefPath {
     path: String,
 }
 
+/// `dir` as a directory prefix: `""` (the root) or ending in `/`.
+fn as_dir(dir: &str) -> String {
+    let dir = dir.trim_start_matches('/');
+    if dir.is_empty() || dir.ends_with('/') {
+        dir.to_owned()
+    } else {
+        format!("{dir}/")
+    }
+}
+
+/// The directory a path is in (`""` or ending in `/`).
+fn parent_dir(path: &str) -> &str {
+    path.rfind('/').map_or("", |i| &path[..=i])
+}
+
+/// The directories from the root down to `dir`: `["", "a/", "a/b/"]`.
+fn ancestors(dir: &str) -> Vec<String> {
+    let mut out = vec![String::new()];
+    let mut acc = String::new();
+    for part in dir.split('/').filter(|p| !p.is_empty()) {
+        acc.push_str(part);
+        acc.push('/');
+        out.push(acc.clone());
+    }
+    out
+}
+
+fn format_label(f: ledge_rs_tables::Format) -> &'static str {
+    match f {
+        ledge_rs_tables::Format::Csv => "CSV",
+        ledge_rs_tables::Format::Tsv => "TSV",
+        ledge_rs_tables::Format::Parquet => "Parquet",
+        ledge_rs_tables::Format::Json => "JSON lines",
+    }
+}
+
+fn file_icon(path: &str) -> &'static str {
+    if sql::format_of(path).is_some() {
+        "⊞"
+    } else {
+        "≡"
+    }
+}
+
+/// The split view's navigation column: the tree from the root, opened down
+/// to `dir`, with `selected` (a file, or a directory ending in `/`)
+/// highlighted. One `list_dir` page per open level; `known` is `dir`'s
+/// first page if the caller already has it.
+async fn tree_nav(
+    ui: &Ui,
+    name: &str,
+    repo: &dyn Repo,
+    reference: &str,
+    dir: &str,
+    selected: &str,
+    known: Option<&Listing>,
+) -> ledge_rs_core::Result<Html> {
+    let levels = ancestors(dir);
+    let mut listings = Vec::with_capacity(levels.len());
+    for level in &levels {
+        listings.push(match known {
+            Some(l) if level == dir => l.clone(),
+            _ => repo.list_dir(reference, level, None, DIR_PAGE).await?,
+        });
+    }
+    let nav = Tree {
+        ui,
+        name,
+        reference,
+        levels: &levels,
+        listings: &listings,
+        selected,
+    };
+    Ok(html! { nav.tree aria-label="Files" { (nav.level(0)) } })
+}
+
+struct Tree<'a> {
+    ui: &'a Ui,
+    name: &'a str,
+    reference: &'a str,
+    levels: &'a [String],
+    listings: &'a [Listing],
+    selected: &'a str,
+}
+
+impl Tree<'_> {
+    fn level(&self, i: usize) -> Html {
+        let (ui, name, r) = (self.ui, self.name, self.reference);
+        let l = &self.listings[i];
+        let at = self.levels[i].len();
+        let depth = format!("d{}", i.min(8));
+        html! {
+            @for p in &l.prefixes {
+                @if self.levels.get(i + 1) == Some(p) {
+                    details open {
+                        summary.item.(depth).on[p == self.selected] {
+                            span.ic { "▾" }
+                            a href=(ui.tree_url(name, r, p)) { (&p[at..]) }
+                        }
+                        (self.level(i + 1))
+                    }
+                } @else {
+                    a.item.(depth) href=(ui.tree_url(name, r, p)) { span.ic { "▸" } (&p[at..]) }
+                }
+            }
+            @for (path, _) in &l.entries {
+                a.item.(depth).on[path == self.selected] href=(ui.blob_url(name, r, path)) title=(path) {
+                    span.ic { (file_icon(path)) } (&path[at..])
+                }
+            }
+            @if l.next.is_some() {
+                a.item.more.(depth) href=(ui.tree_url(name, r, &self.levels[i])) { span.ic {} "more…" }
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct TreeQuery {
+    #[serde(rename = "ref")]
+    reference: Option<String>,
+    #[serde(default)]
+    path: String,
+    /// Continue the directory after this path (the previous page's last).
+    after: Option<String>,
+}
+
+/// Files: the tree on the left, one directory on the right. Both read one
+/// directory level at a time (`list_dir`), never the whole lake (AR-14).
 pub(crate) async fn tree(
     State(ui): St,
     who: Who,
     Path(name): Path<String>,
-    Query(q): Query<RefPath>,
+    Query(q): Query<TreeQuery>,
 ) -> UiResult<Html> {
     let r = src(&ui, &who).repo(&name).await?;
     let reference = q.reference.unwrap_or_else(|| r.default_branch().to_owned());
-    let prefix = if q.path.is_empty() || q.path.ends_with('/') {
-        q.path.clone()
+    let prefix = as_dir(&q.path);
+    let listing = r
+        .list_dir(&reference, &prefix, q.after.as_deref(), DIR_PAGE)
+        .await?;
+    let whole = q.after.is_none() && listing.next.is_none();
+    let changes = if whole {
+        dir_last_changes(r.as_ref(), &reference, &prefix, &listing.entries).await?
     } else {
-        format!("{}/", q.path)
+        HashMap::new()
     };
-    let entries = r.list(&reference, &prefix).await?;
-    let mut dirs = BTreeSet::new();
-    let mut files = Vec::new();
-    for (path, e) in &entries {
-        let rest = &path[prefix.len()..];
-        match rest.split_once('/') {
-            Some((d, _)) => {
-                dirs.insert(d.to_owned());
-            }
-            None => files.push((path, rest, e)),
-        }
-    }
-    let tabular = entries
-        .iter()
-        .filter(|(p, _)| sql::format_of(p).is_some())
-        .count();
+    let nav = tree_nav(
+        &ui,
+        &name,
+        r.as_ref(),
+        &reference,
+        &prefix,
+        &prefix,
+        q.after.is_none().then_some(&listing),
+    )
+    .await?;
+    let crumbs = path_crumbs(&ui, &name, &reference, &prefix);
+    let up = parent_dir(prefix.trim_end_matches('/'));
     let body = html! {
-        h1 { "Files" }
-        p.sub { "at " b.mono { (reference) } @if !prefix.is_empty() { " / " b.mono { (prefix) } } " · " b { (entries.len()) } " objects" }
-        div.panel {
-            @if entries.is_empty() {
-                div.empty { "Nothing here yet." }
-            } @else {
-                table.grid {
-                    thead { tr { th.x { "Name" } th.num { "Size" } th { "Written" } th {} } }
-                    tbody {
-                        @if !prefix.is_empty() {
-                            @let up = prefix.trim_end_matches('/').rsplit_once('/').map_or("", |(p, _)| p);
-                            tr { td { a href=(ui.tree_url(&name, &reference, up)) { span.icon { "↰" } ".." } } td {} td {} td {} }
-                        }
-                        @for d in &dirs {
-                            tr { td { a href=(ui.tree_url(&name, &reference, &format!("{prefix}{d}/"))) { span.icon { "▸" } (d) "/" } } td {} td {} td {} }
-                        }
-                        @for (path, leaf, e) in &files {
-                            tr {
-                                td {
-                                    @if sql::format_of(path).is_some() {
-                                        a href=(ui.sql_url(&name, &reference, &sql::default_query(path))) title="Open in SQL" { span.icon { "⊞" } (leaf) }
-                                    } @else {
-                                        a href=(ui.blob_url(&name, &reference, path)) { span.icon { "·" } (leaf) }
+        div.split {
+            aside.side.panel { (nav) }
+            div {
+                div.headline {
+                    (crumbs_html(&crumbs))
+                    span.meta {
+                        b { (listing.prefixes.len()) } " folders · " b { (listing.entries.len()) } " files"
+                        @if listing.next.is_some() || q.after.is_some() { " on this page" }
+                    }
+                }
+                div.panel {
+                    @if listing.prefixes.is_empty() && listing.entries.is_empty() {
+                        div.empty { "Nothing here yet." }
+                    } @else {
+                        table.grid {
+                            thead { tr { th { "Name" } th.num { "Size" } th.x { "Last commit" } th { "When" } th {} } }
+                            tbody {
+                                @if !prefix.is_empty() {
+                                    tr { td.mono { a href=(ui.tree_url(&name, &reference, up)) { span.icon { "↰" } ".." } } td {} td.x {} td {} td {} }
+                                }
+                                @for d in &listing.prefixes {
+                                    tr { td.mono { a href=(ui.tree_url(&name, &reference, d)) { span.icon { "▸" } (&d[prefix.len()..]) } } td {} td.x {} td {} td {} }
+                                }
+                                @for (path, e) in &listing.entries {
+                                    tr {
+                                        td.mono.name title=(path) { a href=(ui.blob_url(&name, &reference, path)) { span.icon { (file_icon(path)) } (&path[prefix.len()..]) } }
+                                        td.num { (size(e.size)) }
+                                        @match changes.get(path) {
+                                            Some(LastChange::Commit(id, c)) => {
+                                                @let id = id.to_string();
+                                                td.x title=(c.message) { a.sha href=(ui.commit_url(&name, &id)) { (short(&id)) } " " span.muted { (c.message) } }
+                                                td.mono.muted { (ago(c.time_ms)) }
+                                            },
+                                            Some(LastChange::Uncommitted) => { td.x { span.chip.changed { "uncommitted" } } td.mono.muted { (ago(e.mtime_ms)) } },
+                                            _ => { td.x.muted { @if whole { "older than " (LAST_CHANGE_DEPTH) " commits" } } td.mono.muted title="written" { (ago(e.mtime_ms)) } },
+                                        }
+                                        td { a.btn href=(ui.history_url(&name, &reference, path, None)) title="Versions of this file" { "History" } }
                                     }
                                 }
-                                td.num { (size(e.size)) }
-                                td.mono.muted { (ago(e.mtime_ms)) }
-                                td { @if sql::format_of(path).is_some() {
-                                    a.btn href=(ui.blob_url(&name, &reference, path)) { "Details" }
-                                } }
                             }
                         }
                     }
                 }
+                @if let Some(next) = &listing.next {
+                    a.btn href={ (ui.tree_url(&name, &reference, &prefix)) "&after=" (enc(next)) } { "Next page →" }
+                }
             }
         }
-        @if tabular > 0 { p.muted { (tabular) " tabular files can be queried with SQL." } }
     };
     Ok(Page::new(&ui, &who, Nav::Files, format!("{name}: files"))
         .in_repo(&name, Some(&reference))
         .here(format!("/tree?path={}", enc(&q.path)))
-        .path(&name, &reference, &q.path)
         .render(&body)
         .await)
 }
 
-#[cfg_attr(not(feature = "sql"), allow(clippy::unused_async))]
-async fn preview(format: Option<Format>, bytes: &Bytes) -> Html {
-    #[cfg(feature = "sql")]
-    if let Some(f) = format {
-        return match sql::query(
-            vec![("t".into(), f, bytes.clone())],
-            "SELECT * FROM t",
-            PREVIEW_ROWS,
-        )
-        .await
-        {
-            Ok(t) => html! {
-                (data_table(&t, "", None))
-                @if t.truncated { div.empty { "First " (PREVIEW_ROWS) " rows." } }
-            },
-            Err(e) => html! { div.notice.error { "Could not read as a table: " (e) } },
-        };
-    }
-    #[cfg(not(feature = "sql"))]
-    let _ = format;
+/// A file that can't be queried: text, or a note for binary files.
+fn preview(bytes: &Bytes) -> Html {
     if let Some(t) = diff::as_text(bytes) {
         html! { pre.file { (t) } }
     } else {
-        html! { div.empty { "Binary or large file (" (size(bytes.len() as u64)) "). Use Download." } }
+        html! { div.empty { "Binary file (" (size(bytes.len() as u64)) "). Use Download." } }
     }
 }
 
+#[derive(Deserialize)]
+pub(crate) struct BlobQuery {
+    #[serde(rename = "ref")]
+    reference: Option<String>,
+    #[serde(default)]
+    path: String,
+    /// The query on a tabular file (default: its first rows).
+    q: Option<String>,
+}
+
+/// The file view. A tabular file opens as an editable query whose result is
+/// the preview (design 0003, "the query lives in the file view"); other
+/// files show their text.
 pub(crate) async fn blob(
     State(ui): St,
     who: Who,
     Path(name): Path<String>,
-    Query(q): Query<RefPath>,
+    Query(q): Query<BlobQuery>,
 ) -> UiResult<Html> {
     let r = src(&ui, &who).repo(&name).await?;
     let reference = q.reference.unwrap_or_else(|| r.default_branch().to_owned());
+    let path = q.path;
     let entry = r
-        .stat(&reference, &q.path)
+        .stat(&reference, &path)
         .await?
-        .ok_or_else(|| Error::NotFound(format!("{reference}:{}", q.path)))?;
-    let format = sql::format_of(&q.path);
-    let content = if entry.size > sql::MAX_INPUT {
-        html! { div.empty { "Too large to preview (" (size(entry.size)) ")." } }
+        .ok_or_else(|| Error::NotFound(format!("{reference}:{path}")))?;
+    let format = sql::format_of(&path);
+    let user_q = q.q.filter(|s| !s.trim().is_empty());
+    let versions = file_versions(r.as_ref(), &reference, &path, LAST_CHANGE_DEPTH).await?;
+    let nav = tree_nav(
+        &ui,
+        &name,
+        r.as_ref(),
+        &reference,
+        parent_dir(&path),
+        &path,
+        None,
+    )
+    .await?;
+    let content = if cfg!(feature = "sql") && format.is_some() {
+        let query = user_q.clone().unwrap_or_else(|| sql::default_query(&path));
+        let result = file_query(r.as_ref(), &reference, &path, &entry, &query).await;
+        let hint = html! {
+            "Read-only SQL. " code { (sql::table_name(&path)) } " is this file; other tables at "
+            b.mono { (reference) } " work too. "
+            a href=(ui.sql_url(&name, &reference, &query)) { "SQL Studio →" }
+        };
+        html! {
+            (query_box(&ui.repo_url(&name, "/blob"), &[("ref", &reference), ("path", &path)], &query, &hint))
+            (result_panel(result.as_ref()))
+        }
+    } else if entry.size > sql::MAX_INPUT {
+        html! { div.panel { div.empty { "Too large to preview (" (size(entry.size)) "). Use Download." } } }
     } else {
-        let bytes = r.get(&reference, &q.path).await?.unwrap_or_default();
-        preview(format, &bytes).await
+        let bytes = r.get(&reference, &path).await?.unwrap_or_default();
+        html! { div.panel { (preview(&bytes)) } }
     };
-    let dir = q.path.rsplit_once('/').map_or("", |(d, _)| d);
-    let changed = last_change(r.as_ref(), &reference, &q.path).await?;
+    let crumbs = path_crumbs(&ui, &name, &reference, &path);
+    let uq = user_q.as_deref();
     let body = html! {
-        h1.mono { (q.path) }
-        p.sub {
-            "at " b.mono { (reference) } " · " (last_change_html(&ui, &name, &changed))
-        }
-        p.sub {
-            b { (size(entry.size)) }
-            @if let Some(ct) = &entry.content_type { " · " (ct) }
-            " · checksum " span.mono { (short(&entry.checksum)) }
-            " · written " (ago(entry.mtime_ms))
-            " · " a href=(ui.repo_url(&name, &format!("/history?ref={}&path={}", enc(&reference), enc(&q.path)))) { "history" }
-        }
-        form.bar {
-            a.btn href=(ui.repo_url(&name, &format!("/raw?ref={}&path={}", enc(&reference), enc(&q.path)))) { "Download" }
-            a.btn href=(ui.tree_url(&name, &reference, dir)) { "Folder" }
-            @if format.is_some() {
-                a.btn href=(ui.sql_url(&name, &reference, &sql::default_query(&q.path))) { "Query with SQL" }
+        div.split {
+            aside.side.panel { (nav) }
+            div {
+                div.headline {
+                    (crumbs_html(&crumbs))
+                    div.actions {
+                        a.btn href=(ui.history_url(&name, &reference, &path, uq)) { "History" }
+                        a.btn href=(ui.repo_url(&name, &format!("/raw?ref={}&path={}", enc(&reference), enc(&path)))) { "Download" }
+                    }
+                }
+                div.panel.strip {
+                    span { b { (size(entry.size)) } @if let Some(f) = format { " " (format_label(f)) } @else if let Some(ct) = &entry.content_type { " " (ct) } }
+                    span { (last_change_html(&ui, &name, &versions.last())) }
+                    span.mono.faint title=(entry.checksum) { "checksum " (short(&entry.checksum)) }
+                    span.muted { "written " (ago(entry.mtime_ms)) }
+                }
+                @if !entry.metadata.is_empty() {
+                    div.panel { div.head { span.title { "Metadata" } } table.grid { tbody {
+                        @for (k, v) in &entry.metadata { tr { td.mono { (k) } td.mono.x { (v) } } }
+                    } } }
+                }
+                div.split.r {
+                    div.main { (content) }
+                    aside { (versions_panel(&ui, &name, &reference, &path, &versions, uq)) }
+                }
             }
         }
-        @if !entry.metadata.is_empty() {
-            div.panel { div.head { span.title { "Metadata" } } table.grid { tbody {
-                @for (k, v) in &entry.metadata { tr { td.mono { (k) } td.mono { (v) } } }
-            } } }
-        }
-        div.panel { (content) }
     };
-    Ok(Page::new(&ui, &who, Nav::Files, q.path.clone())
+    let here = match uq {
+        Some(q) => format!("/blob?path={}&q={}", enc(&path), enc(q)),
+        None => format!("/blob?path={}", enc(&path)),
+    };
+    Ok(Page::new(&ui, &who, Nav::Files, path.clone())
         .in_repo(&name, Some(&reference))
-        .here(format!("/blob?path={}", enc(&q.path)))
-        .path(&name, &reference, &q.path)
+        .here(here)
         .render(&body)
         .await)
+}
+
+/// The Versions column of the file view: each recent commit that changed
+/// the file, linked to the file at that commit with the same query.
+fn versions_panel(
+    ui: &Ui,
+    name: &str,
+    reference: &str,
+    path: &str,
+    v: &Versions,
+    q: Option<&str>,
+) -> Html {
+    html! {
+        div.panel.versions {
+            div.head {
+                span.title { "Versions" } span { (v.changes.len()) @if !v.complete { "+" } }
+                span.spacer {}
+                a.muted href=(ui.history_url(name, reference, path, q)) { "history →" }
+            }
+            table.grid { tbody {
+                @if v.uncommitted {
+                    tr.on { td { span.chip.changed { "uncommitted" } } td.x.muted { "on " (reference) } td {} }
+                }
+                @for (i, (id, c, e)) in v.changes.iter().take(VERSION_ROWS).enumerate() {
+                    @let id = id.to_string();
+                    tr.on[i == 0 && !v.uncommitted] {
+                        td { @if e.is_some() {
+                            a.sha href=(ui.blob_q_url(name, &id, path, q)) title="This version" { (short(&id)) }
+                        } @else { span.chip.removed { "deleted" } } }
+                        td.x title=(c.message) { (c.message) }
+                        td.mono.muted { (ago(c.time_ms)) }
+                    }
+                }
+            } }
+            @if v.changes.is_empty() && !v.uncommitted {
+                div.empty { "Unchanged in the last " (v.searched) " commits." }
+            }
+        }
+    }
+}
+
+/// Run `query` in the file view of `path`. The file's own table name always
+/// means this file, so there is no catalog scan unless the query names
+/// other tables; then the bounded scan of the SQL page is used.
+#[cfg_attr(not(feature = "sql"), allow(clippy::unused_async))]
+async fn file_query(
+    repo: &dyn Repo,
+    reference: &str,
+    path: &str,
+    entry: &Entry,
+    query: &str,
+) -> Option<std::result::Result<Table, String>> {
+    #[cfg(feature = "sql")]
+    {
+        let own = (sql::table_name(path), path.to_owned(), entry.clone());
+        let refs = match sql::referenced_tables(query) {
+            Ok(r) => r,
+            Err(e) => return Some(Err(e)),
+        };
+        let others = refs.iter().any(|t| t.name != own.0 && t.name != path);
+        let (tables, truncated) = if others {
+            let (mut all, truncated) =
+                match discover_tables(repo, reference, MAX_SQL_TABLES, MAX_SQL_SCANNED).await {
+                    Ok(t) => t,
+                    Err(e) => return Some(Err(e.to_string())),
+                };
+            all.retain(|(t, p, _)| *t != own.0 || p == path);
+            if !all.iter().any(|(_, p, _)| p == path) {
+                all.push(own);
+            }
+            (all, truncated)
+        } else {
+            (vec![own], false)
+        };
+        run_sql(repo, reference, &tables, truncated, query).await.0
+    }
+    #[cfg(not(feature = "sql"))]
+    {
+        let _ = (repo, reference, path, entry, query);
+        None
+    }
 }
 
 #[derive(Deserialize)]
@@ -891,11 +1324,12 @@ pub(crate) async fn log(
 }
 
 /// Versions of one file: the commits that changed it (core `history`).
+/// `q`, the file view's query, is kept on the links to each version.
 pub(crate) async fn history(
     State(ui): St,
     who: Who,
     Path(name): Path<String>,
-    Query(q): Query<RefPath>,
+    Query(q): Query<BlobQuery>,
 ) -> UiResult<Html> {
     const VERSIONS: usize = 100;
     let r = src(&ui, &who).repo(&name).await?;
@@ -906,7 +1340,7 @@ pub(crate) async fn history(
         let e = r.stat(&id.to_string(), &q.path).await?;
         versions.push((id, c, e));
     }
-    let tabular = sql::format_of(&q.path).is_some();
+    let uq = q.q.as_deref().filter(|s| !s.trim().is_empty());
     let body = html! {
         h1.mono { (q.path) }
         p.sub {
@@ -931,11 +1365,7 @@ pub(crate) async fn history(
                                 td.num { @if let Some(e) = e { (size(e.size)) } @else { span.chip.removed { "deleted" } } }
                                 td {
                                     @if e.is_some() {
-                                        @if tabular {
-                                            a.btn href=(ui.sql_url(&name, &id, &sql::default_query(&q.path))) { "Query" } " "
-                                        } @else {
-                                            a.btn href=(ui.blob_url(&name, &id, &q.path)) { "View" } " "
-                                        }
+                                        a.btn href=(ui.blob_q_url(&name, &id, &q.path, uq)) { "View" } " "
                                     }
                                     @if let Some(p) = &prev {
                                         a.btn href={ (ui.compare_url(&name, p, &id)) "#" (enc(&q.path)) } { "Diff vs previous" }
@@ -955,7 +1385,7 @@ pub(crate) async fn history(
             .path(&name, &reference, &format!("{}/", q.path))
             .crumb(
                 q.path.rsplit('/').next().unwrap_or(&q.path).to_owned(),
-                Some(ui.blob_url(&name, &reference, &q.path)),
+                Some(ui.blob_q_url(&name, &reference, &q.path, uq)),
             )
             .crumb("history", None)
             .render(&body)
@@ -1071,9 +1501,11 @@ pub(crate) async fn compare(
         }
         (files)
     };
+    let tags: Vec<String> = r.tags().await?.into_iter().map(|(t, _)| t).collect();
     Ok(
         Page::new(&ui, &who, Nav::Compare, format!("{name}: {base}...{head}"))
             .in_repo(&name, Some(&head))
+            .with_refs(&branches, &tags)
             .here(format!("/compare?base={}", enc(&base)))
             .render(&body)
             .await,
@@ -1294,11 +1726,13 @@ pub(crate) async fn sql(
     };
     let (result, queried_paths) =
         run_sql(r.as_ref(), &reference, &tables, catalog_truncated, &query).await;
-    let mut refs = r.branches().await?;
-    refs.extend(r.tags().await?.into_iter().map(|(t, _)| t));
-    let mut changes = std::collections::HashMap::new();
+    let branches = r.branches().await?;
+    let tags: Vec<String> = r.tags().await?.into_iter().map(|(t, _)| t).collect();
+    let refs: Vec<&String> = branches.iter().chain(&tags).collect();
+    let mut changes = HashMap::new();
     for p in &queried_paths {
-        changes.insert(p.clone(), last_change(r.as_ref(), &reference, p).await?);
+        let v = file_versions(r.as_ref(), &reference, p, LAST_CHANGE_DEPTH).await?;
+        changes.insert(p.clone(), v.last());
     }
     let collisions = name_counts.values().filter(|&&c| c > 1).count();
     let tables_panel = sql_tables_panel(
@@ -1326,18 +1760,12 @@ pub(crate) async fn sql(
             textarea name="q" spellcheck="false" { (query) }
         }
         div style="height:14px" {}
-        @match &result {
-            None => {},
-            Some(Ok(t)) => div.panel {
-                div.head { span.title { "Result" } span { (t.rows.len()) " rows" @if t.truncated { " (truncated)" } } }
-                @if t.rows.is_empty() { div.empty { "No rows." } } @else { (data_table(t, "", None)) }
-            },
-            Some(Err(e)) => div.notice.error { (e) },
-        }
+        (result_panel(result.as_ref()))
         (tables_panel)
     };
     Ok(Page::new(&ui, &who, Nav::Sql, format!("{name}: SQL"))
         .in_repo(&name, Some(&reference))
+        .with_refs(&branches, &tags)
         .here(format!("/sql?q={}", enc(&q.q)))
         .render(&body)
         .await)
@@ -1350,7 +1778,7 @@ fn sql_tables_panel(
     reference: &str,
     tables: &[(String, String, Entry)],
     name_counts: &std::collections::HashMap<&str, usize>,
-    changes: &std::collections::HashMap<String, LastChange>,
+    changes: &HashMap<String, LastChange>,
     catalog_truncated: bool,
     collisions: usize,
 ) -> Html {
@@ -1500,7 +1928,8 @@ async fn run_sql(
             inputs.push((reg_name, fmt, bytes));
         }
 
-        (Some(sql::query(inputs, query, 1000).await), loaded_paths)
+        let result = sql::query(inputs, query, RESULT_ROWS).await;
+        (Some(result), loaded_paths)
     }
     #[cfg(not(feature = "sql"))]
     {
@@ -1631,6 +2060,119 @@ mod tests {
         assert!(html.contains("class=\"page read\""));
     }
 
+    /// #97 PR 2: the Files page is a split view (tree + directory), and each
+    /// file shows the commit that last changed it.
+    #[tokio::test]
+    async fn files_page_has_tree_and_last_commits() {
+        let app = demo().await;
+        let (status, _, html) = get(&app, "/r/lake/tree?ref=run-1&path=marts/daily/").await;
+        assert_eq!(status, 200);
+        // the tree is open down to the directory, which is highlighted
+        assert!(html.contains("<nav class=\"tree\""));
+        assert!(html.contains("<details open>"));
+        assert!(html.contains("class=\"item d1 on\""));
+        // a tabular file opens the file view (no longer the SQL console)
+        assert!(html.contains("/ui/r/lake/blob?ref=run-1&amp;path=marts/daily/orders.csv"));
+        assert!(!html.contains("/sql?ref=run-1&amp;q="));
+        // the commit that last changed it
+        assert!(html.contains("load</span>"), "{html}");
+    }
+
+    /// #97 PR 2: a tabular file opens as an editable query whose result is
+    /// the preview; the query is kept across versions, refs and history.
+    #[cfg(feature = "sql")]
+    #[tokio::test]
+    async fn file_view_is_a_query_kept_across_versions() {
+        let app = demo().await;
+        let (status, _, html) =
+            get(&app, "/r/lake/blob?ref=main&path=marts/daily/orders.csv").await;
+        assert_eq!(status, 200);
+        assert!(html.contains("SELECT * FROM marts_daily_orders LIMIT 20</textarea>"));
+        assert!(
+            html.contains("a <span class=\"ty\">i64</span>"),
+            "typed header"
+        );
+        assert!(
+            html.contains("<td class=\"num\">1</td>"),
+            "the row, right-aligned"
+        );
+        // a custom query reruns on the page
+        let q = enc("SELECT a * 10 AS ten FROM marts_daily_orders");
+        let (_, _, html) = get(
+            &app,
+            &format!("/r/lake/blob?ref=main&path=marts/daily/orders.csv&q={q}"),
+        )
+        .await;
+        assert!(html.contains("<td class=\"num\">10</td>"), "{html}");
+        // ... and is kept by the ref switcher, the versions and history
+        assert!(html.contains(&format!(
+            "/blob?path=marts/daily/orders.csv&amp;q={q}&amp;ref=v1"
+        )));
+        assert!(html.contains(&format!(
+            "path=marts/daily/orders.csv&amp;q={q}\" title=\"This version\""
+        )));
+        assert!(html.contains(&format!(
+            "/history?ref=main&amp;path=marts/daily/orders.csv&amp;q={q}"
+        )));
+        // other tables at the ref work too, and errors show on the page
+        let q = enc("SELECT count(*) AS n FROM nope");
+        let (status, _, html) = get(
+            &app,
+            &format!("/r/lake/blob?ref=main&path=marts/daily/orders.csv&q={q}"),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert!(html.contains("class=\"notice error\""), "{html}");
+    }
+
+    /// The versions walk: uncommitted changes, edits and the first commit.
+    #[tokio::test]
+    async fn versions_and_directory_last_changes() {
+        use ledge_rs_core::Catalog;
+        use object_store::memory::InMemory;
+        let catalog = Catalog::new(Arc::new(InMemory::new()), "");
+        let repo = catalog.create("lake", "main").await.unwrap();
+        repo.set_protected_branches(vec![]).await.unwrap();
+        let commit = |m: &'static str| {
+            let repo = repo.clone();
+            async move {
+                repo.commit("main", m, std::collections::BTreeMap::new())
+                    .await
+                    .unwrap()
+            }
+        };
+        repo.put("main", "d/a.txt", Bytes::from("1")).await.unwrap();
+        repo.put("main", "d/b.txt", Bytes::from("1")).await.unwrap();
+        let first = commit("first").await;
+        repo.put("main", "d/a.txt", Bytes::from("2")).await.unwrap();
+        let second = commit("second").await;
+        repo.put("main", "other.txt", Bytes::from("x"))
+            .await
+            .unwrap();
+        commit("unrelated").await;
+        repo.put("main", "d/b.txt", Bytes::from("staged"))
+            .await
+            .unwrap();
+
+        let v = file_versions(&repo, "main", "d/a.txt", 50).await.unwrap();
+        assert!(!v.uncommitted && v.complete);
+        let ids: Vec<CommitId> = v.changes.iter().map(|(id, ..)| *id).collect();
+        assert_eq!(ids, [second, first]);
+        let v = file_versions(&repo, "main", "d/b.txt", 50).await.unwrap();
+        assert!(v.uncommitted);
+        assert!(matches!(v.last(), LastChange::Uncommitted));
+
+        let files = repo.list_dir("main", "d/", None, 10).await.unwrap().entries;
+        let last = dir_last_changes(&repo, "main", "d/", &files).await.unwrap();
+        assert!(matches!(&last["d/a.txt"], LastChange::Commit(id, _) if *id == second));
+        assert!(matches!(&last["d/b.txt"], LastChange::Uncommitted));
+        // at the commit before the staged change, b.txt dates from the first commit
+        let head = repo.resolve("main").await.unwrap().to_string();
+        let files = repo.list_dir(&head, "d/", None, 10).await.unwrap().entries;
+        let last = dir_last_changes(&repo, &head, "d/", &files).await.unwrap();
+        assert!(matches!(&last["d/b.txt"], LastChange::Commit(id, _) if *id == first));
+    }
+
     #[tokio::test]
     async fn goto_finds_files_dirs_refs_and_commits() {
         let app = demo().await;
@@ -1657,6 +2199,56 @@ mod tests {
         assert_eq!(l, "/ui/r/lake/tree?ref=v1");
         let (s, _, _) = get(&app, "/r/lake/goto?ref=nope&to=/log").await;
         assert_eq!(s, 404);
+    }
+
+    /// AR-14 (#97): the Files page lists one directory level (`list_dir`).
+    /// It used to call the recursive `Repo::list`, which reads every leaf
+    /// of the tree under the prefix: at the root, the whole lake.
+    #[tokio::test]
+    async fn files_page_reads_one_directory_level_not_the_whole_lake() {
+        use ledge_rs_core::Catalog;
+        use object_store::memory::InMemory;
+
+        let store: Arc<dyn object_store::ObjectStore> = Arc::new(InMemory::new());
+        let writer = Catalog::new(store.clone(), "");
+        let repo = writer.create("lake", "main").await.unwrap();
+        repo.set_protected_branches(vec![]).await.unwrap();
+        for i in 0..10_000 {
+            repo.put(
+                "main",
+                &format!("big/part-{i:05}.csv"),
+                Bytes::from("a\n1\n"),
+            )
+            .await
+            .unwrap();
+        }
+        repo.put("main", "readme.txt", Bytes::from("hi"))
+            .await
+            .unwrap();
+        repo.commit("main", "load", std::collections::BTreeMap::new())
+            .await
+            .unwrap();
+
+        // A second catalog over the same bucket: its node cache is cold.
+        let reader = Catalog::new(store, "");
+        let handle = reader.get("lake").await.unwrap();
+        let app = crate::router(Arc::new(reader), "/ui");
+        let before = handle.store().stats();
+        let (status, _, html) = get(&app, "/r/lake/tree?ref=main&path=").await;
+        let read = handle.store().stats() - before;
+        assert_eq!(status, 200);
+        assert!(html.contains("big/") && html.contains("readme.txt"));
+        assert!(
+            !html.contains("part-00001.csv"),
+            "listed below the directory"
+        );
+        // The whole tree is about 1.3 MB of leaves; one level is a few of them.
+        assert!(
+            read.bytes_read < 250_000,
+            "the Files page read {} bytes in {} requests",
+            read.bytes_read,
+            read.gets
+        );
     }
 
     #[cfg(feature = "sql")]
