@@ -1,0 +1,56 @@
+#!/bin/sh
+# Guard against:
+#   1. Direct pushes to an already-existing main/master branch (unless ALLOW_MAIN_PUSH=1).
+#   2. Commits committed by a human maintainer that are not validly signed when commit.gpgsign is on.
+#   3. Commits committed by a bot (`git agent ...`) that carry an SSH signature: agents must never
+#      sign with a human SSH key. GitHub-minted signatures from `git agent-push` never pass through
+#      here, because that path pushes through the GitHub API.
+# Keyed on the COMMITTER, not the author: an agent rebasing a human's commit (bot committer, human
+# author) must not sign it, and a human rebasing a bot's commit (human committer) must sign it.
+set -eu
+
+zero="0000000000000000000000000000000000000000"
+gpgsign="$(git config --bool commit.gpgsign 2>/dev/null || echo false)"
+
+while read -r local_ref local_oid remote_ref remote_oid; do
+  [ "$local_oid" = "$zero" ] && continue
+
+  case "$remote_ref" in
+    refs/heads/main|refs/heads/master)
+      if [ "$remote_oid" != "$zero" ] && [ "${ALLOW_MAIN_PUSH:-0}" != "1" ]; then
+        echo "pre-push: direct push to $remote_ref blocked (open a PR instead, or set ALLOW_MAIN_PUSH=1)." >&2
+        exit 1
+      fi
+      ;;
+  esac
+
+  if [ "$remote_oid" = "$zero" ]; then
+    commits="$(git rev-list "$local_oid" --not --remotes=origin)"
+    [ -z "$commits" ] && commits="$local_oid"
+  else
+    commits="$(git rev-list "$remote_oid..$local_oid")"
+  fi
+
+  for c in $commits; do
+    ce="$(git log -n 1 --format='%ce' "$c")"
+
+    case "$ce" in
+      noreply@github.com)
+        # Created and signed by GitHub (web UI, merges, `git agent-push`).
+        ;;
+      *"[bot]"@*)
+        if git cat-file commit "$c" | sed '/^$/q' | grep -q '^gpgsig -----BEGIN SSH SIGNATURE-----'; then
+          echo "pre-push: bot commit $(git rev-parse --short "$c") ($ce) carries an SSH signature; agents must never sign commits with a human key." >&2
+          exit 1
+        fi
+        ;;
+      *)
+        sig="$(git log -n 1 --format='%G?' "$c")"
+        if [ "$gpgsign" = "true" ] && [ "$sig" != "G" ]; then
+          echo "pre-push: commit $(git rev-parse --short "$c") (committer $ce) is not validly signed (status '$sig'); check 'git setup-signing'." >&2
+          exit 1
+        fi
+        ;;
+    esac
+  done
+done

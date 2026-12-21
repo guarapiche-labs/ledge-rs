@@ -31,5 +31,19 @@
         "timeout": 10
       }
     ]
+  },
+  "workflow-guardrails": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/tools/guardrails/workflow.py\" antigravity-hook || echo '{\"decision\":\"deny\",\"reason\":\"workflow guardrail engine could not run (failing closed). See AGENTS.md.\"}'",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
   }
 }

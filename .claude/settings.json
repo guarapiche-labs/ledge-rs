@@ -1,7 +1,13 @@
 {
   "hooks": {
     "PreToolUse": [
-      { "matcher": "*", "hooks": [{ "type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/tools/clean-room/wall.py\" claude-hook" }] }
+      {
+        "matcher": "*",
+        "hooks": [
+          { "type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/tools/clean-room/wall.py\" claude-hook" },
+          { "type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/tools/guardrails/workflow.py\" claude-hook" }
+        ]
+      }
     ],
     "PostToolUse": [
       { "matcher": "*", "hooks": [{ "type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/tools/clean-room/wall.py\" claude-hook" }] }

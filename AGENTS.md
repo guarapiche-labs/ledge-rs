@@ -21,25 +21,34 @@ Read [CLEAN_ROOM.md](CLEAN_ROOM.md) before doing anything else. In short:
 
 ## Working agreements
 
-1. **Consult before executing** a new step or changing tools/approach (e.g. Podman vs Docker), unless the human explicitly authorized autonomous execution of an agreed queue. **Never merge pull requests, never spend money, never publish packages, and never cancel running CI workflows.**
+1. **Consult before executing** a new step or changing tools/approach (e.g. Podman vs Docker), unless the human explicitly authorized autonomous execution of an agreed queue. **Never merge pull requests, never push directly to `main`, never spend money, never publish packages, and never cancel running CI workflows.** Fail-closed harness hooks (`tools/guardrails/workflow.py` across `.agents/`, `.claude/` and `.pi/`) enforce these boundaries alongside `tools/clean-room/wall.py`; never weaken, bypass or disable either engine.
 2. **Work comes from GitHub Issues.**
    - Issues labelled **`decision`** require Gian's answer before implementation starts.
    - Claim an issue before starting: assign it to `gfvioli`, comment on the issue, and update the org board (`GH_TOKEN=$(~/.local/bin/gh-app-token) python3 scripts/board.py status <N> "In progress"`).
    - One issue per PR where possible (`Closes #n`). File follow-ups and new ideas as **new issues** (with `P1`–`P3`, `size: S/M/L`, `area: …`, milestone, and `scripts/board.py add`), not as edits to `docs/status.md`.
-   - **Wave discipline & no stacked PRs:** Always branch from `main` (`git checkout main && git pull`). Group concurrent work into **conflict-free waves of 2–4 orthogonal PRs** touching disjoint crates rather than opening 20+ overlapping PRs. If a PR ever must be stacked, retarget and rebase it onto `main` after its base merges and before merging it.
-3. **Design before code.**
+   - **Wave discipline & no stacked PRs:** Always branch from `main` (`git checkout main && git pull --ff-only`). Group concurrent work into **conflict-free waves of 2–4 orthogonal PRs** touching disjoint crates rather than opening 20+ overlapping PRs. If a PR ever must be stacked, retarget and rebase it onto `main` after its base merges and before merging it.
+3. **Design before code (Architect vs. Implementer operating modes).**
+   - For localized `size: S` fixes with a settled design, one session wears both hats sequentially (failing regression test → fix → local verification → PR).
+   - For non-trivial (`size: M–L`), cross-cutting, format, or security changes, separate **Architect mode** (audits failure modes, concurrency and resource bounds; authors/updates `docs/design/` and any `Proposed` ADR; plans orthogonal waves; **writes zero production code**) from **Implementer mode** (executes approved scope and stops/escalates rather than inventing cross-cutting architecture mid-PR).
    - Non-trivial behavior starts as a living design note in `docs/design/` (copy `TEMPLATE.md`), with a mandatory **Sources** section citing the public pages its behavior came from.
    - Architectural decisions go in `docs/adr/` written as `- **Status:** Proposed`. Never edit an ADR status to `Accepted` by hand; `.github/workflows/adr-accept.yml` marks it accepted automatically on approval/merge. Security designs wait for human approval before code.
-4. **Commits: signed off (DCO) and SSH-signed (`required_signatures`).**
-   - Sign off every commit (`git commit -s`) and use Conventional Commit subjects (`feat(core): ...`, `fix(ui): ...`, `docs: ...`, `ci: ...`).
-   - `main` enforces `required_signatures`. Verify `git log --format=%G? origin/main..HEAD` outputs only `G` before pushing.
-5. **Pull requests via the bot.**
-   - Open PRs with the GitHub App token so Gian can review and approve them:
+4. **Commits: strict human-vs-agent signing isolation, DCO sign-off and `required_signatures`.**
+   - Human maintainers sign their own commits personally with a passphrase-protected SSH signing key (`commit.gpgsign = true`). **Agents must never sign commits on Gian's behalf or author commits under Gian's personal name/email.**
+   - Locally, agents run **every commit-creating git command through `git agent <subcommand>`**: `commit`, `rebase`, `cherry-pick`, `revert`, `merge`, `am` and `pull`. It runs them as committer `gfvioli-piagent[bot]` with signing disabled, signing programs replaced by `false` (so a stray `-S` fails instead of using Gian's key) and `SSH_AUTH_SOCK=""`. It adds DCO `-s` to `commit`, `revert` and `cherry-pick`. The raw forms are blocked by `tools/guardrails/workflow.py`, except `git pull --ff-only` and `git merge --ff-only`, which create no commits. `git agent-commit` is an alias for `git agent commit`. Use Conventional Commit subjects (`feat(core): ...`, `fix(ui): ...`, `docs: ...`, `ci: ...`):
      ```sh
-     git push -u origin <branch>
+     git agent commit -m "feat(core): ..."
+     git agent rebase origin/main            # also --continue / --abort / --skip
+     git agent cherry-pick <sha>
+     git agent revert <sha>
+     ```
+   - Rebase and cherry-pick keep the original author. If an agent rewrites one of Gian's commits, it becomes unsigned, and `git agent-push` refuses to publish it as the bot. Ask Gian to re-sign it instead.
+   - Never print, read or log private keys or tokens (`~/.ssh/`, `~/.config/gfvioli-piagent/`).
+5. **Pull requests & GitHub-signed bot pushes (`git agent-push`).**
+   - Agents push feature branches exclusively via **`git agent-push`** (or `git agent-push --force-with-lease` after rebasing; raw `git push` is blocked by `tools/guardrails/workflow.py`). `git agent-push` uses `~/.local/bin/gh-app-token` and GitHub's Git Database API to cryptographically sign every commit on GitHub **as `gfvioli-piagent[bot]` (`Verified`)** (satisfying `main`'s `required_signatures` across all merge strategies), then open PRs with the App token so Gian can review and approve them:
+     ```sh
+     git agent-push
      GH_TOKEN=$(~/.local/bin/gh-app-token) gh pr create --title "…" --body-file /tmp/pr.md
      ```
-     Never print keys or tokens (`~/.config/gfvioli-piagent/`).
    - Write PR descriptions in the **third person**, link repository files using **absolute permalinks to the commit SHA** (relative links break under `/pull/`), include a *"Decisions made during this PR"* section when relevant, and include the clean-room attestation.
 6. **Code and test discipline.**
    - Rust crates use `#![forbid(unsafe_code)]` everywhere except `ledge-rs-py` (PyO3-generated glue).
@@ -51,13 +60,13 @@ Read [CLEAN_ROOM.md](CLEAN_ROOM.md) before doing anything else. In short:
      cargo fmt --all && cargo clippy -j 4 --workspace --all-targets --all-features --locked -- -D warnings
      cargo test -j 4 --workspace --all-features --locked
      cargo deny check
-     python3 -m unittest discover -s tools/clean-room && python3 -m unittest discover -s tools/adr && python3 tools/clean-room/wall.py scan
+     python3 -m unittest discover -s tools/clean-room && python3 -m unittest discover -s tools/adr && python3 -m unittest discover -s tools/guardrails && python3 tools/clean-room/wall.py scan
      uv sync --project crates/ledge-rs-py --extra demo --extra fsspec && uv run --project crates/ledge-rs-py --no-sync pytest -q crates/ledge-rs-py/tests
      ```
    - **API changes:** `LEDGE_UPDATE_OPENAPI=1 cargo test -p ledge-rs-server --test openapi` and validate `docs/api/openapi.json` with `openapi-spec-validator`.
    - **Workflows:** validate with `actionlint -shellcheck=`. If it isn't installed, download the release binary (`gh release download -R rhysd/actionlint`).
    - **Helm chart / containers:** validate with `helm lint` + `kubeconform` (mirroring `.github/workflows/k8s.yml`'s `chart` job; `gh release download v0.8.0 -R yannh/kubeconform`) and rootless `podman`.
-   - **After any merge to `main`, re-check open PRs for conflicts** (`gh pr list --json number,mergeable`). Rebase, re-run the checks, force-push, and update the SHA permalinks in the PR body.
+   - **After any merge to `main`, re-check open PRs for conflicts** (`gh pr list --json number,mergeable`). Rebase (`git fetch origin && git agent rebase origin/main`), re-run the checks, `git agent-push --force-with-lease`, and update the SHA permalinks in the PR body.
 8. **Invariants that are easy to break.**
    - **Storage format:** `FORMAT = 1` is frozen ([ADR 0010](docs/adr/0010-storage-format-v1.md)). If `format_v1` tests fail, the change breaks existing repositories: it needs `format = 2` and an ADR. **Never regenerate the golden fixture to make a test pass.**
    - **`Repo` trait:** a new method needs both backends (`Repository`, `RemoteRepository`) and a case in `crates/ledge-rs-client/tests/conformance.rs`. Large objects go through the streaming methods, never whole-buffer `get` or `put`.

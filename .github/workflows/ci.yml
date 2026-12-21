@@ -40,6 +40,8 @@ jobs:
         run: python3 tools/clean-room/wall.py scan
       - name: ADR tooling tests
         run: python3 -m unittest discover -s tools/adr
+      - name: Workflow guardrail tests
+        run: python3 -m unittest discover -s tools/guardrails
       - name: Every commit is signed off
         if: github.event_name == 'pull_request'
         env:

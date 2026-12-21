@@ -1,6 +1,24 @@
 #!/bin/sh
-# DCO: every commit needs a Signed-off-by trailer (use `git commit -s`).
-if ! grep -qE '^Signed-off-by: .+ <.+>' "$1"; then
-  echo "commit-msg: missing 'Signed-off-by:' trailer. Commit with 'git commit -s' (see CONTRIBUTING.md)." >&2
+# DCO (`Signed-off-by:`) + Conventional Commit subject check.
+set -eu
+
+msg_file="$1"
+subject="$(head -n 1 "$msg_file")"
+
+case "$subject" in
+  Merge\ *|Revert\ *|fixup!\ *|squash!\ *)
+    ;;
+  *)
+    types='(feat|fix|docs|style|refactor|perf|test|build|ci|chore)'
+    if ! printf '%s\n' "$subject" | grep -qE "^${types}(,${types})*(\([a-zA-Z0-9_,./-]+\))?!?: .+"; then
+      echo "commit-msg: subject must follow Conventional Commits (e.g. 'feat(core): ...' or 'docs: ...')." >&2
+      echo "  got: $subject" >&2
+      exit 1
+    fi
+    ;;
+esac
+
+if ! grep -qE '^Signed-off-by: .+ <.+>' "$msg_file"; then
+  echo "commit-msg: missing 'Signed-off-by:' trailer. Commit with 'git commit -s' (or 'git agent-commit' for agents; see CONTRIBUTING.md & AGENTS.md)." >&2
   exit 1
 fi
