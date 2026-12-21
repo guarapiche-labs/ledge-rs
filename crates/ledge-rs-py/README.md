@@ -97,7 +97,7 @@ Reads of committed Parquet fetch only the byte ranges they need. See [design 001
 
 ## Errors
 
-All errors derive from `ledgers.LedgeError`. The ones to handle in pipelines:
+All errors derive from `ledgers.LedgeError`. Four of them are also the matching standard exception, so `except FileNotFoundError:` works too: `NotFoundError` (`FileNotFoundError`), `AlreadyExistsError` (`FileExistsError`), `InvalidArgumentError` (`ValueError`) and `PermissionDeniedError` (`PermissionError`). The ones to handle in pipelines:
 
 | Exception | When |
 | --- | --- |

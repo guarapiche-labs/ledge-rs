@@ -2547,12 +2547,12 @@ version = "0.0.1"
 dependencies = [
  "arrow",
  "bytes",
+ "futures",
  "ledge-rs-client",
  "ledge-rs-core",
  "ledge-rs-tables",
  "object_store",
  "pyo3",
- "serde_json",
  "tokio",
 ]
 

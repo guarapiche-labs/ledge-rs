@@ -14,6 +14,7 @@ use std::future::Future;
 use std::sync::{Arc, OnceLock};
 
 use bytes::Bytes;
+use futures::{StreamExt, TryStreamExt};
 use ledge_rs_client::{Client, Credentials};
 use ledge_rs_core as core;
 use ledge_rs_core::Repo;
@@ -22,33 +23,22 @@ use object_store::aws::AmazonS3Builder;
 use object_store::azure::MicrosoftAzureBuilder;
 use object_store::memory::InMemory;
 use pyo3::create_exception;
-use pyo3::exceptions::PyException;
+use pyo3::exceptions::{
+    PyException, PyFileExistsError, PyFileNotFoundError, PyKeyError, PyPermissionError,
+    PyValueError,
+};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyList};
+use pyo3::sync::PyOnceLock;
+use pyo3::types::{PyBytes, PyDict, PyIterator, PyList, PyTuple, PyType};
+
+#[cfg(feature = "tables")]
+mod rows;
 
 create_exception!(
     ledgers,
     LedgeError,
     PyException,
     "Base class for ledge errors."
-);
-create_exception!(
-    ledgers,
-    NotFoundError,
-    LedgeError,
-    "Repository, branch, ref or path not found."
-);
-create_exception!(
-    ledgers,
-    AlreadyExistsError,
-    LedgeError,
-    "Repository, branch or tag already exists."
-);
-create_exception!(
-    ledgers,
-    InvalidArgumentError,
-    LedgeError,
-    "Malformed name, path or ref."
 );
 create_exception!(
     ledgers,
@@ -87,20 +77,78 @@ create_exception!(
     LedgeError,
     "The service rejected the credentials."
 );
-create_exception!(
-    ledgers,
-    PermissionDeniedError,
-    LedgeError,
-    "The caller may not do this (admin only)."
-);
+
+/// Error classes that also subclass the matching standard exception, so
+/// callers can write `except FileNotFoundError:` or `except ValueError:`
+/// (#189). `create_exception!` takes one base class, so these are created
+/// once with `type(name, (LedgeError, <std>), ns)`.
+struct StdErrors {
+    not_found: Py<PyType>,
+    already_exists: Py<PyType>,
+    invalid_argument: Py<PyType>,
+    permission_denied: Py<PyType>,
+}
+
+static STD_ERRORS: PyOnceLock<StdErrors> = PyOnceLock::new();
+
+fn std_errors(py: Python<'_>) -> PyResult<&'static StdErrors> {
+    STD_ERRORS.get_or_try_init(py, || {
+        let make = |name: &str, doc: &str, std: Bound<'_, PyType>| -> PyResult<Py<PyType>> {
+            let bases = PyTuple::new(py, [py.get_type::<LedgeError>(), std])?;
+            let ns = PyDict::new(py);
+            ns.set_item("__module__", "ledgers")?;
+            ns.set_item("__doc__", doc)?;
+            Ok(py
+                .import("builtins")?
+                .getattr("type")?
+                .call1((name, bases, ns))?
+                .cast_into::<PyType>()?
+                .unbind())
+        };
+        Ok(StdErrors {
+            not_found: make(
+                "NotFoundError",
+                "Repository, branch, ref or path not found. Also a FileNotFoundError.",
+                py.get_type::<PyFileNotFoundError>(),
+            )?,
+            already_exists: make(
+                "AlreadyExistsError",
+                "Repository, branch or tag already exists. Also a FileExistsError.",
+                py.get_type::<PyFileExistsError>(),
+            )?,
+            invalid_argument: make(
+                "InvalidArgumentError",
+                "Malformed name, path or ref. Also a ValueError.",
+                py.get_type::<PyValueError>(),
+            )?,
+            permission_denied: make(
+                "PermissionDeniedError",
+                "The caller may not do this (admin only). Also a PermissionError.",
+                py.get_type::<PyPermissionError>(),
+            )?,
+        })
+    })
+}
+
+/// An exception of one of the [`StdErrors`] classes.
+fn std_error(pick: fn(&StdErrors) -> &Py<PyType>, msg: String) -> PyErr {
+    Python::attach(|py| match std_errors(py) {
+        Ok(t) => PyErr::from_type(pick(t).bind(py).clone(), msg),
+        Err(e) => e,
+    })
+}
+
+fn invalid_argument(msg: impl Into<String>) -> PyErr {
+    std_error(|t| &t.invalid_argument, msg.into())
+}
 
 #[allow(clippy::needless_pass_by_value)] // used as `map_err(to_py)`
 fn to_py(e: core::Error) -> PyErr {
     let msg = e.to_string();
     match e {
-        core::Error::NotFound(_) => NotFoundError::new_err(msg),
-        core::Error::AlreadyExists(_) => AlreadyExistsError::new_err(msg),
-        core::Error::Invalid { .. } => InvalidArgumentError::new_err(msg),
+        core::Error::NotFound(_) => std_error(|t| &t.not_found, msg),
+        core::Error::AlreadyExists(_) => std_error(|t| &t.already_exists, msg),
+        core::Error::Invalid { .. } => invalid_argument(msg),
         core::Error::Conflict(paths) => ConflictError::new_err((msg, paths)),
         core::Error::ConcurrentUpdate(_) => ConcurrentUpdateError::new_err(msg),
         core::Error::NoChanges(_) => NoChangesError::new_err(msg),
@@ -108,10 +156,13 @@ fn to_py(e: core::Error) -> PyErr {
         core::Error::DestinationDirty(_) => DirtyBranchError::new_err(msg),
         core::Error::BranchProtected(_) => BranchProtectedError::new_err(msg),
         core::Error::Unauthenticated(_) => AuthenticationError::new_err(msg),
-        core::Error::Forbidden(_) => PermissionDeniedError::new_err(msg),
+        core::Error::Forbidden(_) => std_error(|t| &t.permission_denied, msg),
         _ => LedgeError::new_err(msg),
     }
 }
+
+/// Uploads in flight at once in `commit_files`.
+const UPLOAD_CONCURRENCY: usize = 16;
 
 fn runtime() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -137,7 +188,7 @@ fn strategy(s: &str) -> PyResult<core::MergeStrategy> {
         "fail" => Ok(core::MergeStrategy::Fail),
         "source-wins" | "source_wins" => Ok(core::MergeStrategy::SourceWins),
         "dest-wins" | "dest_wins" => Ok(core::MergeStrategy::DestWins),
-        other => Err(InvalidArgumentError::new_err(format!(
+        other => Err(invalid_argument(format!(
             "unknown strategy {other:?}; use 'fail', 'source-wins' or 'dest-wins'"
         ))),
     }
@@ -168,7 +219,7 @@ fn client(
         },
         (None, None, None, None) => Credentials::from_env(),
         _ => {
-            return Err(InvalidArgumentError::new_err(
+            return Err(invalid_argument(
                 "pass one of: token, token_file, or access_key_id + secret",
             ));
         }
@@ -547,9 +598,7 @@ impl Repository {
             (Some(p), None) => core::ResetScope::Prefix(p),
             (None, Some(p)) => core::ResetScope::Path(p),
             (Some(_), Some(_)) => {
-                return Err(InvalidArgumentError::new_err(
-                    "pass prefix or path, not both",
-                ));
+                return Err(invalid_argument("pass prefix or path, not both"));
             }
         };
         block(py, self.inner.reset(branch, scope))
@@ -770,17 +819,26 @@ impl Repository {
     ) -> PyResult<String> {
         let repo = self.inner.clone();
         let fut = async move {
-            let mut changes = BTreeMap::new();
-            for (path, data) in files {
-                let entry = match data {
-                    Some(d) => Some(
-                        repo.upload(Bytes::from(d), &core::ObjectOptions::default())
-                            .await?,
-                    ),
-                    None => None,
-                };
-                changes.insert(path, entry);
-            }
+            // Upload concurrently (#189): with ~25 ms per request, 200 files
+            // take ~0.3 s instead of ~5 s. Bounded, so memory and connections
+            // stay flat for big batches.
+            let changes: BTreeMap<String, Option<core::Entry>> = futures::stream::iter(files)
+                .map(|(path, data)| {
+                    let repo = repo.clone();
+                    async move {
+                        let entry = match data {
+                            Some(d) => Some(
+                                repo.upload(Bytes::from(d), &core::ObjectOptions::default())
+                                    .await?,
+                            ),
+                            None => None,
+                        };
+                        Ok::<_, core::Error>((path, entry))
+                    }
+                })
+                .buffer_unordered(UPLOAD_CONCURRENCY)
+                .try_collect()
+                .await?;
             repo.commit_changes(
                 branch,
                 changes,
@@ -902,7 +960,7 @@ impl Repository {
         dry_run: bool,
     ) -> PyResult<Bound<'py, PyDict>> {
         let grace = std::time::Duration::try_from_secs_f64(grace_seconds)
-            .map_err(|e| InvalidArgumentError::new_err(e.to_string()))?;
+            .map_err(|e| invalid_argument(e.to_string()))?;
         let r = block(py, self.inner.gc(core::GcOptions { grace, dry_run }))?;
         let d = PyDict::new(py);
         d.set_item("dry_run", r.dry_run)?;
@@ -933,7 +991,7 @@ impl Repository {
             ("all", None) => core::DataCheck::All,
             ("none", Some(rate)) if (0.0..=1.0).contains(&rate) => core::DataCheck::Sample(rate),
             _ => {
-                return Err(InvalidArgumentError::new_err(
+                return Err(invalid_argument(
                     "verify_data is \"none\" or \"all\"; sample is a rate between 0 and 1 (without \"all\")",
                 ));
             }
@@ -1183,6 +1241,30 @@ impl Catalog {
         Ok(self.repos(py)?.iter().any(|r| r == name))
     }
 
+    /// Number of repositories.
+    fn __len__(&self, py: Python<'_>) -> PyResult<usize> {
+        Ok(self.repos(py)?.len())
+    }
+
+    /// Repository names, sorted.
+    fn __iter__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyIterator>> {
+        PyList::new(py, self.repos(py)?)?.try_iter()
+    }
+
+    /// `catalog[name]`: like `repo(name)`, but a missing repository raises
+    /// `KeyError` (the mapping convention).
+    fn __getitem__(&self, py: Python<'_>, name: &str) -> PyResult<Repository> {
+        self.repo(py, name).map_err(|e| {
+            if e.is_instance_of::<PyFileNotFoundError>(py) {
+                let key = PyKeyError::new_err(name.to_owned());
+                key.set_cause(py, Some(e));
+                key
+            } else {
+                e
+            }
+        })
+    }
+
     fn __repr__(&self) -> String {
         format!("<ledgers.Catalog {}>", self.location)
     }
@@ -1202,7 +1284,7 @@ fn tables_to_py(e: ledge_rs_tables::Error) -> PyErr {
     match e {
         ledge_rs_tables::Error::Core(e) => to_py(e),
         ledge_rs_tables::Error::Arrow(e) => LedgeError::new_err(e.to_string()),
-        e => InvalidArgumentError::new_err(e.to_string()),
+        e => invalid_argument(e.to_string()),
     }
 }
 
@@ -1272,11 +1354,18 @@ impl Rows {
     fn __len__(&self) -> usize {
         self.batch.num_rows()
     }
-    /// The rows as a list of dicts (JSON types: numbers, strings, booleans, None).
-    fn to_pylist<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let rows = ledge_rs_tables::json_rows(&self.batch).map_err(tables_to_py)?;
-        let text = serde_json::to_string(&rows).map_err(|e| LedgeError::new_err(e.to_string()))?;
-        py.import("json")?.call_method1("loads", (text,))
+    fn __bool__(&self) -> bool {
+        self.batch.num_rows() > 0
+    }
+    /// The rows as dicts (see `to_pylist`).
+    fn __iter__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyIterator>> {
+        rows::to_pylist(py, &self.batch)?.try_iter()
+    }
+    /// The rows as a list of dicts of native Python values: `datetime`
+    /// objects for dates and timestamps, `bytes`, `decimal.Decimal`, nested
+    /// lists and dicts (#189; see the `rows` module for the full mapping).
+    fn to_pylist<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        rows::to_pylist(py, &self.batch)
     }
     /// Arrow `PyCapsule` interface: a stream with one record batch.
     #[pyo3(signature = (requested_schema = None))]
@@ -1319,12 +1408,6 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     }
     for (name, ty) in [
         ("LedgeError", py.get_type::<LedgeError>()),
-        ("NotFoundError", py.get_type::<NotFoundError>()),
-        ("AlreadyExistsError", py.get_type::<AlreadyExistsError>()),
-        (
-            "InvalidArgumentError",
-            py.get_type::<InvalidArgumentError>(),
-        ),
         ("ConflictError", py.get_type::<ConflictError>()),
         (
             "ConcurrentUpdateError",
@@ -1338,12 +1421,17 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
             py.get_type::<BranchProtectedError>(),
         ),
         ("AuthenticationError", py.get_type::<AuthenticationError>()),
-        (
-            "PermissionDeniedError",
-            py.get_type::<PermissionDeniedError>(),
-        ),
     ] {
         m.add(name, ty)?;
+    }
+    let std = std_errors(py)?;
+    for (name, ty) in [
+        ("NotFoundError", &std.not_found),
+        ("AlreadyExistsError", &std.already_exists),
+        ("InvalidArgumentError", &std.invalid_argument),
+        ("PermissionDeniedError", &std.permission_denied),
+    ] {
+        m.add(name, ty.clone_ref(py))?;
     }
     Ok(())
 }
