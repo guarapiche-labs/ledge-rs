@@ -20,9 +20,10 @@
 //! | dictionary-encoded | the decoded value |
 //! | anything else | its Arrow display string |
 //!
-//! Python's `datetime` has microsecond precision: nanoseconds are truncated
-//! (toward the past). Dates use the proleptic Gregorian calendar, like Arrow
-//! and Python; years outside 1-9999 raise `ValueError`, as `datetime` does.
+//! Arrow converts the raw values to `chrono` types (`arrow::temporal_conversions`)
+//! and PyO3's `chrono` feature turns those into `datetime` objects. Python's
+//! `datetime` has microsecond precision, so nanoseconds are truncated; years
+//! outside 1-9999 raise `ValueError`, as `datetime` does.
 
 use std::cell::OnceCell;
 
@@ -35,61 +36,13 @@ use arrow::datatypes::{
     TimestampMillisecondType, TimestampNanosecondType, TimestampSecondType, UInt8Type, UInt16Type,
     UInt32Type, UInt64Type,
 };
+use arrow::temporal_conversions as tc;
 use arrow::util::display::{ArrayFormatter, FormatOptions};
+use pyo3::IntoPyObjectExt;
 use pyo3::prelude::*;
-use pyo3::types::{
-    PyBool, PyBytes, PyDate, PyDateTime, PyDelta, PyDict, PyList, PyTime, PyTuple, PyTzInfo,
-};
+use pyo3::types::{PyBool, PyBytes, PyDict, PyList, PyTuple};
 
 use crate::LedgeError;
-
-const MICROS_PER_DAY: i64 = 86_400_000_000;
-
-/// A point in time split into days since 1970-01-01 and microseconds into
-/// that day (`0..MICROS_PER_DAY`).
-#[derive(Clone, Copy)]
-struct DayTime {
-    days: i64,
-    micros: i64,
-}
-
-impl DayTime {
-    /// `value` units of `per_second` per second since the epoch (or since
-    /// midnight, for times of day). Finer units than microseconds are
-    /// truncated toward the past, so an instant before the epoch stays on its day.
-    fn from_units(value: i64, per_second: i64) -> Self {
-        let micros = if per_second >= 1_000_000 {
-            i128::from(value).div_euclid(i128::from(per_second / 1_000_000))
-        } else {
-            i128::from(value) * i128::from(1_000_000 / per_second)
-        };
-        let per_day = i128::from(MICROS_PER_DAY);
-        Self {
-            days: i64::try_from(micros.div_euclid(per_day)).unwrap_or(i64::MAX),
-            micros: i64::try_from(micros.rem_euclid(per_day)).unwrap_or(0),
-        }
-    }
-}
-
-/// The proleptic Gregorian date `days` after 1970-01-01, as (year, month,
-/// day): Howard Hinnant's `civil_from_days`.
-fn civil_from_days(days: i64) -> (i64, u8, u8) {
-    let z = days.saturating_add(719_468);
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    (year, small(month), small(day))
-}
-
-/// A value known to be in `0..=255` (calendar and clock fields).
-fn small(v: i64) -> u8 {
-    u8::try_from(v).unwrap_or(0)
-}
 
 /// The rows of `batch` as a list of dicts, column name to value.
 pub(crate) fn to_pylist<'py>(py: Python<'py>, batch: &RecordBatch) -> PyResult<Bound<'py, PyList>> {
@@ -109,7 +62,6 @@ pub(crate) fn to_pylist<'py>(py: Python<'py>, batch: &RecordBatch) -> PyResult<B
 struct Converter<'py> {
     py: Python<'py>,
     decimal: OnceCell<Bound<'py, PyAny>>,
-    utc: OnceCell<Bound<'py, PyTzInfo>>,
 }
 
 impl<'py> Converter<'py> {
@@ -117,7 +69,6 @@ impl<'py> Converter<'py> {
         Self {
             py,
             decimal: OnceCell::new(),
-            utc: OnceCell::new(),
         }
     }
 
@@ -162,71 +113,70 @@ impl<'py> Converter<'py> {
             DataType::FixedSizeBinary(_) => {
                 PyBytes::new(py, a.as_fixed_size_binary().value(i)).into_any()
             }
-            DataType::Date32 => self.date(i64::from(a.as_primitive::<Date32Type>().value(i)))?,
+            DataType::Date32 => {
+                let d = tc::date32_to_datetime(a.as_primitive::<Date32Type>().value(i));
+                or_display(d.map(|t| t.date()), py, a, i)?
+            }
             DataType::Date64 => {
-                self.date(DayTime::from_units(a.as_primitive::<Date64Type>().value(i), 1_000).days)?
+                let d = tc::date64_to_datetime(a.as_primitive::<Date64Type>().value(i));
+                or_display(d.map(|t| t.date()), py, a, i)?
             }
             DataType::Timestamp(unit, tz) => {
                 let t = match unit {
-                    TimeUnit::Second => {
-                        DayTime::from_units(a.as_primitive::<TimestampSecondType>().value(i), 1)
-                    }
-                    TimeUnit::Millisecond => DayTime::from_units(
+                    TimeUnit::Second => tc::timestamp_s_to_datetime(
+                        a.as_primitive::<TimestampSecondType>().value(i),
+                    ),
+                    TimeUnit::Millisecond => tc::timestamp_ms_to_datetime(
                         a.as_primitive::<TimestampMillisecondType>().value(i),
-                        1_000,
                     ),
-                    TimeUnit::Microsecond => DayTime::from_units(
+                    TimeUnit::Microsecond => tc::timestamp_us_to_datetime(
                         a.as_primitive::<TimestampMicrosecondType>().value(i),
-                        1_000_000,
                     ),
-                    TimeUnit::Nanosecond => DayTime::from_units(
+                    TimeUnit::Nanosecond => tc::timestamp_ns_to_datetime(
                         a.as_primitive::<TimestampNanosecondType>().value(i),
-                        1_000_000_000,
                     ),
                 };
-                self.datetime(t, tz.is_some())?
+                // With a time zone, the value is an instant (stored in UTC):
+                // an aware datetime in UTC. Without one, a naive datetime.
+                match t {
+                    Some(t) if tz.is_some() => t.and_utc().into_pyobject(py)?.into_any(),
+                    t => or_display(t, py, a, i)?,
+                }
             }
             DataType::Time32(unit) => {
-                let (v, per_second) = match unit {
-                    TimeUnit::Second => (a.as_primitive::<Time32SecondType>().value(i), 1),
-                    _ => (a.as_primitive::<Time32MillisecondType>().value(i), 1_000),
+                let t = match unit {
+                    TimeUnit::Second => {
+                        tc::time32s_to_time(a.as_primitive::<Time32SecondType>().value(i))
+                    }
+                    _ => tc::time32ms_to_time(a.as_primitive::<Time32MillisecondType>().value(i)),
                 };
-                self.time(i64::from(v), per_second, a, i)?
+                or_display(t, py, a, i)?
             }
             DataType::Time64(unit) => {
-                let (v, per_second) = match unit {
-                    TimeUnit::Microsecond => (
-                        a.as_primitive::<Time64MicrosecondType>().value(i),
-                        1_000_000,
-                    ),
-                    _ => (
-                        a.as_primitive::<Time64NanosecondType>().value(i),
-                        1_000_000_000,
-                    ),
+                let t = match unit {
+                    TimeUnit::Microsecond => {
+                        tc::time64us_to_time(a.as_primitive::<Time64MicrosecondType>().value(i))
+                    }
+                    _ => tc::time64ns_to_time(a.as_primitive::<Time64NanosecondType>().value(i)),
                 };
-                self.time(v, per_second, a, i)?
+                or_display(t, py, a, i)?
             }
             DataType::Duration(unit) => {
-                let micros = match unit {
-                    TimeUnit::Second => a
-                        .as_primitive::<DurationSecondType>()
-                        .value(i)
-                        .checked_mul(1_000_000),
-                    TimeUnit::Millisecond => a
-                        .as_primitive::<DurationMillisecondType>()
-                        .value(i)
-                        .checked_mul(1_000),
-                    TimeUnit::Microsecond => {
-                        Some(a.as_primitive::<DurationMicrosecondType>().value(i))
-                    }
-                    TimeUnit::Nanosecond => {
-                        Some(a.as_primitive::<DurationNanosecondType>().value(i) / 1_000)
-                    }
+                let d = match unit {
+                    TimeUnit::Second => tc::try_duration_s_to_duration(
+                        a.as_primitive::<DurationSecondType>().value(i),
+                    ),
+                    TimeUnit::Millisecond => tc::try_duration_ms_to_duration(
+                        a.as_primitive::<DurationMillisecondType>().value(i),
+                    ),
+                    TimeUnit::Microsecond => Some(tc::duration_us_to_duration(
+                        a.as_primitive::<DurationMicrosecondType>().value(i),
+                    )),
+                    TimeUnit::Nanosecond => Some(tc::duration_ns_to_duration(
+                        a.as_primitive::<DurationNanosecondType>().value(i),
+                    )),
                 };
-                match micros.and_then(|m| self.delta(m).ok()) {
-                    Some(d) => d,
-                    None => display(py, a, i)?,
-                }
+                or_display(d, py, a, i)?
             }
             DataType::Decimal32(..)
             | DataType::Decimal64(..)
@@ -278,72 +228,6 @@ impl<'py> Converter<'py> {
         }
         Ok(out.into_any())
     }
-
-    /// The date `days` after 1970-01-01. Outside Python's range (years
-    /// 1-9999) this raises `ValueError`, as `datetime.date` does.
-    fn date(&self, days: i64) -> PyResult<Bound<'py, PyAny>> {
-        let (year, month, day) = civil_from_days(days);
-        Ok(PyDate::new(self.py, year_i32(year)?, month, day)?.into_any())
-    }
-
-    /// `utc`: the column has a time zone, so the value is an instant (Arrow
-    /// stores it in UTC); return it as an aware datetime in UTC.
-    fn datetime(&self, t: DayTime, utc: bool) -> PyResult<Bound<'py, PyAny>> {
-        let (year, month, day) = civil_from_days(t.days);
-        let (hour, minute, second, micro) = clock(t.micros);
-        let tz = if utc {
-            Some(cached(
-                &self.utc,
-                || Ok(PyTzInfo::utc(self.py)?.to_owned()),
-            )?)
-        } else {
-            None
-        };
-        Ok(PyDateTime::new(
-            self.py,
-            year_i32(year)?,
-            month,
-            day,
-            hour,
-            minute,
-            second,
-            micro,
-            tz,
-        )?
-        .into_any())
-    }
-
-    /// A time of day, `value` units of `per_second` per second since
-    /// midnight. A value outside one day is shown as Arrow displays it.
-    fn time(
-        &self,
-        value: i64,
-        per_second: i64,
-        a: &dyn Array,
-        i: usize,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        let t = DayTime::from_units(value, per_second);
-        if t.days != 0 {
-            return display(self.py, a, i);
-        }
-        let (hour, minute, second, micro) = clock(t.micros);
-        Ok(PyTime::new(self.py, hour, minute, second, micro, None)?.into_any())
-    }
-
-    fn delta(&self, total_micros: i64) -> PyResult<Bound<'py, PyAny>> {
-        let days = i32::try_from(total_micros.div_euclid(MICROS_PER_DAY))
-            .map_err(|_| LedgeError::new_err("duration out of range"))?;
-        let rest = total_micros.rem_euclid(MICROS_PER_DAY);
-        let (secs, us) = (rest / 1_000_000, rest % 1_000_000);
-        Ok(PyDelta::new(
-            self.py,
-            days,
-            i32::try_from(secs).unwrap_or(0),
-            i32::try_from(us).unwrap_or(0),
-            true,
-        )?
-        .into_any())
-    }
 }
 
 /// `cell`'s value, initialized by `init` on first use.
@@ -355,21 +239,18 @@ fn cached<T>(cell: &OnceCell<T>, init: impl FnOnce() -> PyResult<T>) -> PyResult
     Ok(cell.get_or_init(|| v))
 }
 
-/// (hour, minute, second, microsecond) of `micros` into a day.
-fn clock(micros: i64) -> (u8, u8, u8, u32) {
-    let secs = micros / 1_000_000;
-    (
-        small(secs / 3_600),
-        small(secs / 60 % 60),
-        small(secs % 60),
-        u32::try_from(micros % 1_000_000).unwrap_or(0),
-    )
-}
-
-fn year_i32(year: i64) -> PyResult<i32> {
-    i32::try_from(year).map_err(|_| {
-        pyo3::exceptions::PyValueError::new_err(format!("year {year} is out of range"))
-    })
+/// `value` as a Python object, or the Arrow display string when Arrow can't
+/// represent it as a `chrono` value (out of range).
+fn or_display<'py, T: IntoPyObject<'py>>(
+    value: Option<T>,
+    py: Python<'py>,
+    a: &dyn Array,
+    i: usize,
+) -> PyResult<Bound<'py, PyAny>> {
+    match value {
+        Some(v) => v.into_bound_py_any(py),
+        None => display(py, a, i),
+    }
 }
 
 fn display_str(a: &dyn Array, i: usize) -> PyResult<String> {
@@ -380,35 +261,4 @@ fn display_str(a: &dyn Array, i: usize) -> PyResult<String> {
 
 fn display<'py>(py: Python<'py>, a: &dyn Array, i: usize) -> PyResult<Bound<'py, PyAny>> {
     Ok(display_str(a, i)?.into_pyobject(py)?.into_any())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn civil_dates() {
-        assert_eq!(civil_from_days(0), (1970, 1, 1));
-        assert_eq!(civil_from_days(-1), (1969, 12, 31));
-        assert_eq!(civil_from_days(11_016), (2000, 2, 29));
-        assert_eq!(civil_from_days(-25_508), (1900, 3, 1)); // 1900 is not a leap year
-        assert_eq!(civil_from_days(-719_162), (1, 1, 1));
-        assert_eq!(civil_from_days(2_932_896), (9999, 12, 31));
-        assert_eq!(civil_from_days(20_808), (2026, 12, 21));
-    }
-
-    #[test]
-    fn units_split_into_day_and_time() {
-        let t = DayTime::from_units(0, 1);
-        assert_eq!((t.days, t.micros), (0, 0));
-        // One nanosecond before the epoch is still 1969-12-31, last microsecond.
-        let t = DayTime::from_units(-1, 1_000_000_000);
-        assert_eq!((t.days, t.micros), (-1, MICROS_PER_DAY - 1));
-        let t = DayTime::from_units(86_400 + 3_661, 1);
-        assert_eq!((t.days, clock(t.micros)), (1, (1, 1, 1, 0)));
-        let t = DayTime::from_units(1_500, 1_000);
-        assert_eq!(clock(t.micros), (0, 0, 1, 500_000));
-        let t = DayTime::from_units(i64::MAX, 1_000_000_000);
-        assert_eq!(civil_from_days(t.days).0, 2262);
-    }
 }
