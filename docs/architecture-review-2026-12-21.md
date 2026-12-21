@@ -145,6 +145,8 @@ Adding the three high-leverage second-pass hardening items (`AR-11`, `AR-12`, `A
 | **Wave 5A** | **4. `AR-15` (`#114` P1):** Reuse `$IMAGE:main` on chart/workflow-only PRs in `k8s.yml` | `.github/workflows/k8s.yml` | CI workflow only |
 | **Wave 5B** (parallel with 5A!) | **5. `#97` + `AR-14` (`v0.1` P2):** Complete Web UI Layout v1 remaining views (Files `<details>` `list_dir` tree + inline-query File view `/blob?ref&path[&q]`, Compare split view with error propagation, SQL Studio split view with column types, Overview ahead/behind + `Page::with_refs`) | `crates/ledge-rs-ui/**`, `crates/ledge-rs-server/tests/ui.rs`, `docs/design/0003-web-ui.md` + screenshots | UI only |
 
+**Progress (session 7, 2026-12-21):** Wave 5A merged: `AR-11` (#196, which also fixed a catalog deadlock), `AR-12` (#197), `AR-13` (#198), and `AR-14`'s error-transparency part (#190, #199). In review: `AR-15` (#204) and Wave 5B as four stacked UI PRs (#205 files tree and file view with `list_dir` and `Page::with_refs`, #206 SQL Studio, #207 Compare, #208 Overview). `AR-16` is #191 (v0.2).
+
 Notice that **all 5 PRs touch completely disjoint files** — zero `Cargo.lock`, `openapi.json`, `values.yaml`, or `api.rs` overlap!
 
 ---

@@ -74,7 +74,7 @@ Read [CLEAN_ROOM.md](CLEAN_ROOM.md) before doing anything else. In short:
    - **Chart:** every new value goes into `values.yaml` **and** `values.schema.json`. The schema is strict, so Helm refuses unknown keys.
    - **Release and publishing** are gated on the repository being public (#25). Don't remove those gates. CodeQL, secret scanning and attestations run while private, because the Enterprise plan includes GitHub Code Security and Secret Protection.
    - **Bot token limits:** the GitHub App token can't re-run workflows or read security or billing settings. Ask Gian to re-run, or use his `gh` login for **read-only** queries only.
-   - **UI screenshots:** `ledge --repo <dir> ui --listen 127.0.0.1:8099`, then `google-chrome --headless=new --screenshot=… --window-size=1440,900 <url>`. Stop the previous `ledge ui` first; a stale process keeps the port and serves old code.
+   - **UI screenshots:** `ledge --repo <dir> ui --listen 127.0.0.1:8099`, then `google-chrome --user-data-dir=$(mktemp -d) --headless=new --screenshot=… --window-size=1440,900 <url>`. Stop the previous `ledge ui` first; a stale process keeps the port and serves old code. Use a fresh profile (`--user-data-dir`) every time: the default profile caches `style.css` for five minutes, so screenshots can show the old stylesheet. Stop the server by its PID, not with `pkill -f`, which also matches the shell that runs it.
 
 ## Map
 
