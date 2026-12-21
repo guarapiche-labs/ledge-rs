@@ -277,7 +277,7 @@ ledge's access control only covers requests that go through ledge. **Lock the bu
 **Backups:** all state is objects in the bucket; [backup-restore.md](backup-restore.md) has the copy order and the restore runbooks.
 
 ## How this is tested
-Every push to `main`, and every PR that changes packaging, runs `deploy/e2e/run.sh` on a kind cluster (`.github/workflows/k8s.yml`):
+Every push to `main`, and every PR that changes packaging, runs `deploy/e2e/run.sh` on a kind cluster (`.github/workflows/k8s.yml`). A PR that changes only the chart, the e2e harness or workflows tests against `main`'s published image instead of rebuilding it:
 1. **Storage:** RustFS runs as the S3 store, and the chart installs with 2 replicas and auth on.
 2. **Identities:** the admin creates a `ci` service principal.
 3. **Workflow:** `ci` runs the run-branch workflow with the CLI shipped in the image. The test checks that protection blocks direct writes to `main`.
