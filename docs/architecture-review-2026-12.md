@@ -2,6 +2,7 @@
 
 - **Date:** 2026-12-19
 - **Baseline:** `main` at `7f0a6ba`
+- **Follow-up Review (2026-12-21):** [architecture-review-2026-12-21.md](architecture-review-2026-12-21.md) (`AR-11`–`AR-16` and final `v0.1` Wave 5 blueprint)
 - **Purpose:** Independent architectural and workflow audit of `ledge-rs`, with a live remediation tracker and a first-principles revision of the `v0.1` milestone.
 
 ---
@@ -29,7 +30,7 @@ Update the status checkboxes and PR links below as items land.
 
 | ID | Design Note | Architectural Adjustment Required Before Coding | Issue | Target | Status |
 | --- | --- | --- | --- | --- | --- |
-| `DR-01` | [0012 Audit log](design/0012-audit-log.md) | Pass `{request_id, principal}` explicitly on `Repository::with_identity` (do **not** use Tokio `task_local!`); anchor replica streams or tie storage sink to Object Lock | [#31](https://github.com/guarapiche-labs/ledge-rs/issues/31), [#153](https://github.com/guarapiche-labs/ledge-rs/issues/153) | `v0.1` (both sinks; Gian 2026-12-20) | - [x] Design accepted; stdout sink done ([#177](https://github.com/guarapiche-labs/ledge-rs/pull/177)); storage sink #153 open |
+| `DR-01` | [0012 Audit log](design/0012-audit-log.md) | Pass `{request_id, principal}` explicitly on `Repository::with_identity` (do **not** use Tokio `task_local!`); anchor replica streams or tie storage sink to Object Lock | [#31](https://github.com/guarapiche-labs/ledge-rs/issues/31), [#153](https://github.com/guarapiche-labs/ledge-rs/issues/153) | `v0.1` (both sinks; Gian 2026-12-20) | - [x] Done ([#177](https://github.com/guarapiche-labs/ledge-rs/pull/177), [#182](https://github.com/guarapiche-labs/ledge-rs/pull/182)) |
 | `DR-02` | [0011 Zero-copy import](design/0011-zero-copy-import.md) | Verify `object_store` versioned `GetOptions` on RustFS/Azurite first; avoid synchronous 1M-object HTTP `POST` (60 s proxy timeout) | [#100](https://github.com/guarapiche-labs/ledge-rs/issues/100) | `v0.2` | - [x] Design updated |
 | `DR-03` | [0013 `ledge login`](design/0013-cli-login.md) | Document dedicated OIDC public `client_id` requirement when sharing an IdP tenant across multiple apps | [#44](https://github.com/guarapiche-labs/ledge-rs/issues/44) | `v0.2` | - [x] Design updated |
 
