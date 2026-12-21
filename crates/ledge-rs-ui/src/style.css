@@ -195,6 +195,12 @@ details.file > summary .btn { font-family: var(--sans); padding: 3px 10px; }
 td.sign { color: var(--faint); }
 tr.row-add td.sign { color: var(--success); } tr.row-del td.sign { color: var(--error); }
 
+/* Overview. */
+.chip.prot { color: var(--accent); background: color-mix(in srgb, var(--accent) 13%, transparent); }
+dl.kv { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; padding: 10px 12px; font-size: 12.5px; }
+dl.kv dt { color: var(--faint); font: 10.5px var(--mono); text-transform: uppercase; letter-spacing: .06em; padding-top: 2px; }
+dl.kv dd { overflow-wrap: anywhere; }
+
 /* Query box and results: row numbers, types in headers, numbers right-aligned. */
 form.query { background: var(--bg-surface); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; margin-bottom: 14px; }
 form.query textarea { display: block; border: 0; border-radius: 0; min-height: 0; }
