@@ -1,6 +1,6 @@
 # Web UI
 
-- **Status:** Implemented (v0, read-only). Layout v1: accepted as proposed (2026-12-19), with the file-view query and SQL Studio change (2026-12-20); PRs 1 (frame) and 2 (files and file view) implemented, PRs 3–5 pending
+- **Status:** Implemented (v0, read-only). Layout v1: accepted as proposed (2026-12-19), with the file-view query and SQL Studio change (2026-12-20); PRs 1 (frame), 2 (files and file view) and 4 (SQL Studio) implemented, PRs 3 and 5 pending
 - **Date:** 2026-12-18 (layout v1: 2026-12-19)
 - **Crates:** `ledge-rs-ui` (new), `ledge-rs-server` (`/ui`, sessions), `ledge-rs-cli` (`ledge ui`)
 
@@ -29,7 +29,7 @@ Requirements from the project owner: as much Rust as possible, and a look inspir
 | `/r/{repo}/log?ref` | first-parent history |
 | `/r/{repo}/commit/{id}` | commit details and its diff against the first parent |
 | `/r/{repo}/compare?base&head` | commits on head that are not on base, changed files, and a diff per file |
-| `/r/{repo}/sql?ref&q` | SQL console; the ref is free text (branch, tag, commit id, `main~3`); tables show when they were written and when they were last committed |
+| `/r/{repo}/sql?ref&q` | SQL Studio: the tables at the ref with their columns on the left; a free-form query (the ref is free text: branch, tag, commit id, `main~3`), its result, and when each file it read was last committed |
 
 **Diffs.**
 - File list from `Repo::diff(base, head)` (tree diff, two-dot).
@@ -140,7 +140,11 @@ Five PRs, each usable on its own:
    - Pages that already list branches and tags pass them to the frame (`Page::with_refs`) instead of listing them twice (AR-14).
    - screenshots: [files](mockups/ui-layout/img/v1-pr2-files.png) · [file](mockups/ui-layout/img/v1-pr2-file.png) · [900 px](mockups/ui-layout/img/v1-pr2-narrow.png);
 3. Compare as a split view;
-4. SQL Studio as a split view (table list with columns), reusing PR 2's components;
+4. SQL Studio as a split view (table list with columns), reusing PR 2's components. **Done:**
+   - The left column lists every table found by the bounded scan (#147), each a `<details>` with its size, its columns and types, the file it reads, and a starter query. The tables the current query reads start open. Names shared by two paths are listed by their quoted path.
+   - Columns come from a few bytes of each file, not the whole file: the first 64 KiB of a CSV, TSV or JSON-lines file (its complete lines; types inferred from them), or a Parquet file's footer (one ranged read of 64 KiB, a second one for footers up to 4 MiB). This is done for the first 100 tables, eight at a time. A file whose columns can't be read says so; the query reports real errors.
+   - The query box (shared with the file view) carries the ref as a free-text field and grows with the query; below the result, the files the query read show when they were last committed.
+   - screenshot: [SQL Studio](mockups/ui-layout/img/v1-pr4-sql.png);
 5. the overview with ahead/behind.
 
 ## Alternatives considered
