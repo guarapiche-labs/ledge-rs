@@ -8,12 +8,22 @@ name: ADR status
 # Approvers: repository variable ADR_APPROVERS (comma-separated logins),
 # default `gfvioli`.
 #
+#
+# `pull_request_review` events can't be filtered by `paths`, so the approval
+# job only starts for PRs carrying the `adr` label, which the path-filtered
+# `label` job adds to every PR that changes an ADR (#202). Approvals of other
+# PRs skip the job without starting a runner. If the label is ever missing,
+# `after-merge` (path-filtered on `push`) still accepts the ADR on main.
+#
 # Commits are created through GitHub's GraphQL `createCommitOnBranch` mutation
 # so GitHub cryptographically signs them (satisfying `required_signatures`)
 # while preserving the DCO `Signed-off-by:` trailer. Pushes made with
 # GITHUB_TOKEN don't trigger workflows, so this can't loop.
 
 on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+    paths: ["docs/adr/[0-9]*.md"]
   pull_request_review:
     types: [submitted]
   push:
@@ -32,11 +42,31 @@ env:
   SIGNOFF: "github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
 
 jobs:
+  label:
+    name: Label PRs that change an ADR
+    if: >-
+      github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Add the adr label
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          gh label create adr --repo "$GITHUB_REPOSITORY" --color 5319e7 \
+            --description "Changes an ADR (docs/adr/); approval marks it accepted" 2>/dev/null || true
+          gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label adr
+
   on-approval:
     name: Accept ADRs on approval
     if: >-
       github.event_name == 'pull_request_review'
       && github.event.review.state == 'approved'
+      && contains(github.event.pull_request.labels.*.name, 'adr')
       && github.event.pull_request.state == 'open'
       && github.event.pull_request.head.repo.full_name == github.repository
       && contains(format(',{0},', vars.ADR_APPROVERS || 'gfvioli'), format(',{0},', github.event.review.user.login))
