@@ -4,6 +4,8 @@
 
 ledge-rs is a from-scratch, clean-room reinterpretation of the ideas behind [lakeFS](https://docs.lakefs.io/), started after lakeFS moved to the Business Source License in 1.87.0. It is not a fork, and it contains no lakeFS code.
 
+ledge-rs is an independent project. It is not affiliated with, endorsed by or sponsored by Treeverse. lakeFS is a trademark of its owner, used here only to describe compatibility.
+
 **Documentation:** <https://guarapiche-labs.github.io/ledge-rs/> · Python API: [ledgers](https://guarapiche-labs.github.io/ledge-rs/latest/python/api/) · Rust: [docs.rs](https://docs.rs/ledge-rs-core)
 
 > **Status: beta (v0.1).** The core, the server, the Python and Rust clients, the CLI, the web UI and the Helm chart are ready for evaluation and pilots. The storage format is frozen from v0.1.0 ([ADR 0010](docs/adr/0010-storage-format-v1.md)): later versions read the repositories it writes. APIs may still change before 1.0, and the [changelog](CHANGELOG.md) calls out breaking changes. See [the roadmap](#roadmap).
