@@ -3,7 +3,7 @@
 You are working on **ledge-rs**, a clean-room Rust reimplementation of Git-style version control for data lakes (branch, commit, diff, merge over object storage), in the spirit of lakeFS.
 
 **Start every session by:**
-1. Reading [CLEAN_ROOM.md](CLEAN_ROOM.md) and confirming the clean-room wall is active in your harness.
+1. Reading [CLEAN_ROOM.md](CLEAN_ROOM.md) and confirming the clean-room wall is active in your harness: run `echo wall-canary:HHMM` with the current time in place of `HHMM`. The wall must block it (CLEAN_ROOM.md, "Evidence"). If it doesn't, stop and tell the human.
 2. Reading [docs/status.md](docs/status.md) (current state, key decisions, roadmap), [docs/architecture-review-2026-12.md](docs/architecture-review-2026-12.md) (active remediation waves), and the **Handover** section of the latest log in [docs/sessions/](docs/sessions/README.md).
 3. Checking every open pull request for unanswered review comments (including inline comments).
 

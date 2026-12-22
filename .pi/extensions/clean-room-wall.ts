@@ -6,7 +6,7 @@
  *
  *   tool_call    block any tool call that would reach lakeFS source
  *   tool_result  redact any tool output that contains lakeFS source text
- *   input        refuse user messages that contain lakeFS source text
+ *   input        refuse user messages that contain lakeFS source text or a link to it
  *
  * Fails closed: if the engine cannot run, the call is blocked.
  * Policy: CLEAN_ROOM.md.
@@ -37,12 +37,22 @@ function findEngine(cwd: string): string | undefined {
 
 type Verdict = { allowed: true } | { allowed: false; reason: string };
 
-function runEngine(engine: string | undefined, command: string, stdin: string): Promise<Verdict> {
+/** The session this call belongs to, for the engine's verdict log (CLEAN_ROOM.md, "Evidence"). */
+function sessionOf(ctx: { sessionManager?: { getSessionId(): string | undefined } }): string {
+	try {
+		return ctx.sessionManager?.getSessionId() ?? "";
+	} catch {
+		return "";
+	}
+}
+
+function runEngine(engine: string | undefined, command: string, stdin: string, session: string): Promise<Verdict> {
 	if (!engine) {
 		return Promise.resolve({ allowed: false, reason: `clean-room wall: engine ${ENGINE_REL} not found (failing closed)` });
 	}
 	return new Promise((done) => {
-		const child = spawn("python3", [engine, command], { stdio: ["pipe", "ignore", "pipe"], timeout: TIMEOUT_MS });
+		const env = { ...process.env, LEDGE_WALL_ADAPTER: "pi", PI_SESSION_ID: session || process.env.PI_SESSION_ID || "" };
+		const child = spawn("python3", [engine, command], { stdio: ["pipe", "ignore", "pipe"], timeout: TIMEOUT_MS, env });
 		let stderr = "";
 		child.stderr.on("data", (d) => (stderr += d));
 		child.on("error", (e) => done({ allowed: false, reason: `clean-room wall: engine failed to start: ${e.message} (failing closed)` }));
@@ -70,7 +80,7 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("tool_call", async (event, ctx) => {
 		engine ??= findEngine(ctx.cwd);
-		const v = await runEngine(engine, "check-tool", JSON.stringify({ tool: event.toolName, input: event.input }));
+		const v = await runEngine(engine, "check-tool", JSON.stringify({ tool: event.toolName, input: event.input }), sessionOf(ctx));
 		if (v.allowed) return undefined;
 		if (ctx.hasUI) ctx.ui.notify(`🧱 Blocked ${event.toolName} call (clean-room wall)`, "warning");
 		return { block: true, reason: v.reason };
@@ -80,7 +90,7 @@ export default function (pi: ExtensionAPI) {
 		engine ??= findEngine(ctx.cwd);
 		const text = textOf(event.content);
 		if (!text) return undefined;
-		const v = await runEngine(engine, "check-text", text);
+		const v = await runEngine(engine, "check-text", text, sessionOf(ctx));
 		if (v.allowed) return undefined;
 		if (ctx.hasUI) ctx.ui.notify(`🧱 Redacted ${event.toolName} output (clean-room wall)`, "warning");
 		return {
@@ -92,7 +102,7 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("input", async (event, ctx) => {
 		engine ??= findEngine(ctx.cwd);
-		const v = await runEngine(engine, "check-text", event.text);
+		const v = await runEngine(engine, "check-prompt", event.text, sessionOf(ctx));
 		if (v.allowed) return { action: "continue" };
 		if (ctx.hasUI) ctx.ui.notify(`🧱 Message not sent: it appears to contain lakeFS source.\n${v.reason}`, "error");
 		return { action: "handled" };

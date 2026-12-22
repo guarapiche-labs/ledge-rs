@@ -12,6 +12,10 @@ Report them privately through GitHub's **[private vulnerability reporting](https
 
 We aim to acknowledge a report within **5 working days**, and to agree a fix and disclosure date with you. Once a fix is released, we publish a GitHub security advisory that credits you, unless you'd rather stay anonymous.
 
+## Clean-room breaches
+
+If lakeFS source code, or a lakeFS release, reached this project, a contributor or an AI tool used for it, report it the same private way, not in a public issue. Say what was exposed, to which tool or person, and which files may be affected; do not quote the source. [CLEAN_ROOM.md](CLEAN_ROOM.md) ("If something gets through") has the full procedure.
+
 ## Supported versions
 
 ledge-rs is pre-1.0. Security fixes go into the **latest minor release** (`0.x`) only, plus `main`.

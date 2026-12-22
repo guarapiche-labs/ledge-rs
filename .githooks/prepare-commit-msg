@@ -1,0 +1,25 @@
+#!/bin/sh
+# Agent-Session-ID trailer: links a commit to the agent session that wrote it,
+# so it can be matched with that session's clean-room verdict log and transcript
+# (CLEAN_ROOM.md, "Evidence"). Commits made outside an agent session get none.
+set -eu
+
+msg_file="$1"
+source="${2:-}"
+
+case "$source" in
+  merge|squash) exit 0 ;;
+esac
+
+# pi, Claude Code, or set by hand (e.g. an Antigravity conversation ID).
+id="${PI_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${LEDGE_AGENT_SESSION_ID:-}}}"
+[ -n "$id" ] || exit 0
+
+set -- --trailer "Agent-Session-ID: $id"
+# Anchor the verdict log: the newest entry's hash, pushed with the commit,
+# shows later that no entry up to it was rewritten. Best effort.
+root="$(cd "$(dirname "$0")/.." && pwd)"
+head="$(python3 "$root/tools/clean-room/wall.py" log-head 2>/dev/null || true)"
+[ -z "$head" ] || set -- "$@" --trailer "Clean-Room-Log-Head: $head"
+
+git interpret-trailers --in-place --if-exists addIfDifferent "$@" "$msg_file"

@@ -14,7 +14,7 @@ Closes #
 
 ## Checklist
 
-- [ ] **Clean-room attestation:** I have not read lakeFS source code (any version) while working on this change, and no lakeFS source was given to any AI tool used for it.
+- [ ] **Clean-room attestation:** I have not read lakeFS source code (any version) or used a lakeFS release while working on this change, no lakeFS source was given to any AI tool used for it, and the clean-room wall was active in every agent harness I used.
 - [ ] All commits are signed off (`git commit -s`).
 - [ ] Design note / ADR added or updated, if behavior changed.
 - [ ] A test reproduces the bug (for fixes) or covers the new behavior.
