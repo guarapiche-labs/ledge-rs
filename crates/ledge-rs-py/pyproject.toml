@@ -10,14 +10,29 @@ license = "MIT OR Apache-2.0"
 license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
 requires-python = ">=3.10"
 dynamic = ["version"]
+keywords = ["data-lake", "version-control", "object-storage", "lakefs", "s3", "fsspec"]
 classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Science/Research",
+  "Operating System :: POSIX :: Linux",
+  "Operating System :: MacOS",
+  "Operating System :: Microsoft :: Windows",
   "Programming Language :: Rust",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
   "Programming Language :: Python :: Implementation :: CPython",
-  "Development Status :: 1 - Planning",
+  "Topic :: Database",
+  "Topic :: Software Development :: Version Control",
+  "Topic :: System :: Filesystems",
 ]
 
 [project.urls]
+Homepage = "https://github.com/guarapiche-labs/ledge-rs"
+Documentation = "https://github.com/guarapiche-labs/ledge-rs/tree/main/crates/ledge-rs-py#readme"
 Repository = "https://github.com/guarapiche-labs/ledge-rs"
+Issues = "https://github.com/guarapiche-labs/ledge-rs/issues"
+Changelog = "https://github.com/guarapiche-labs/ledge-rs/blob/main/CHANGELOG.md"
 
 [tool.maturin]
 python-source = "python"
