@@ -29,7 +29,7 @@ Note that older lakeFS releases are Apache-2.0, so copying from them would proba
    - OpenAPI spec files (the "swagger" YAML/JSON files) of any version, from any host, and the pages generated from them: the docs site's API reference page and the generated SDK docs. API compatibility comes from the prose docs only.
 3. **Never paste lakeFS source into any AI tool.** This includes the tools used to build ledge-rs, any other AI tool, and AI tools used outside the project.
 4. **Cite your sources.** Every design note in [`docs/design/`](docs/design/) lists the public pages its behavior came from. This is how we can show independent creation later.
-5. **Use the name for description only.** Call ledge-rs "lakeFS-compatible" when describing it. Never use the lakeFS name or logo as ledge-rs branding.
+5. **Use the name for description only.** Call ledge-rs "lakeFS-compatible" when describing it. Never use the lakeFS name or logo as ledge-rs branding, and never in a crate, package, binary, image or domain name. The README and the docs home page say that ledge-rs is independent and not affiliated with or endorsed by Treeverse.
 6. **No lakeFS releases, of any version.** Nobody working on ledge-rs runs, downloads, pulls or installs a lakeFS release: no binaries, archives, container images, Helm charts or packages, and that includes the Apache-2.0 releases before 1.87.0. Release *notes* are discussion pages and stay allowed (rule 1). (Decided 2026-12-17 to allow black-box runs of releases before 1.87.0; tightened by Gian on 2026-12-22 to none at all, #231.)
 
 Third-party code that integrates with lakeFS but is **not** Treeverse code is outside the wall, as long as it doesn't install or bundle a Treeverse client package. delta-rs's `deltalake-lakefs` crate is an example (its dependencies include no Treeverse package; checked 2026-12-22 for 1.0.0). Read its own documentation and license as usual. `lakefs-spec` is **not** outside the wall: it installs the Treeverse Python SDK, so it is forbidden like the SDK itself.
@@ -93,14 +93,14 @@ So the rules above bind every contributor, human or AI, whether or not a tool is
 
 Every pull request includes this attestation (it is in the pull request template):
 
-> I have not read lakeFS source code (any version) while working on this change, and no lakeFS source was given to any AI tool used for it.
+> I have not read lakeFS source code (any version) or used a lakeFS release while working on this change, no lakeFS source was given to any AI tool used for it, and the clean-room wall was active in every agent harness I used.
 
 Contributors who *have* read lakeFS source in the past can still contribute. They disclose it in the pull request, and do not work on the areas they read.
 
 ## If something gets through
 
 1. **Stop.** Do not commit, push or keep working in that session.
-2. **Report it.** Open an issue labelled `clean-room` saying what was exposed, to which tool or person, and which files may be affected. Do not quote the source.
+2. **Report it privately.** Use GitHub's [private vulnerability reporting](https://github.com/guarapiche-labs/ledge-rs/security/advisories/new) (the repository's *Security* tab → *Report a vulnerability*), which reaches the maintainer directly. Say what was exposed, to which tool or person, and which files may be affected. Do not quote the source, and do not open a public issue, discussion or pull request about it.
 3. **Quarantine.** Revert or close any affected changes. Discard the agent session; do not resume it.
 4. **Rewrite.** A contributor or agent session that was *not* exposed reimplements the affected area from the design note.
-5. **Harden.** Add a rule and test case so the same route is blocked next time.
+5. **Harden.** Add a rule and test case so the same route is blocked next time. The pull request describes the route, not the incident.

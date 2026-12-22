@@ -8,7 +8,7 @@ There are two rules that make ledge-rs what it is. Please read both before you s
 
 ledge-rs is written without ever looking at lakeFS source code. Read [CLEAN_ROOM.md](CLEAN_ROOM.md). Every pull request includes this attestation, which is in the pull request template:
 
-> I have not read lakeFS source code (any version) while working on this change, and no lakeFS source was given to any AI tool used for it.
+> I have not read lakeFS source code (any version) or used a lakeFS release while working on this change, no lakeFS source was given to any AI tool used for it, and the clean-room wall was active in every agent harness I used.
 
 AI-assisted contributions are welcome. The same rules apply to the tools you use. If you use an agent harness without a clean-room adapter, you are responsible for keeping lakeFS source out of its context.
 
