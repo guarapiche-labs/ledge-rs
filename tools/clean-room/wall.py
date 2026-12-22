@@ -74,6 +74,10 @@ _ALLOWED_GITHUB_FILES = (
 # The first argument after a command and its flags (e.g. `strings -a ./x`).
 _FIRST_ARG = r"\s+(-\S+\s+)*"
 
+# Query syntax that reads files or blobs (object(...), expression:, `... on Blob`),
+# so prose that merely mentions the API and blobs is not blocked.
+_GQL_SYNTAX = r"(\bobject\s*\(|\bexpression\s*:|\bon\s+(Blob|Tree)\b|\bfiles\s*[({])"
+
 RULES: tuple[Rule, ...] = (
     # ---- access: GitHub views of the source tree -------------------------
     Rule(
@@ -122,8 +126,8 @@ RULES: tuple[Rule, ...] = (
         "github-graphql-source",
         "access",
         _r(
-            r"graphql[\s\S]{0,400}?lakefs[\s\S]{0,400}?\b(object|expression|blob|tree|entries|files|patch)\b"
-            r"|graphql[\s\S]{0,400}?\b(object|expression|blob|entries)\b[\s\S]{0,400}?lakefs"
+            rf"graphql[\s\S]{{0,400}}?lakefs[\s\S]{{0,400}}?{_GQL_SYNTAX}"
+            rf"|graphql[\s\S]{{0,400}}?{_GQL_SYNTAX}[\s\S]{{0,400}}?lakefs"
         ),
         "GitHub GraphQL query for lakeFS files or diffs",
     ),
