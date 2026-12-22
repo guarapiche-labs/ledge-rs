@@ -450,6 +450,12 @@ fn row_diff_table(d: &ledge_rs_tables::RowDiff) -> Result<Html, ledge_rs_tables:
         );
     }
     let columns: Vec<&String> = d.schema.fields().iter().map(|f| f.name()).collect();
+    let numeric: Vec<bool> = d
+        .schema
+        .fields()
+        .iter()
+        .map(|f| f.data_type().is_numeric())
+        .collect();
     let removed = ledge_rs_tables::display_rows(&d.removed, ROWS)?;
     let added = ledge_rs_tables::display_rows(&d.added, ROWS)?;
     let more = d.removed.num_rows() > ROWS || d.added.num_rows() > ROWS;
@@ -459,11 +465,13 @@ fn row_diff_table(d: &ledge_rs_tables::RowDiff) -> Result<Html, ledge_rs_tables:
         .chain(added.iter().map(|r| ("row-add", "+", r)));
     Ok(html! {
         div.scroll { table.grid.data {
-            thead { tr { th.fit { "±" } @for c in &columns { th { (c) } } } }
+            thead { tr { th.sign { "±" } @for (i, c) in columns.iter().enumerate() { th.num[numeric[i]] { (c) } } } }
             tbody { @for (class, sign, row) in rows {
                 tr class=(class) {
-                    td.fit { (sign) }
-                    @for v in row { @match v { Some(v) => td { (v) }, None => td.null { "null" } } }
+                    td.sign { (sign) }
+                    @for (i, v) in row.iter().enumerate() {
+                        @match v { Some(v) => td.num[numeric[i]] { (v) }, None => td.null { "null" } }
+                    }
                 }
             } }
         } }
@@ -1369,7 +1377,7 @@ pub(crate) async fn history(
                                         a.btn href=(ui.blob_q_url(&name, &id, &q.path, uq)) { "View" } " "
                                     }
                                     @if let Some(p) = &prev {
-                                        a.btn href={ (ui.compare_url(&name, p, &id)) "#" (enc(&q.path)) } { "Diff vs previous" }
+                                        a.btn href={ (ui.compare_url(&name, p, &id)) "&file=" (enc(&q.path)) "#" (enc(&q.path)) } { "Diff vs previous" }
                                     }
                                 }
                             }
@@ -1408,7 +1416,17 @@ pub(crate) async fn commit(
         None => Vec::new(),
     };
     let base = c.parents.first().map(ToString::to_string);
-    let files = render_changes(&ui, &name, r.as_ref(), base.as_deref(), &full, &changes).await?;
+    let files = render_changes(
+        &ui,
+        &name,
+        r.as_ref(),
+        base.as_deref(),
+        &full,
+        &changes,
+        None,
+    )
+    .await?
+    .html;
     let body = html! {
         h1 { (c.message) }
         p.sub {
@@ -1446,6 +1464,8 @@ pub(crate) struct CompareQuery {
     /// The header's ref switcher: the same as `head`.
     #[serde(rename = "ref")]
     reference: Option<String>,
+    /// A file whose diff starts open (e.g. from a file's history).
+    file: Option<String>,
 }
 
 pub(crate) async fn compare(
@@ -1476,7 +1496,16 @@ pub(crate) async fn compare(
         .into_iter()
         .take_while(|(id, _)| !base_ids.contains(id))
         .collect();
-    let files = render_changes(&ui, &name, r.as_ref(), Some(&base), &head, &changes).await?;
+    let diffs = render_changes(
+        &ui,
+        &name,
+        r.as_ref(),
+        Some(&base),
+        &head,
+        &changes,
+        q.file.as_deref(),
+    )
+    .await?;
     let select = |id: &str, current: &str| {
         html! {
             select id=(id) name=(id) {
@@ -1486,21 +1515,38 @@ pub(crate) async fn compare(
         }
     };
     let body = html! {
-        h1 { "Compare" }
-        p.sub { "what " b.mono { (head) } " changes relative to " b.mono { (base) } }
-        form.bar method="get" action=(ui.repo_url(&name, "/compare")) {
-            label for="base" { "Base" } (select("base", &base))
-            span.muted { "←" }
-            label for="head" { "Head" } (select("head", &head))
-            button.primary type="submit" { "Compare" }
+        div.headline {
+            h1 { "Compare" }
+            form.cmp method="get" action=(ui.repo_url(&name, "/compare")) {
+                label for="base" { "base" } (select("base", &base))
+                span.faint { "←" }
+                label for="head" { "head" } (select("head", &head))
+                button.primary type="submit" { "Compare" }
+            }
+            span.meta {
+                b { (new_commits.len()) @if new_commits.len() == 50 { "+" } }
+                @if new_commits.len() == 1 { " commit · " } @else { " commits · " }
+                b { (changes.len()) } " files · "
+                span.plus { "+" (diffs.plus) } " " span.minus { "−" (diffs.minus) } " rows/lines"
+            }
+            div.actions {
+                a.btn href=(ui.compare_url(&name, &head, &base)) title="Compare the other way" { "Swap" }
+            }
         }
         @if !new_commits.is_empty() {
-            div.panel {
-                div.head { span.title { "Commits" } span { (new_commits.len()) } }
+            details.panel.commits {
+                summary.strip {
+                    b { (new_commits.len()) @if new_commits.len() == 1 { " commit" } @else { " commits" } }
+                    @for (id, c) in new_commits.iter().take(3) {
+                        @let id = id.to_string();
+                        span { a.sha href=(ui.commit_url(&name, &id)) { (short(&id)) } " " (c.message) }
+                    }
+                    span.faint { "▾ all" }
+                }
                 (commit_rows(&ui, &name, &new_commits))
             }
         }
-        (files)
+        (diffs.html)
     };
     let tags: Vec<String> = r.tags().await?.into_iter().map(|(t, _)| t).collect();
     Ok(
@@ -1540,7 +1586,30 @@ async fn fetch(
     }
 }
 
-/// The changed-files summary and one diff panel per file.
+/// Changed files listed in the navigation column of a compare.
+const NAV_FILES: usize = 1000;
+/// With more diffs than this on a page, text diffs start collapsed (table
+/// diffs and the file asked for stay open).
+const OPEN_TEXT_DIFFS: usize = 6;
+
+/// A compare's split view, and its total added and removed rows or lines.
+struct Diffs {
+    html: Html,
+    plus: usize,
+    minus: usize,
+}
+
+/// One file's diff panel.
+struct FileDiff<'a> {
+    change: &'a Change,
+    content: Html,
+    stats: (usize, usize),
+    /// A row-level (table) diff.
+    rows: bool,
+}
+
+/// The split view of a set of changes: the changed files as a tree on the
+/// left, one collapsible diff per file on the right (design 0003).
 async fn render_changes(
     ui: &Ui,
     repo_name: &str,
@@ -1548,61 +1617,119 @@ async fn render_changes(
     base: Option<&str>,
     head: &str,
     changes: &[Change],
-) -> ledge_rs_core::Result<Html> {
-    let mut panels = Vec::new();
+    open: Option<&str>,
+) -> ledge_rs_core::Result<Diffs> {
+    let mut diffs = Vec::new();
     let (mut plus, mut minus) = (0, 0);
-    for (i, c) in changes.iter().enumerate() {
-        if i >= MAX_DIFFED_FILES {
-            break;
-        }
+    for c in changes.iter().take(MAX_DIFFED_FILES) {
         let old = fetch(repo, base, &c.path, c.left.as_ref()).await?;
         let new = fetch(repo, Some(head), &c.path, c.right.as_ref()).await?;
-        let (content, stats) = file_diff(&c.path, c, &old, &new);
+        let (content, stats, rows) = file_diff(&c.path, c, &old, &new);
         plus += stats.0;
         minus += stats.1;
-        panels.push((c, content, stats));
+        diffs.push(FileDiff {
+            change: c,
+            content,
+            stats,
+            rows,
+        });
     }
+    let stats: HashMap<&str, (usize, usize)> = diffs
+        .iter()
+        .map(|d| (d.change.path.as_str(), d.stats))
+        .collect();
+    let collapse_text = diffs.len() > OPEN_TEXT_DIFFS;
     let k = kind;
-    Ok(html! {
-        div.panel {
-            div.head {
-                span.title { "Changed files" } span { (changes.len()) }
-                span.spacer {}
-                span.stats { span.plus { "+" (plus) } span.minus { "−" (minus) } }
-            }
-            @if changes.is_empty() { div.empty { "No changes." } } @else {
-                table.grid { tbody {
-                    @for c in changes {
-                        tr {
-                            td.fit { span.chip.(k(c)) { (k(c)) } }
-                            td.mono { a href={ "#" (enc(&c.path)) } { (c.path) } }
-                            td.num { @if let Some(e) = &c.right { (size(e.size)) } @else if let Some(e) = &c.left { (size(e.size)) } }
-                        }
-                    }
-                } }
-            }
-        }
-        @for (c, content, (p, m)) in &panels {
-            div.panel id=(enc(&c.path)) {
+    let html = html! {
+        div.split {
+            aside.side.panel {
                 div.head {
-                    span.chip.(k(c)) { (k(c)) }
-                    @let link_ref = if c.right.is_some() { head } else { base.unwrap_or(head) };
-                    a.title href=(ui.blob_url(repo_name, link_ref, &c.path)) { (c.path) }
+                    span.title { "Changed files" } span { (changes.len()) }
                     span.spacer {}
-                    span.stats { span.plus { "+" (p) } span.minus { "−" (m) } }
+                    span.stats { span.plus { "+" (plus) } span.minus { "−" (minus) } }
                 }
-                (content)
+                (changes_nav(changes, &stats))
+            }
+            div {
+                @if changes.is_empty() { div.panel { div.empty { "No changes." } } }
+                @for d in &diffs {
+                    @let c = d.change;
+                    @let link_ref = if c.right.is_some() { head } else { base.unwrap_or(head) };
+                    details.file id=(enc(&c.path)) open[d.rows || !collapse_text || open == Some(c.path.as_str())] {
+                        summary {
+                            span.chip.(k(c)) { (k(c)) }
+                            span.p { (c.path) }
+                            @if d.rows { span.faint { "rows (multiset)" } }
+                            span.r {
+                                span.plus { "+" (d.stats.0) } span.minus { "−" (d.stats.1) }
+                                a.btn href=(ui.blob_url(repo_name, link_ref, &c.path)) { "View" }
+                            }
+                        }
+                        (d.content)
+                    }
+                }
+                @if changes.len() > MAX_DIFFED_FILES {
+                    p.muted { "Diffs are shown for the first " (MAX_DIFFED_FILES) " files." }
+                }
             }
         }
-        @if changes.len() > MAX_DIFFED_FILES {
-            p.muted { "Diffs are shown for the first " (MAX_DIFFED_FILES) " files." }
+    };
+    Ok(Diffs { html, plus, minus })
+}
+
+/// The changed files as a tree, grouped by directory, each linked to its
+/// diff (or listed only, past [`MAX_DIFFED_FILES`]).
+fn changes_nav(changes: &[Change], stats: &HashMap<&str, (usize, usize)>) -> Html {
+    let shown = &changes[..changes.len().min(NAV_FILES)];
+    // Consecutive runs of files in the same directory (changes are in path order).
+    let mut groups: Vec<(&str, Vec<&Change>)> = Vec::new();
+    for c in shown {
+        let dir = parent_dir(&c.path);
+        match groups.last_mut() {
+            Some((d, files)) if *d == dir => files.push(c),
+            _ => groups.push((dir, vec![c])),
         }
-    })
+    }
+    let letter = |c: &Change| match kind(c) {
+        "added" => "A",
+        "removed" => "D",
+        _ => "M",
+    };
+    let sum = |files: &[&Change]| {
+        files.iter().fold((0, 0), |(p, m), c| {
+            let (a, b) = stats.get(c.path.as_str()).copied().unwrap_or_default();
+            (p + a, m + b)
+        })
+    };
+    let stat = |(p, m): (usize, usize)| {
+        html! { span.stat { @if p > 0 { span.plus { "+" (p) } } " " @if m > 0 { span.minus { "−" (m) } } } }
+    };
+    html! {
+        nav.tree.changes aria-label="Changed files" {
+            @for (dir, files) in &groups {
+                @if !dir.is_empty() {
+                    a.item href={ "#" (enc(&files[0].path)) } title=(dir) {
+                        span.ic { "▾" } span.tname { (dir) } (stat(sum(files)))
+                    }
+                }
+                @for c in files {
+                    a.item.d1[!dir.is_empty()] href={ "#" (enc(&c.path)) } title=(c.path) {
+                        span.chip.plain.letter.(kind(c)) { (letter(c)) }
+                        span.tname { (&c.path[dir.len()..]) }
+                        @if let Some(s) = stats.get(c.path.as_str()) { (stat(*s)) }
+                    }
+                }
+            }
+            @if changes.len() > shown.len() {
+                div.item.more { "and " (changes.len() - shown.len()) " more" }
+            }
+        }
+    }
 }
 
 /// One file's diff: row-level for tables, unified for text, a summary
 /// otherwise. Returns (markup, (added, removed)).
-fn file_diff(path: &str, c: &Change, old: &Bytes, new: &Bytes) -> (Html, (usize, usize)) {
+fn file_diff(path: &str, c: &Change, old: &Bytes, new: &Bytes) -> (Html, (usize, usize), bool) {
     if let Some(f) = sql::format_of(path) {
         let old_side = c.left.as_ref().map(|_| old.clone());
         let new_side = c.right.as_ref().map(|_| new.clone());
@@ -1610,14 +1737,15 @@ fn file_diff(path: &str, c: &Change, old: &Bytes, new: &Bytes) -> (Html, (usize,
         if let Ok(d) = ledge_rs_tables::diff_bytes(path, f, old_side, new_side)
             && let Ok(m) = row_diff_table(&d)
         {
-            return (m, (d.added.num_rows(), d.removed.num_rows()));
+            return (m, (d.added.num_rows(), d.removed.num_rows()), true);
         }
     }
     match (diff::as_text(old), diff::as_text(new)) {
-        (Some(o), Some(n)) => (diff::unified(o, n), diff::stats(o, n)),
+        (Some(o), Some(n)) => (diff::unified(o, n), diff::stats(o, n), false),
         _ => (
             html! { div.empty { "Binary or large file: " (size(old.len() as u64)) " → " (size(new.len() as u64)) } },
             (0, 0),
+            false,
         ),
     }
 }
@@ -2113,6 +2241,13 @@ mod tests {
             .unwrap();
         repo.create_branch("run-1", "main").await.unwrap();
         repo.create_tag("v1", "main").await.unwrap();
+        repo.create_branch("run-2", "main").await.unwrap();
+        repo.put("run-2", "marts/daily/orders.csv", Bytes::from("a\n2\n"))
+            .await
+            .unwrap();
+        repo.commit("run-2", "run 2", std::collections::BTreeMap::new())
+            .await
+            .unwrap();
         crate::router(Arc::new(catalog), "/ui")
     }
 
@@ -2256,6 +2391,26 @@ mod tests {
         // a blank query starts on the first table
         let (_, _, html) = get(&app, "/r/lake/sql?ref=main").await;
         assert!(html.contains("SELECT * FROM marts_daily_orders LIMIT 20</textarea>"));
+    }
+
+    /// #97 PR 3: Compare is a split view: the changed files as a tree, and
+    /// one collapsible diff per file; commits fold into one line.
+    #[tokio::test]
+    async fn compare_is_a_split_view_with_collapsible_diffs() {
+        let app = demo().await;
+        let (status, _, html) = get(&app, "/r/lake/compare?base=v1&head=main").await;
+        assert_eq!(status, 200);
+        assert!(html.contains("No changes."));
+        // run-1 changes the table; the diff is open, the commit folds
+        let (status, _, html) = get(&app, "/r/lake/compare?base=main&head=run-2").await;
+        assert_eq!(status, 200);
+        assert!(html.contains("<nav class=\"tree changes\""), "{html}");
+        assert!(html.contains("href=\"#marts/daily/orders.csv\""));
+        assert!(html.contains("<span class=\"chip plain letter changed\">M</span>"));
+        assert!(html.contains("<details class=\"file\" id=\"marts/daily/orders.csv\" open>"));
+        assert!(html.contains("rows (multiset)"));
+        assert!(html.contains("<details class=\"panel commits\">"));
+        assert!(html.contains("/compare?base=run-2&amp;head=main"), "swap");
     }
 
     /// The versions walk: uncommitted changes, edits and the first commit.
