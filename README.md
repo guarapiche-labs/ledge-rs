@@ -4,7 +4,7 @@
 
 ledge-rs is a from-scratch, clean-room reinterpretation of the ideas behind [lakeFS](https://docs.lakefs.io/), started after lakeFS moved to the Business Source License in 1.87.0. It is not a fork, and it contains no lakeFS code.
 
-> **Status: pre-release, working towards v0.1.** Usable for evaluation: the core, the server, the Python and Rust clients, the CLI, the web UI and the Helm chart all work. Nothing is published to PyPI or crates.io yet (build from source; see below). From v0.1.0 the storage format is frozen ([ADR 0010](docs/adr/0010-storage-format-v1.md)). See [the roadmap](#roadmap).
+> **Status: beta (v0.1).** The core, the server, the Python and Rust clients, the CLI, the web UI and the Helm chart are ready for evaluation and pilots. The storage format is frozen from v0.1.0 ([ADR 0010](docs/adr/0010-storage-format-v1.md)): later versions read the repositories it writes. APIs may still change before 1.0, and the [changelog](CHANGELOG.md) calls out breaking changes. See [the roadmap](#roadmap).
 
 ## Licensing pledge
 
@@ -128,8 +128,8 @@ uv run pytest tests       # uv sync again after changing Rust code: it rebuilds 
 
 The milestones are on [GitHub](https://github.com/guarapiche-labs/ledge-rs/milestones), and the current state is in [docs/status.md](docs/status.md).
 
-1. **v0.1, the first public release:** a frozen storage format, a memory- and DoS-hardened stateless service, a read-only web UI, and the Rust, Python and CLI clients.
-2. **v0.2, real-world data:** scale (hot-branch merges, streaming listings, compaction and GC of metadata), governance (Object Lock, audit trail in storage, pull requests and writes in the UI), ranged Parquet reads, and zero-copy import of existing data.
+1. **v0.1, the first public release:** a frozen storage format, a memory- and DoS-hardened stateless service, a tamper-evident audit log (in the logs and in the lake), a read-only web UI, and the Rust, Python and CLI clients.
+2. **v0.2, real-world data:** scale (hot-branch merges, streaming listings, compaction and GC of metadata), governance (Object Lock, history-rewrite detection in `fsck`, pull requests and writes in the UI), ranged Parquet reads, and zero-copy import of existing data.
 3. **v0.3, ecosystem:** a minimal S3 gateway (so delta-rs, Polars and DuckDB can write to a branch), async Python, Dagster and rivers integrations.
 4. **v0.4 and later, compatibility:** a fixed subset of the lakeFS REST API, verified against a pre-1.87.0 lakeFS run as a black box; Delta and Iceberg awareness; pre-merge hooks.
 
