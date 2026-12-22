@@ -1,0 +1,4 @@
+# The docs site's tools (#71). Compile with:
+#   uv pip compile --universal --generate-hashes tools/docs/requirements.in -o tools/docs/requirements.txt
+zensical==0.1.7
+mkdocstrings-python==2.0.12

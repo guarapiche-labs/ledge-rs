@@ -16,5 +16,27 @@ kubeconform = "0.8.0"   # rendered chart vs Kubernetes schemas
 uv = "0.13.7"           # Python bindings, tests, one-off tools (uv run --with …)
 kind = "0.33.0"         # the end-to-end test's Kubernetes cluster (k8s.yml)
 kubectl = "1.37.1"      # the same
-# the docs site (#71): Zensical with mkdocstrings for the Python API, in one environment
-"pipx:zensical" = { version = "0.1.7", uvx_args = "--with mkdocstrings-python==2.0.12" }
+
+# The docs site (#71). Its Python tools (Zensical, mkdocstrings-python) are
+# pinned with hashes in tools/docs/requirements.txt and installed with
+# `--require-hashes` into .venv-docs/; CI runs the same tasks
+# (.github/workflows/docs.yml).
+[tasks."docs:env"]
+description = "Install the docs tools (hash-checked) into .venv-docs/"
+run = [
+  "uv venv -q --allow-existing .venv-docs",
+  "uv pip sync -q --require-hashes --python .venv-docs tools/docs/requirements.txt",
+]
+
+[tasks.docs]
+description = "Build the docs site into site/, strictly, as CI does"
+depends = ["docs:env"]
+run = [
+  "python3 tools/docs/check_links.py",
+  ".venv-docs/bin/zensical build --strict --clean",
+]
+
+[tasks."docs:serve"]
+description = "Preview the docs site at http://localhost:8000"
+depends = ["docs:env"]
+run = ".venv-docs/bin/zensical serve"

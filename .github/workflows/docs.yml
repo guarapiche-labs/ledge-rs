@@ -4,7 +4,8 @@
 # of docs/ are checked. Zensical reads the Python API from the type stubs, so
 # nothing is compiled: a run takes seconds. Pushes to main deploy to GitHub
 # Pages once the repository is public (#25), like release.yml; until then the
-# deploy job is skipped. Zensical and mkdocstrings-python come from mise.toml.
+# deploy job is skipped. The build is `mise run docs` (mise.toml); Zensical and
+# mkdocstrings-python are pinned with hashes in tools/docs/requirements.txt.
 name: Docs
 
 on:
@@ -39,11 +40,11 @@ jobs:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5.6.2
         with:
-          install_args: uv pipx:zensical
-      - name: Links that leave docs/
-        run: python3 tools/docs/check_links.py
-      - name: Build (strict)
-        run: zensical build --strict --clean
+          install_args: uv
+      # tools/docs/check_links.py, then zensical build --strict --clean, with
+      # the hash-checked tools of tools/docs/requirements.txt (mise.toml)
+      - name: Check links and build (strict)
+        run: mise run docs
       - uses: actions/upload-pages-artifact@v5.0.1
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !github.event.repository.private
         with:

@@ -60,7 +60,7 @@ python3 -m unittest discover -s tools/clean-room && python3 tools/clean-room/wal
 uv run --project crates/ledge-rs-py --no-sync pytest -q crates/ledge-rs-py/tests
 ```
 
-If you change the docs, `zensical build --strict` builds the site into `site/` (`zensical serve` previews it) and `python3 tools/docs/check_links.py` checks links that leave `docs/`. If you change a Python doc comment in `crates/ledge-rs-py/src`, run `crates/ledge-rs-py/tools/sync_stub_docs.py` to copy it into the type stub, which the site reads.
+If you change the docs, `mise run docs` checks the links that leave `docs/` and builds the site into `site/` as CI does; `mise run docs:serve` previews it. If you change a Python doc comment in `crates/ledge-rs-py/src`, run `crates/ledge-rs-py/tools/sync_stub_docs.py` to copy it into the type stub, which the site reads.
 
 If you change a workflow, run `actionlint` (it runs `shellcheck` on the scripts). If you change the chart, run `helm lint deploy/helm/ledge` with the values in `.github/workflows/k8s.yml`'s `chart` job.
 
