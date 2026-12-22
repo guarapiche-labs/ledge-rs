@@ -19,7 +19,7 @@ The steps that need the owner (Gian) when the repository is made public, collect
 
 ## First release (v0.1.0)
 
-Follow [releasing.md](releasing.md): set up crates.io and PyPI trusted publishing and the `pypi` environment, optionally run the release dry run, then merge the release PR that release-please opens. Afterwards, check one artifact of each kind with [verifying-releases.md](verifying-releases.md), and remove `"release-as": "0.1.0"` from `release-please-config.json`.
+Follow [releasing.md](releasing.md): set up crates.io and PyPI trusted publishing and the `pypi` environment, optionally run the release dry run, then merge the release PR that release-please opens. Before merging, check that its `chore: refresh Cargo.lock for the release` commit (if there is one) shows as **Verified**: it is made through `createCommitOnBranch` (#213), and `main` requires signed commits. CI doesn't start by itself on a PR opened with `GITHUB_TOKEN`; push an empty change or re-run it to get checks. Afterwards, check one artifact of each kind with [verifying-releases.md](verifying-releases.md), and remove `"release-as": "0.1.0"` from `release-please-config.json`.
 
 ## Announce
 
