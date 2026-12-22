@@ -4,23 +4,27 @@ The steps that need the owner (Gian) when the repository is made public, collect
 
 ## Before flipping visibility
 
-- [ ] Legal review of the clean-room policy (#69).
-- [ ] Reserve the package names: PyPI `ledge-rs`; crates.io `ledge-rs-core`, `-tables`, `-client`, `-ui`, `-cli`, `-server` (#25).
+- [x] **Legal review of the clean-room policy (#69).** A first review was received on 2026-12-22, and Gian considers the review done. Its engineering findings were implemented: no lakeFS releases at all, a wider and fail-closed wall, a verdict log and the wall lock (#231–#236, #244, #245). Its other recommendations were decided on #69.
+- [ ] **Package names (#25).** On both registries, a name is claimed by the first upload; neither can reserve one.
+  - [x] **PyPI: `ledge-rs-py`.** PyPI refuses `ledge-rs` as too similar to the existing `ledgers` (#248, ADR 0003). The pending trusted publisher (`guarapiche-labs/ledge-rs`, `release.yml`, environment `pypi`) and the GitHub environment `pypi` (tag rule `v*`, Gian as required reviewer) are set up. The first upload at v0.1.0 creates the project.
+  - [ ] **crates.io: `ledge-rs-core`, `-tables`, `-client`, `-ui`, `-cli`, `-server`.** All free on 2026-12-22. Verify the account's email on crates.io now. The names are then claimed by the first publish at v0.1.0, with a short-lived token followed by trusted publishing ([releasing.md](releasing.md), one-time setup). Placeholder crates were rejected: crates.io's policy forbids name squatting, and #25 publishes nothing while private.
 - [x] Code-of-conduct contact: @gfvioli on GitHub (CODE_OF_CONDUCT.md; Gian, 2026-12-22).
-- [ ] Read through README.md, docs/quickstart.md and the per-package READMEs as a newcomer would.
+- [x] **Newcomer read-through** of README.md, docs/index.md, docs/quickstart.md, CONTRIBUTING.md and the package READMEs (2026-12-22). The README's CLI and server commands were run as written against the CLI and server binaries. Fixes are in the read-through PR; follow-ups are #249 (`ledge … | head` panics) and #250 (`--repo` help).
+- [ ] **Code scanning:** dismiss the one open alert as a false positive, *Cleartext logging of sensitive information* at `crates/ledge-rs-cli/src/main.rs:1230`. `trusted_keys` is a count of trusted **public** keys (a `usize`), not key material.
+- [ ] **Session logs and issue history become public too.** Read `docs/sessions/` once. The logs describe the clean-room events of each session (blocked calls, redactions, lock-outs) factually, without quoting any source.
 
 ## Right after (Settings → Code security)
 
 - [ ] **Private vulnerability reporting:** on (SECURITY.md links to it, and CLEAN_ROOM.md sends clean-room breach reports there; it only applies to public repositories).
 - [x] **Secret scanning** and **push protection:** already on (Secret Protection licence).
 - [x] **Dependabot security updates:** already on (version updates are configured in `.github/dependabot.yml`).
-- [x] **Code scanning:** `.github/workflows/codeql.yml` runs while private (Code Security licence). Review open alerts under *Security → Code scanning* before going public.
+- [x] **Code scanning:** `.github/workflows/codeql.yml` runs while private (Code Security licence). Open alerts are reviewed before going public (above).
 - [ ] Branch protection on `main` still requires the CI checks, signed commits and a review.
 - [ ] **Docs site (#71, #229):** Pages already runs privately (*Settings → Pages*: source *GitHub Actions*, visibility *Private*, set while private). Release tags deploy too, so *Settings → Environments → github-pages → Deployment branches and tags* must allow the tag pattern `v*` as well as `main`. When the repository turns public, Pages becomes public: check that <https://guarapiche-labs.github.io/ledge-rs/> redirects to `latest/` and that the version selector lists the versions.
 
 ## First release (v0.1.0)
 
-Follow [releasing.md](releasing.md): set up crates.io and PyPI trusted publishing and the `pypi` environment, optionally run the release dry run, then merge the release PR that release-please opens. Before merging, check that its `chore: refresh Cargo.lock for the release` commit (if there is one) shows as **Verified**: it is made through `createCommitOnBranch` (#213), and `main` requires signed commits. CI doesn't start by itself on a PR opened with `GITHUB_TOKEN`; push an empty change or re-run it to get checks. Afterwards, check one artifact of each kind with [verifying-releases.md](verifying-releases.md), and remove `"release-as": "0.1.0"` from `release-please-config.json`.
+Follow [releasing.md](releasing.md). PyPI's trusted publishing and the `pypi` environment are already set up. The crates have to exist before crates.io's trusted publishing can be configured, so the first crates.io publish uses a short-lived token. Before tagging, decide whether `release.yml`'s crates.io step or a manual publish goes first. Then optionally run the release dry run, then merge the release PR that release-please opens. Before merging, check that its `chore: refresh Cargo.lock for the release` commit (if there is one) shows as **Verified**: it is made through `createCommitOnBranch` (#213), and `main` requires signed commits. CI doesn't start by itself on a PR opened with `GITHUB_TOKEN`; push an empty change or re-run it to get checks. Afterwards, check one artifact of each kind with [verifying-releases.md](verifying-releases.md), and remove `"release-as": "0.1.0"` from `release-please-config.json`.
 
 ## Announce
 

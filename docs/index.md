@@ -59,6 +59,6 @@ ledge-rs is an independent project. It is not affiliated with, endorsed by or sp
 
 ## The clean-room wall
 
-ledge-rs is built only from **public documentation** and the **black-box behavior** of lakeFS releases before 1.87.0. No one working on it, human or AI, reads lakeFS source code, and tooling enforces that. Every design note lists the public sources it came from. See [CLEAN_ROOM.md](https://github.com/guarapiche-labs/ledge-rs/blob/main/CLEAN_ROOM.md) and [ADR 0002](adr/0002-clean-room-wall.md).
+ledge-rs is built only from **public prose documentation**. No one working on it, human or AI, reads lakeFS source code or runs a lakeFS release, of any version, and tooling enforces that. Every design note lists the public sources it came from. See [CLEAN_ROOM.md](https://github.com/guarapiche-labs/ledge-rs/blob/main/CLEAN_ROOM.md) and [ADR 0002](adr/0002-clean-room-wall.md).
 
 *The lakeFS name and logo belong to Treeverse. ledge-rs is an independent project, not affiliated with or endorsed by Treeverse. "lakeFS-compatible" describes behavior only.*
