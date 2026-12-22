@@ -36,5 +36,6 @@ Follow [releasing.md](releasing.md). This release is also what claims the packag
 
 ## Announce
 
-- [ ] Artifact Hub: add the chart repository (`oci://ghcr.io/guarapiche-labs/charts/ledge`).
+- [x] **Artifact Hub:** the chart repository `oci://ghcr.io/guarapiche-labs/charts/ledge` is registered (Gian, 2026-12-22; repository ID `0b42b3e7-9d28-457d-8e5f-f304c8521dd9`). Every release tag pushes the verified-publisher metadata ([`deploy/helm/artifacthub-repo.yml`](https://github.com/guarapiche-labs/ledge-rs/blob/main/deploy/helm/artifacthub-repo.yml), #255).
+- [ ] **After v0.1.0:** the chart and the *Verified publisher* badge appear on Artifact Hub after its next processing run, once the chart package is public.
 - [ ] Share with the first reviewers (Ion, Mack).

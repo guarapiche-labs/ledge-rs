@@ -1,0 +1,8 @@
+# Artifact Hub repository metadata for the `ledge` chart (#255).
+# The publish job in .github/workflows/k8s.yml pushes this file on every
+# release tag to oci://ghcr.io/guarapiche-labs/charts/ledge under the tag
+# `artifacthub.io`, where Artifact Hub reads it to show the chart as from a
+# verified publisher. It lives outside deploy/helm/ledge/ so that
+# `helm package` doesn't put it into the chart.
+# Format: https://github.com/artifacthub/hub/blob/master/docs/metadata/artifacthub-repo.yml
+repositoryID: 0b42b3e7-9d28-457d-8e5f-f304c8521dd9

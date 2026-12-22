@@ -16,6 +16,7 @@ kubeconform = "0.8.0"   # rendered chart vs Kubernetes schemas
 uv = "0.13.7"           # Python bindings, tests, one-off tools (uv run --with …)
 kind = "0.33.0"         # the end-to-end test's Kubernetes cluster (k8s.yml)
 kubectl = "1.37.1"      # the same
+oras = "1.5.0"          # Artifact Hub metadata for the chart (k8s.yml, #255)
 
 # The docs site (#71). Its Python tools (Zensical, mkdocstrings-python) are
 # the `docs` dependency group of crates/ledge-rs-py/pyproject.toml, locked
