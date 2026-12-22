@@ -264,10 +264,25 @@ jobs:
       - uses: jdx/mise-action@v5.6.2
         if: startsWith(github.ref, 'refs/tags/v')
         with:
-          install_args: helm
+          install_args: helm oras
       - name: Push Helm chart (tags only)
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           helm registry login ghcr.io -u "${{ github.actor }}" -p "${{ github.token }}"
           helm package deploy/helm/ledge --version "${GITHUB_REF_NAME#v}" --app-version "${GITHUB_REF_NAME#v}"
           helm push ledge-*.tgz "oci://ghcr.io/${{ github.repository_owner }}/charts"
+      # Artifact Hub reads repository metadata (the verified-publisher ID) from the
+      # chart's own registry repository, under the tag `artifacthub.io` with its
+      # media types (Artifact Hub docs: Helm charts repositories, OCI support).
+      - name: Push Artifact Hub metadata (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        working-directory: deploy/helm
+        env:
+          TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          printf '%s' "$TOKEN" | oras login ghcr.io -u "$ACTOR" --password-stdin
+          oras push "ghcr.io/$OWNER/charts/ledge:artifacthub.io" \
+            --config /dev/null:application/vnd.cncf.artifacthub.config.v1+yaml \
+            artifacthub-repo.yml:application/vnd.cncf.artifacthub.repository-metadata.layer.v1.yaml

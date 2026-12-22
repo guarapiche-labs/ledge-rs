@@ -10,7 +10,7 @@ Releases are cut by [release-please](https://github.com/googleapis/release-pleas
    - `.github/workflows/release.yml`:
      - **crates.io:** `ledge-rs-core`, `-tables`, `-client`, `-ui`, `-cli` and `-server`, packaged, verified and published in dependency order (`cargo publish --workspace`);
      - **PyPI:** `ledge-rs-py` as abi3 wheels for Linux x86_64 and aarch64 (manylinux 2.28), macOS arm64 and x86_64, and Windows x64, plus the sdist;
-   - `.github/workflows/k8s.yml`: the multi-arch image `ghcr.io/guarapiche-labs/ledge-rs:X.Y.Z` (with SBOM and provenance), and the chart `oci://ghcr.io/guarapiche-labs/charts/ledge`.
+   - `.github/workflows/k8s.yml`: the multi-arch image `ghcr.io/guarapiche-labs/ledge-rs:X.Y.Z` (with SBOM and provenance), the chart `oci://ghcr.io/guarapiche-labs/charts/ledge`, and Artifact Hub's repository metadata ([`deploy/helm/artifacthub-repo.yml`](https://github.com/guarapiche-labs/ledge-rs/blob/main/deploy/helm/artifacthub-repo.yml), the verified-publisher ID) under the chart's tag `artifacthub.io`.
 
 Both registries use **trusted publishing**: GitHub's OIDC token, with no API token stored in the repository.
 
