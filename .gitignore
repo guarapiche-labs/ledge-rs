@@ -9,3 +9,6 @@ __pycache__/
 .pytest_cache/
 .DS_Store
 demo-lake/
+
+# the docs site, built by `zensical build` (#71)
+/site/

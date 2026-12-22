@@ -16,3 +16,5 @@ kubeconform = "0.8.0"   # rendered chart vs Kubernetes schemas
 uv = "0.13.7"           # Python bindings, tests, one-off tools (uv run --with …)
 kind = "0.33.0"         # the end-to-end test's Kubernetes cluster (k8s.yml)
 kubectl = "1.37.1"      # the same
+# the docs site (#71): Zensical with mkdocstrings for the Python API, in one environment
+"pipx:zensical" = { version = "0.1.7", uvx_args = "--with mkdocstrings-python==2.0.12" }

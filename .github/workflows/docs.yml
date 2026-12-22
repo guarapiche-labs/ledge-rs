@@ -1,0 +1,65 @@
+# The documentation site (#71): https://guarapiche-labs.github.io/ledge-rs/
+#
+# Every docs change is built (strict: a broken link fails) and its links out
+# of docs/ are checked. Zensical reads the Python API from the type stubs, so
+# nothing is compiled: a run takes seconds. Pushes to main deploy to GitHub
+# Pages once the repository is public (#25), like release.yml; until then the
+# deploy job is skipped. Zensical and mkdocstrings-python come from mise.toml.
+name: Docs
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - zensical.toml
+      - "docs/**"
+      - "crates/ledge-rs-py/python/**"
+      - crates/ledge-rs-py/README.md # included as the Python quick start
+      - crates/ledge-rs-client/README.md # included in the Rust page
+      - tools/docs/**
+      - mise.toml
+      - mise.lock
+      - .github/workflows/docs.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build the docs site
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5.6.2
+        with:
+          install_args: uv pipx:zensical
+      - name: Links that leave docs/
+        run: python3 tools/docs/check_links.py
+      - name: Build (strict)
+        run: zensical build --strict --clean
+      - uses: actions/upload-pages-artifact@v5.0.1
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !github.event.repository.private
+        with:
+          path: site
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !github.event.repository.private
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5.0.1

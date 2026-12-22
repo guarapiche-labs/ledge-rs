@@ -14,7 +14,7 @@ Never overwrite an accepted ADR's body or reset its `Accepted (...)` status back
 
 One file per decision: `NNNN-short-title.md`, numbered in order and never renumbered. Status is one of **Proposed**, **Accepted**, **Superseded by NNNN** or **Rejected**.
 
-Write new ADRs as `- **Status:** Proposed`, with a matching `Proposed` row below. **Don't mark them accepted by hand:** when an approver (repository variable `ADR_APPROVERS`, default `gfvioli`) approves or directly merges the pull request, the [ADR status workflow](../../.github/workflows/adr-accept.yml) changes `Proposed` to `Accepted (date, approver; #PR)`, updates this table, and commits a GitHub-signed commit via GraphQL. The workflow labels every pull request that changes an ADR `adr`; approvals of unlabelled pull requests don't start it.
+Write new ADRs as `- **Status:** Proposed`, with a matching `Proposed` row below. **Don't mark them accepted by hand:** when an approver (repository variable `ADR_APPROVERS`, default `gfvioli`) approves or directly merges the pull request, the [ADR status workflow](https://github.com/guarapiche-labs/ledge-rs/blob/main/.github/workflows/adr-accept.yml) changes `Proposed` to `Accepted (date, approver; #PR)`, updates this table, and commits a GitHub-signed commit via GraphQL. The workflow labels every pull request that changes an ADR `adr`; approvals of unlabelled pull requests don't start it.
 
 | # | Decision | Status |
 | --- | --- | --- |

@@ -6,9 +6,16 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 authors.workspace = true
 keywords.workspace = true
 categories.workspace = true
+
+# docs.rs builds the API reference with every feature (e.g. the S3 and Azure
+# backends), not only the default ones.
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
 async-trait = "0.1"

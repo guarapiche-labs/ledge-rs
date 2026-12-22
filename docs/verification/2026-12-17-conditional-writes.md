@@ -4,7 +4,7 @@
 
 **Setup:**
 - RustFS 1.0.7, `rustfs-linux-x86_64-musl-v1.0.7.zip` from the GitHub release, single node on local disk.
-- boto3 latest, run with [`scripts/verify-conditional-writes.py`](../../scripts/verify-conditional-writes.py).
+- boto3 latest, run with [`scripts/verify-conditional-writes.py`](https://github.com/guarapiche-labs/ledge-rs/blob/main/scripts/verify-conditional-writes.py).
 
 **Results:**
 

@@ -5,7 +5,7 @@ Drafted 2026-10-17 · rebuilt as a Markdown file 2026-12-17
 > **Decisions since this draft (2026-12-17).** These override the text below where they differ:
 >
 > - **License:** dual `MIT OR Apache-2.0`, not Apache-2.0 alone ([ADR 0001](adr/0001-dual-license.md)). rivers has also moved to Apache-2.0, according to its maintainer.
-> - **Clean room:** the rules below are adopted and **enforced by tooling** ([ADR 0002](adr/0002-clean-room-wall.md), [CLEAN_ROOM.md](../CLEAN_ROOM.md)).
+> - **Clean room:** the rules below are adopted and **enforced by tooling** ([ADR 0002](adr/0002-clean-room-wall.md), [CLEAN_ROOM.md](https://github.com/guarapiche-labs/ledge-rs/blob/main/CLEAN_ROOM.md)).
 > - **Names:** the `ledge-rs-*` family: crates `ledge-rs-core`, `ledge-rs-cli` (binary `ledge`) and `ledge-rs-py`; the PyPI wheel is `ledge-rs`, imported as `ledgers` ([ADR 0003](adr/0003-naming.md)).
 > - **Metadata store:** conditional writes were verified against AWS documentation and tested on RustFS. Refs stored in object storage are feasible ([ADR 0004](adr/0004-metadata-in-object-storage.md), proposed).
 > - **MinIO → RustFS:** MinIO's community repository is archived and no longer ships binaries. The test and demo object store becomes RustFS, which is Apache-2.0 ([ADR 0005](adr/0005-test-object-store.md), proposed).

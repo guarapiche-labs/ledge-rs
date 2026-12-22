@@ -2,7 +2,7 @@
 
 One note per module or behavior, written **before** the code. Design notes are **living documents**: update them when the behavior changes, so they always describe the current state. Decisions that need to be recorded as made, with their context at the time, go in an [ADR](../adr/README.md) instead, which is never edited after it is accepted. Copy [TEMPLATE.md](TEMPLATE.md).
 
-The **Sources** section is required. It is how ledge-rs shows that its behavior comes from public documentation and black-box observation, never from lakeFS source (see [CLEAN_ROOM.md](../../CLEAN_ROOM.md)).
+The **Sources** section is required. It is how ledge-rs shows that its behavior comes from public documentation and black-box observation, never from lakeFS source (see [CLEAN_ROOM.md](https://github.com/guarapiche-labs/ledge-rs/blob/main/CLEAN_ROOM.md)).
 
 | # | Note | Status |
 | --- | --- | --- |

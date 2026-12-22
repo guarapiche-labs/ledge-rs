@@ -64,6 +64,7 @@ Read [CLEAN_ROOM.md](CLEAN_ROOM.md) before doing anything else. In short:
      python3 -m unittest discover -s tools/clean-room && python3 -m unittest discover -s tools/adr && python3 -m unittest discover -s tools/guardrails && python3 tools/clean-room/wall.py scan
      uv sync --project crates/ledge-rs-py --extra demo --extra fsspec && uv run --project crates/ledge-rs-py --no-sync pytest -q crates/ledge-rs-py/tests
      ```
+   - **Docs site (#71):** `zensical build --strict --clean` (from `mise.toml`) and `python3 tools/docs/check_links.py`. Links from `docs/` to anything outside it, or to a page the site leaves out (`exclude_docs` in `zensical.toml`), must be absolute GitHub URLs. A changed Python doc comment in `crates/ledge-rs-py/src` needs `crates/ledge-rs-py/tools/sync_stub_docs.py` (a pytest checks the stub).
    - **API changes:** `LEDGE_UPDATE_OPENAPI=1 cargo test -p ledge-rs-server --test openapi` and validate `docs/api/openapi.json` with `openapi-spec-validator`.
    - **Workflows:** validate with `actionlint`, which runs `shellcheck` on every `run:` script (both from `mise.toml`). Don't turn it off with `-shellcheck=`: #216 found CI checks that could never fail that way.
    - **Helm chart / containers:** validate with `helm lint` + `kubeconform` (both from `mise.toml`, mirroring `.github/workflows/k8s.yml`'s `chart` job) and rootless `podman`.

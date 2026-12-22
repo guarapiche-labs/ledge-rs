@@ -9,7 +9,7 @@ Most ledge-rs code is written by AI agents. The lakeFS README warns that Treever
 
 ## Decision
 
-Adopt the rules in [CLEAN_ROOM.md](../../CLEAN_ROOM.md) and **enforce them mechanically**:
+Adopt the rules in [CLEAN_ROOM.md](https://github.com/guarapiche-labs/ledge-rs/blob/main/CLEAN_ROOM.md) and **enforce them mechanically**:
 
 - A single rule engine, `tools/clean-room/wall.py`, written in Python with only the standard library and covered by unit tests. Access rules block routes to lakeFS source; content rules detect lakeFS source text.
 - Thin adapters call the engine, so there is exactly one rule set:

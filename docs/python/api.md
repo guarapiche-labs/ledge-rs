@@ -1,0 +1,97 @@
+# Python API
+
+The `ledgers` package (distribution `ledge-rs` on PyPI). This reference is generated from the package's type stubs, whose docstrings are the Rust doc comments of the bindings; CI checks they stay equal. New to `ledgers`? Start with the [Python quick start](quickstart.md).
+
+## Repository
+
+::: ledgers.Repository
+    options:
+      show_root_heading: false
+      members_order: source
+      filters: ["!^_"]
+      heading_level: 3
+
+## Catalog
+
+::: ledgers.Catalog
+    options:
+      show_root_heading: false
+      members_order: source
+      filters: ["!^_"]
+      heading_level: 3
+
+## Row diffs
+
+`Repository.diff_rows` returns a `RowDiff`; its sides are `Rows`, which pandas, Polars, PyArrow and DuckDB read through the Arrow `PyCapsule` interface.
+
+::: ledgers.RowDiff
+    options:
+      heading_level: 3
+      show_root_heading: true
+
+::: ledgers.Rows
+    options:
+      heading_level: 3
+      show_root_heading: true
+      filters: ["!^_"]
+
+## Errors
+
+Every error is a `LedgeError`. Some are also the matching standard exception, so `except FileNotFoundError:` works. On a server, each one corresponds to a problem `type` on [Errors](../errors.md).
+
+::: ledgers.LedgeError
+    options: {heading_level: 3, show_root_heading: true}
+::: ledgers.NotFoundError
+    options: {heading_level: 3, show_root_heading: true}
+::: ledgers.AlreadyExistsError
+    options: {heading_level: 3, show_root_heading: true}
+::: ledgers.InvalidArgumentError
+    options: {heading_level: 3, show_root_heading: true}
+::: ledgers.ConflictError
+    options: {heading_level: 3, show_root_heading: true}
+::: ledgers.DirtyBranchError
+    options: {heading_level: 3, show_root_heading: true}
+::: ledgers.BranchProtectedError
+    options: {heading_level: 3, show_root_heading: true}
+::: ledgers.NoChangesError
+    options: {heading_level: 3, show_root_heading: true}
+::: ledgers.NothingToMergeError
+    options: {heading_level: 3, show_root_heading: true}
+::: ledgers.ConcurrentUpdateError
+    options: {heading_level: 3, show_root_heading: true}
+::: ledgers.AuthenticationError
+    options: {heading_level: 3, show_root_heading: true}
+::: ledgers.PermissionDeniedError
+    options: {heading_level: 3, show_root_heading: true}
+
+## Return types
+
+Some methods return dicts with a fixed shape, typed as `TypedDict`s in the stubs.
+
+::: ledgers._ledgers.CommitInfo
+    options: {heading_level: 3, show_root_heading: true}
+::: ledgers._ledgers.ObjectStat
+    options: {heading_level: 3, show_root_heading: true}
+::: ledgers._ledgers.ListEntry
+    options: {heading_level: 3, show_root_heading: true}
+::: ledgers._ledgers.FsckReport
+    options: {heading_level: 3, show_root_heading: true}
+::: ledgers._ledgers.FsckProblem
+    options: {heading_level: 3, show_root_heading: true}
+::: ledgers._ledgers.SignatureReport
+    options: {heading_level: 3, show_root_heading: true}
+::: ledgers._ledgers.SignatureProblem
+    options: {heading_level: 3, show_root_heading: true}
+::: ledgers._ledgers.GcReport
+    options: {heading_level: 3, show_root_heading: true}
+
+## `ledge://` paths (fsspec)
+
+`pip install "ledge-rs[fsspec]"` registers the `ledge://` protocol, so pandas, Polars, PyArrow and DuckDB read and write branches directly. See [design 0010](../design/0010-fsspec.md).
+
+::: ledgers.fs
+    options:
+      show_root_heading: false
+      members_order: source
+      filters: ["!^_"]
+      heading_level: 3

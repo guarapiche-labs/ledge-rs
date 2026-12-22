@@ -1,0 +1,163 @@
+# The documentation site (#71): https://guarapiche-labs.github.io/ledge-rs/
+# Built with Zensical from docs/ (`zensical build`, or `zensical serve` to
+# preview), deployed by .github/workflows/docs.yml. Zensical and
+# mkdocstrings-python are pinned in mise.toml.
+[project]
+site_name = "ledge-rs"
+site_description = "Git-style version control for data lakes, written in Rust"
+site_url = "https://guarapiche-labs.github.io/ledge-rs/"
+repo_url = "https://github.com/guarapiche-labs/ledge-rs"
+repo_name = "guarapiche-labs/ledge-rs"
+edit_uri = "edit/main/docs/"
+copyright = "ledge-rs contributors · MIT OR Apache-2.0"
+docs_dir = "docs"
+site_dir = "site"
+
+# Working notes of the project, not documentation: kept in the repository,
+# left out of the site.
+exclude_docs = """
+sessions/
+architecture-review-*.md
+craftsmanship-audit-*.md
+pre-public-audit-*.md
+audit-*.md
+screenshots/
+status.md
+going-public.md
+releasing.md
+"""
+
+nav = [
+  { "Home" = "index.md" },
+  { "Getting started" = [
+    { "Quick start" = "quickstart.md" },
+    { "Python quick start" = "python/quickstart.md" },
+  ] },
+  { "Operations" = [
+    { "Deploying (Kubernetes)" = "deploying.md" },
+    { "Securing the storage" = "securing-storage.md" },
+    { "Backup and restore" = "backup-restore.md" },
+    { "Verifying releases" = "verifying-releases.md" },
+  ] },
+  { "Reference" = [
+    { "Python API" = "python/api.md" },
+    { "Rust crates" = "rust.md" },
+    { "Errors" = "errors.md" },
+  ] },
+  { "Design notes" = [
+    { "Overview" = "design/README.md" },
+    { "0001 Core data model" = "design/0001-core-data-model.md" },
+    { "0002 Service" = "design/0002-service.md" },
+    { "0003 Web UI" = "design/0003-web-ui.md" },
+    { "0004 Storage protection" = "design/0004-storage-protection.md" },
+    { "0005 RBAC" = "design/0005-rbac.md" },
+    { "0006 Filesystem operations" = "design/0006-filesystem-operations.md" },
+    { "0007 fsck" = "design/0007-fsck.md" },
+    { "0008 Path history" = "design/0008-path-history.md" },
+    { "0009 Row diffs" = "design/0009-row-diffs.md" },
+    { "0010 fsspec" = "design/0010-fsspec.md" },
+    { "0011 Zero-copy import" = "design/0011-zero-copy-import.md" },
+    { "0012 Audit log" = "design/0012-audit-log.md" },
+    { "0013 ledge login" = "design/0013-cli-login.md" },
+    { "0014 Request limits" = "design/0014-request-limits.md" },
+  ] },
+  { "Architecture decisions" = [
+    { "Overview" = "adr/README.md" },
+    { "0001 Dual license" = "adr/0001-dual-license.md" },
+    { "0002 Clean-room wall" = "adr/0002-clean-room-wall.md" },
+    { "0003 Naming" = "adr/0003-naming.md" },
+    { "0004 Metadata in object storage" = "adr/0004-metadata-in-object-storage.md" },
+    { "0005 Test object store" = "adr/0005-test-object-store.md" },
+    { "0006 CDLA root certificates" = "adr/0006-cdla-permissive-root-certs.md" },
+    { "0007 RSA advisory" = "adr/0007-rsa-advisory-for-jwt-verification.md" },
+    { "0008 RBAC roles and scopes" = "adr/0008-rbac-roles-and-scopes.md" },
+    { "0009 Signed commits" = "adr/0009-signed-commits.md" },
+    { "0010 Storage format v1" = "adr/0010-storage-format-v1.md" },
+  ] },
+  { "Project" = [
+    { "Verification reports" = [
+      { "Conditional writes (S3)" = "verification/2026-12-17-conditional-writes.md" },
+      { "Conditional writes (Azure)" = "verification/2026-12-18-azure-conditional-writes.md" },
+      { "Core prototype" = "verification/2026-12-17-core-prototype.md" },
+      { "Load test (local)" = "verification/2026-12-19-load-test-local.md" },
+    ] },
+    { "Original scope (2026-10)" = "scope.md" },
+  ] },
+]
+
+[project.theme]
+language = "en"
+logo = "assets/logo.svg"
+favicon = "assets/logo.svg"
+features = [
+  "content.action.edit",
+  "content.code.copy",
+  "content.tabs.link",
+  "navigation.footer",
+  "navigation.indexes",
+  "navigation.instant",
+  "navigation.path",
+  "navigation.sections",
+  "navigation.top",
+  "navigation.tracking",
+  "search.highlight",
+  "toc.follow",
+]
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+primary = "black"
+accent = "deep orange"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to light mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+primary = "black"
+accent = "deep orange"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to dark mode"
+
+[project.markdown_extensions]
+abbr = {}
+admonition = {}
+attr_list = {}
+def_list = {}
+footnotes = {}
+md_in_html = {}
+tables = {}
+toc.permalink = true
+# GitHub-style anchors (`## A / B` -> `#a--b`): the docs are written on GitHub, so
+# their in-page links use its slugs.
+toc.slugify = { object = "pymdownx.slugs.slugify", kwds = { case = "lower" } }
+pymdownx.details = {}
+pymdownx.highlight.anchor_linenums = true
+pymdownx.inlinehilite = {}
+pymdownx.magiclink = {}
+pymdownx.superfences = {}
+pymdownx.tabbed.alternate_style = true
+pymdownx.tasklist.custom_checkbox = true
+# `--8<-- "crates/…/README.md"`: the crate READMEs are the single source of
+# the Python and Rust client guides.
+pymdownx.snippets.base_path = ["."]
+pymdownx.snippets.check_paths = true
+
+# The Python API reference, read statically from the type stubs: no Rust
+# build (tools/sync_stub_docs.py keeps their docstrings equal to the Rust
+# doc comments).
+[project.plugins.mkdocstrings.handlers.python]
+paths = ["crates/ledge-rs-py/python"]
+
+[project.plugins.mkdocstrings.handlers.python.options]
+docstring_style = "google"
+show_source = false
+show_bases = true
+show_signature_annotations = true
+separate_signature = true
+signature_crossrefs = true
+heading_level = 2
+merge_init_into_class = true
+show_symbol_type_heading = true
+show_symbol_type_toc = true
