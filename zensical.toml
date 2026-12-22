@@ -125,6 +125,14 @@ accent = "deep orange"
 toggle.icon = "lucide/moon"
 toggle.name = "Switch to dark mode"
 
+# Versioned docs (#229): tools/docs/build_versions.py builds dev (main) and
+# each release X.Y into its own directory, with mike's versions.json; the
+# theme's version selector reads it (`latest` is the default version).
+[project.extra.version]
+provider = "mike"
+default = "latest"
+alias = true
+
 [project.markdown_extensions]
 abbr = {}
 admonition = {}
