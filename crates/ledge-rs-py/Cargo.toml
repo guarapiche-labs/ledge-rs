@@ -10,7 +10,7 @@ homepage.workspace = true
 authors.workspace = true
 keywords.workspace = true
 categories.workspace = true
-publish = false # shipped to PyPI as the `ledge-rs` wheel, not to crates.io
+publish = false # shipped to PyPI as the `ledge-rs-py` wheel, not to crates.io
 
 [lib]
 name = "_ledgers"

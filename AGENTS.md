@@ -87,7 +87,7 @@ Read [CLEAN_ROOM.md](CLEAN_ROOM.md) before doing anything else. In short:
 - `crates/ledge-rs-cli`: the `ledge` binary, a thin layer over `Repo` (embedded or remote).
 - `crates/ledge-rs-ui`: server-rendered Web UI (`maud`) and read-only SQL engine (DataFusion, feature `sql`).
 - `crates/ledge-rs-tables`: tabular files as Arrow and multiset row-level diffs (shared by UI, CLI and Python).
-- `crates/ledge-rs-py`: PyO3 bindings, published to PyPI as `ledge-rs` and imported as `ledgers` (plus `ledge://` `fsspec`).
+- `crates/ledge-rs-py`: PyO3 bindings, published to PyPI as `ledge-rs-py` and imported as `ledgers` (plus `ledge://` `fsspec`).
 - `docs/status.md`: concise live state, decisions and roadmap pointers.
 - `docs/architecture-review-2026-12.md`: architectural audit tracker and `v0.1` execution waves.
 - `docs/adr/`: architecture decision records. `docs/design/`: living design notes. `docs/verification/`: protocol and benchmark findings. `docs/sessions/`: archived session logs.

@@ -21,7 +21,7 @@ changes, as everywhere in ledge.
 
 The filesystem is registered for the ``ledge`` protocol through the
 ``fsspec.specs`` entry point. It needs the ``fsspec`` extra:
-``pip install "ledge-rs[fsspec]"``.
+``pip install "ledge-rs-py[fsspec]"``.
 """
 
 from __future__ import annotations

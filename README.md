@@ -49,7 +49,7 @@ The full policy, including what is allowed, what is forbidden and what to do if 
 | `crates/ledge-rs-server` | The `ledge-server` HTTP service |
 | `crates/ledge-rs-client` | HTTP client; implements the same `Repo` interface as the core |
 | `crates/ledge-rs-tables` | Tabular files (CSV, TSV, Parquet, JSON lines) as Arrow, and row-level diffs |
-| `crates/ledge-rs-py` | Python bindings (PyO3 + maturin), published to PyPI as `ledge-rs`, imported as `ledgers` |
+| `crates/ledge-rs-py` | Python bindings (PyO3 + maturin), published to PyPI as `ledge-rs-py`, imported as `ledgers` |
 | `docs/scope.md` | Project scope and milestone plan |
 | `docs/adr/` | Architecture decision records |
 | `docs/design/` | Design notes, each citing the public sources it was built from |

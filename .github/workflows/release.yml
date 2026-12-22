@@ -1,5 +1,5 @@
 # Release artifacts (#21) for a vX.Y.Z tag: the Rust crates on crates.io and
-# the `ledge-rs` wheels on PyPI, both through trusted publishing (OIDC; no
+# the `ledge-rs-py` wheels on PyPI, both through trusted publishing (OIDC; no
 # tokens stored). The image and the chart are published by k8s.yml.
 #
 # Publishing only happens for a tag on a public repository (#25). A manual

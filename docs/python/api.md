@@ -1,6 +1,6 @@
 # Python API
 
-The `ledgers` package (distribution `ledge-rs` on PyPI). This reference is generated from the package's type stubs, whose docstrings are the Rust doc comments of the bindings; CI checks they stay equal. New to `ledgers`? Start with the [Python quick start](quickstart.md).
+The `ledgers` package (distribution `ledge-rs-py` on PyPI). This reference is generated from the package's type stubs, whose docstrings are the Rust doc comments of the bindings; CI checks they stay equal. New to `ledgers`? Start with the [Python quick start](quickstart.md).
 
 ## Repository
 
@@ -87,7 +87,7 @@ Some methods return dicts with a fixed shape, typed as `TypedDict`s in the stubs
 
 ## `ledge://` paths (fsspec)
 
-`pip install "ledge-rs[fsspec]"` registers the `ledge://` protocol, so pandas, Polars, PyArrow and DuckDB read and write branches directly. See [design 0010](../design/0010-fsspec.md).
+`pip install "ledge-rs-py[fsspec]"` registers the `ledge://` protocol, so pandas, Polars, PyArrow and DuckDB read and write branches directly. See [design 0010](../design/0010-fsspec.md).
 
 ::: ledgers.fs
     options:

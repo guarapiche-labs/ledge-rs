@@ -5,7 +5,7 @@
 ## Install
 
 ```sh
-pip install "ledge-rs[fsspec]"     # once published (#25); the extras: fsspec, demo
+pip install "ledge-rs-py[fsspec]"     # once published (#25); the extras: fsspec, demo
 ```
 
 Until the first release, build it from a checkout (needs Rust and [uv](https://docs.astral.sh/uv/)):

@@ -267,7 +267,7 @@ wheels = [
 ]
 
 [[package]]
-name = "ledge-rs"
+name = "ledge-rs-py"
 source = { editable = "." }
 
 [package.optional-dependencies]
