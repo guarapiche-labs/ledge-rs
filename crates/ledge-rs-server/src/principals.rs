@@ -453,7 +453,7 @@ impl PrincipalStore {
     }
 
     /// The principal owning `id` if `secret` matches. Argon2 runs on a
-    /// blocking thread, a few at a time (see [`ARGON2_SLOTS`]).
+    /// blocking thread, a few at a time (at most one per CPU).
     pub async fn verify(&self, id: &str, secret: &str) -> Result<Option<ServicePrincipal>, Error> {
         if validate_key_id(id).is_err() {
             return Ok(None);

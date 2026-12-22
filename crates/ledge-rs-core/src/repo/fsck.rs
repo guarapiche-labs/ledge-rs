@@ -176,7 +176,7 @@ impl Repository {
     /// Objects that refs referenced when the run started may be deleted
     /// legitimately while it runs (a branch deleted, then GC). So a run that
     /// finds problems while the refs move is repeated on the new refs, up to
-    /// [`MAX_RUNS`] times; only problems found with stable refs are certain.
+    /// `MAX_RUNS` (5) times; only problems found with stable refs are certain.
     pub async fn fsck(&self, opts: &FsckOptions) -> Result<FsckReport> {
         let mut rescanned = false;
         for _ in 1..MAX_RUNS {
