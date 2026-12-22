@@ -1,6 +1,6 @@
 # Web UI
 
-- **Status:** Implemented (v0, read-only). Layout v1: accepted as proposed (2026-12-19), with the file-view query and SQL Studio change (2026-12-20); PRs 1 (frame), 2 (files and file view), 3 (Compare) and 4 (SQL Studio) implemented, PR 5 pending
+- **Status:** Implemented (v0, read-only). Layout v1: accepted as proposed (2026-12-19), with the file-view query and SQL Studio change (2026-12-20); implemented (PRs 1–5)
 - **Date:** 2026-12-18 (layout v1: 2026-12-19)
 - **Crates:** `ledge-rs-ui` (new), `ledge-rs-server` (`/ui`, sessions), `ledge-rs-cli` (`ledge ui`)
 
@@ -21,7 +21,7 @@ Requirements from the project owner: as much Rust as possible, and a look inspir
 | Path | Shows |
 | --- | --- |
 | `/` | repositories, default branch, last commit |
-| `/r/{repo}` | branches (protected, uncommitted count, head), tags, "Compare" per branch |
+| `/r/{repo}` | branches (protected, uncommitted count, head, how each relates to the default branch, "Compare"), recent activity on the default branch, tags, settings |
 | `/r/{repo}/tree?ref&path[&after]` | the directory tree on the left; one directory level at a ref on the right (pages of 200), with the commit that last changed each file |
 | `/r/{repo}/blob?ref&path[&q]` | the tree, a metadata strip with **when the file was last committed**, the recent **versions**, and for a tabular file an editable query whose result is the preview (text otherwise) |
 | `/r/{repo}/history?ref&path` | **versions of one file**: each commit (in the last 200) that changed it, with age, author and size, plus "Query" at that version and "Diff vs previous". This compares pipeline runs. |
@@ -150,7 +150,10 @@ Five PRs, each usable on its own:
    - Columns come from a few bytes of each file, not the whole file: the first 64 KiB of a CSV, TSV or JSON-lines file (its complete lines; types inferred from them), or a Parquet file's footer (one ranged read of 64 KiB, a second one for footers up to 4 MiB). This is done for the first 100 tables, eight at a time. A file whose columns can't be read says so; the query reports real errors.
    - The query box (shared with the file view) carries the ref as a free-text field and grows with the query; below the result, the files the query read show when they were last committed.
    - screenshot: [SQL Studio](mockups/ui-layout/img/v1-pr4-sql.png);
-5. the overview with ahead/behind.
+5. the overview with ahead/behind. **Done:**
+   - Branches come default first, then by most recent change, each with its head, last commit, and how it relates to the default branch: *up to date*, *merged* (its head is in the default branch's history through a merge), or `n ↑ m ↓`, counted on first-parent chains from where the branch meets the default branch's chain. The default branch's history is searched to 200 first-parent commits (800 through merges), and counts are computed for the 50 most recently changed branches.
+   - A side column: recent activity on the default branch, tags, and the repository's default branch and protected patterns.
+   - screenshot: [overview](mockups/ui-layout/img/v1-pr5-overview.png).
 
 ## Alternatives considered
 
