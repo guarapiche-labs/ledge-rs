@@ -55,7 +55,7 @@ Read [CLEAN_ROOM.md](CLEAN_ROOM.md) before doing anything else. In short:
    - Dependencies must be permissively licensed (`cargo deny check` enforces `deny.toml`; widening it requires an ADR).
    - Reproduce every bug in a regression test before fixing it, and stress concurrency/race tests across multiple seeds in both debug and release modes.
 7. **Verify locally before spending CI minutes (#114).**
-   - **Tools come from mise.** `mise install` in the repository root installs the pinned versions in [`mise.toml`](mise.toml): `actionlint`, `shellcheck`, `cargo-deny`, `helm`, `kubeconform`, `uv`. Rust is pinned by `rust-toolchain.toml`. A new tool in this workflow goes into `mise.toml` with an exact version, not a one-off download.
+   - **Tools come from mise, locally and in CI.** [`mise.toml`](mise.toml) pins `actionlint`, `shellcheck`, `cargo-deny`, `helm`, `kubeconform`, `uv`, `kind` and `kubectl`, and [`mise.lock`](mise.lock) holds their download URLs and checksums for Linux and macOS. `mise install` sets them up locally. The workflows install the same versions with `jdx/mise-action`, so a version is administered in one place. Rust is pinned by `rust-toolchain.toml`. To add or bump a tool, edit `mise.toml`, run `mise lock --platform linux-x64,linux-arm64,macos-arm64,macos-x64`, and commit both files. Don't add `setup-*` actions or one-off downloads for these tools.
    - Run all checks locally (using `-j 4` on 14 GB machines so DataFusion/Arrow builds stay memory-safe) and push a finished branch **once**:
      ```sh
      cargo fmt --all && cargo clippy -j 4 --workspace --all-targets --all-features --locked -- -D warnings

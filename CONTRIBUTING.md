@@ -41,7 +41,7 @@ ledge-rs will never be relicensed under a source-available or non-open-source li
 ## Development setup
 
 - **Rust:** stable, through [rustup](https://rustup.rs) (`rust-toolchain.toml` selects it). DataFusion and Arrow are large: on machines with 16 GB of RAM or less, build with `-j 4`.
-- **Other tools:** [mise](https://mise.jdx.dev). `mise install` in the repository root installs the versions pinned in `mise.toml`: `uv`, `cargo-deny`, `actionlint` and `shellcheck` (workflows), `helm` and `kubeconform` (the chart). You can also install them another way, at the same versions.
+- **Other tools:** [mise](https://mise.jdx.dev). `mise install` in the repository root installs the versions pinned in `mise.toml` (checksums in `mise.lock`): `uv`, `cargo-deny`, `actionlint` and `shellcheck` (workflows), `helm` and `kubeconform` (the chart), `kind` and `kubectl` (the end-to-end test). CI installs the same versions from the same files. You can also install them another way, at the same versions.
 - **Python bindings** (`crates/ledge-rs-py`): [uv](https://docs.astral.sh/uv/). `uv sync --project crates/ledge-rs-py --extra demo --extra fsspec` builds the extension module into a virtual environment.
 - **Object stores for tests:** most tests use in-memory and local stores. The S3 and Azure suites run against RustFS and Azurite in containers (`podman` or Docker) and are skipped when their environment variables are not set; see `.github/workflows/ci.yml`.
 

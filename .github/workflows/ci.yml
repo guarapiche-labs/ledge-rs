@@ -78,8 +78,17 @@ jobs:
           code=$(git diff --name-only "$BASE" "$HEAD" | awk '/^docs\/api\// || !(/^docs\// || /\.md$/)')
           if [ -n "$code" ]; then echo "code=true"; else echo "code=false"; fi >> "$GITHUB_OUTPUT"
           echo "non-docs changes:"; echo "${code:-  (none)}"
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      # Tools and their versions come from mise.toml and mise.lock (#221).
+      - uses: jdx/mise-action@v5.6.2
         if: steps.changes.outputs.code == 'true'
+        with:
+          install_args: cargo-deny actionlint shellcheck
+      - name: Licenses and advisories (cargo deny)
+        if: steps.changes.outputs.code == 'true'
+        run: cargo deny --all-features check
+      - name: Workflows (actionlint, with shellcheck)
+        if: steps.changes.outputs.code == 'true'
+        run: actionlint
 
   build:
     # One job, so the workspace and its dependencies (DataFusion) compile once.
@@ -116,7 +125,9 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: jdx/mise-action@v5.6.2
+        with:
+          install_args: uv
       # Object stores start in the background while fmt and clippy run.
       - name: Start RustFS (static binary, no Docker)
         env:
