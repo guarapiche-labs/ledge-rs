@@ -12,6 +12,8 @@ ledge-rs is written without ever looking at lakeFS source code. Read [CLEAN_ROOM
 
 AI-assisted contributions are welcome. The same rules apply to the tools you use. If you use an agent harness without a clean-room adapter, you are responsible for keeping lakeFS source out of its context.
 
+The wall's own files (`tools/clean-room/`, `tools/guardrails/`, the harness adapters in `.pi/`, `.claude/` and `.agents/`, `.githooks/`, `CLEAN_ROOM.md` and `.github/CODEOWNERS`) are **locked against AI agents**: the harness hooks and the git hooks refuse an agent's change to them unless a maintainer has unlocked the wall with a signed override (CLEAN_ROOM.md, "Changing the wall"). If you change them, make the edit yourself; your own commits aren't affected.
+
 ## 2. Developer Certificate of Origin
 
 ledge-rs uses the [Developer Certificate of Origin 1.1](https://developercertificate.org/) instead of a CLA. You keep your copyright. By signing off, you certify that you wrote the change, or otherwise have the right to submit it, under the project's licenses.
@@ -57,6 +59,7 @@ cargo clippy -j 4 --workspace --all-targets --all-features --locked -- -D warnin
 cargo test -j 4 --workspace --all-features --locked
 cargo deny check
 python3 -m unittest discover -s tools/clean-room && python3 tools/clean-room/wall.py scan
+python3 -m unittest discover -s tools/adr && python3 -m unittest discover -s tools/guardrails && python3 -m unittest discover -s tools/brand
 uv run --project crates/ledge-rs-py --no-sync pytest -q crates/ledge-rs-py/tests
 ```
 

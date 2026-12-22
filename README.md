@@ -81,7 +81,7 @@ ledge merge run-42 main                      # exit code 3 on conflict, 4 if mai
 ledge log --oneline
 ledge log main -- out/part-0.parquet         # only the commits that changed a path (or a directory)
 ledge ls main out                            # one directory; -R for every path below it
-ledge cp -r run-43 out archive/42            # copies, moves (mv) and rm -r never copy bytes
+ledge cp -r run-42 out archive/42            # copies, moves (mv) and rm -r never copy bytes
 ```
 
 Run the service (design in [docs/design/0002](docs/design/0002-service.md)):
@@ -112,7 +112,8 @@ The design and its measurements are in [docs/design/0001](docs/design/0001-core-
 ## Development
 
 ```sh
-./scripts/install-hooks.sh           # once: clean-room + DCO git hooks
+mise install                         # once: uv, cargo-deny, actionlint, … at the pinned versions (mise.toml)
+./scripts/install-hooks.sh           # once: clean-room wall, wall lock and DCO git hooks
 cargo test --workspace               # Rust
 cargo clippy --workspace --all-targets -- -D warnings
 cargo deny check                     # license policy: permissive dependencies only
