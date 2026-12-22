@@ -128,7 +128,7 @@ ledge ships under Apache-2.0 with DCO sign-off and no CLA, and is written from p
 
 **Proposed rules**
 
-> **Since tightened** (2026-12-22, #231): no lakeFS release of any version is run, and the API reference page is not used. [CLEAN_ROOM.md](../CLEAN_ROOM.md) has the current rules.
+> **Since tightened** (2026-12-22, #231): no lakeFS release of any version is run, and the API reference page is not used. [CLEAN_ROOM.md](https://github.com/guarapiche-labs/ledge-rs/blob/main/CLEAN_ROOM.md) has the current rules.
 
 1. Work only from the public docs, the published API reference, and the observed behavior of a lakeFS release from before 1.87.0, run as a black box.
 2. Nobody on the project reads lakeFS source at 1.87.0 or later.
