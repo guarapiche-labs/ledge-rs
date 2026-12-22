@@ -172,6 +172,7 @@ MUST_ALLOW_EXPANDED = [
     "https://github.com/delta-io/delta-rs/tree/main/crates/{L}",
     "error strings compatible with {L}",
     "from {T}/{L} we take only the ideas",
+    "closes GraphQL file and blob queries against {T}/{L} in the wall",
 ]
 
 
