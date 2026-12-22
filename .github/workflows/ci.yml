@@ -132,6 +132,11 @@ jobs:
             --blobHost 127.0.0.1 --blobPort 10000 --location /tmp/azurite > /tmp/azurite.log 2>&1 &
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --all-features --locked
+      # The lean CLI (no web UI, no row diffs: no DataFusion, Arrow, axum; #150)
+      - name: Lean CLI (--no-default-features)
+        run: |
+          cargo clippy -p ledge-rs-cli --no-default-features --all-targets --locked
+          cargo test -p ledge-rs-cli --no-default-features --locked --test cli
       # the test suite checks docs/api/openapi.json is current; this checks it is valid
       - name: OpenAPI document is valid
         run: pipx run --spec openapi-spec-validator openapi-spec-validator docs/api/openapi.json

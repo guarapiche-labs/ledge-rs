@@ -23,7 +23,7 @@ Update the status checkboxes and PR links below as items land.
 | `AR-06` | Core | Two-tier hot-branch merge contention fix: per-branch local FIFO queue + group-merge commit chaining into one CAS | P2 | M | [#135](https://github.com/guarapiche-labs/ledge-rs/issues/135) | `v0.2` | - [ ] Todo |
 | `AR-07` | Core, Server | Stream `Store::list_meta` in `gc`/`fsck` and add paginated `Repo::list` / `Repo::diff` for 10M+ object lakes | P2 | M | [#149](https://github.com/guarapiche-labs/ledge-rs/issues/149) | `v0.2` | - [ ] Todo |
 | `AR-08` | Core, UI, Compat | Pull `object_store::ObjectStore` branch adapter and ranged Parquet DataFusion reads forward from `v0.3` to `v0.2` | P2 | M | [#55](https://github.com/guarapiche-labs/ledge-rs/issues/55), [#51](https://github.com/guarapiche-labs/ledge-rs/issues/51) | `v0.2` | - [x] Moved to `v0.2` |
-| `AR-09` | CLI | Feature-gate `ui` (DataFusion) and `tables` (Arrow/Parquet) in `ledge-rs-cli` for optional lean CLI builds | P2 | S | [#150](https://github.com/guarapiche-labs/ledge-rs/issues/150) | `v0.2` | - [ ] Todo |
+| `AR-09` | CLI | Feature-gate `ui` (DataFusion) and `tables` (Arrow/Parquet) in `ledge-rs-cli` for optional lean CLI builds | P2 | S | [#150](https://github.com/guarapiche-labs/ledge-rs/issues/150) | `v0.1` (pulled forward by Gian, 2026-12-22) | - [ ] In review |
 | `AR-10` | Core | Freeze `FORMAT = 1` contract ([ADR 0010](adr/0010-storage-format-v1.md)), add golden compatibility fixtures, remove prototype banner | P1 | S | [#154](https://github.com/guarapiche-labs/ledge-rs/issues/154) | `v0.1` | - [x] Done ([#157](https://github.com/guarapiche-labs/ledge-rs/pull/157), [#171](https://github.com/guarapiche-labs/ledge-rs/pull/171)) |
 
 ### Open Design Draft Refinements

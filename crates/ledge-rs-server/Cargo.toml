@@ -26,7 +26,7 @@ futures = "0.3"
 getrandom = "0.4"
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
 ledge-rs-core = { workspace = true, features = ["s3", "azure"] }
-ledge-rs-ui.workspace = true
+ledge-rs-ui = { workspace = true, features = ["sql"] }
 maud = "0.28"
 metrics = "0.25"
 metrics-exporter-prometheus = { version = "0.19", default-features = false }

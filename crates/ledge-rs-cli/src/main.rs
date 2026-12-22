@@ -404,6 +404,7 @@ fn matches_path(spec: &str, path: &str) -> bool {
 
 /// `diff --rows`: each changed file, and for tables its removed (`-`) and
 /// added (`+`) rows. Files that can't be compared as tables say why.
+#[cfg(feature = "tables")]
 async fn print_row_diffs(
     json_out: bool,
     r: &dyn Repo,
@@ -559,13 +560,24 @@ async fn open_repo(cli: &Cli, create: Option<&str>) -> Result<Arc<dyn Repo>, Fai
     Ok(Arc::new(r))
 }
 
+/// What a command needs that this build left out (#150).
+#[cfg(any(not(feature = "ui"), not(feature = "tables")))]
+fn not_built(what: &str, feature: &str) -> Failure {
+    Failure::Other(format!(
+        "{what} is not in this build of ledge: rebuild with the `{feature}` feature \
+         (it is on by default; `cargo install ledge-rs-cli` includes it)"
+    ))
+}
+
 /// The UI's view of `--repo`: a single repository, or a catalog.
+#[cfg(feature = "ui")]
 #[derive(Debug)]
 struct SingleRepo {
     name: String,
     repo: Arc<dyn Repo>,
 }
 
+#[cfg(feature = "ui")]
 #[async_trait::async_trait]
 impl ledge_rs_ui::RepoSource for SingleRepo {
     async fn repos(&self) -> ledge_rs_core::Result<Vec<String>> {
@@ -604,6 +616,7 @@ fn signing_options(cli: &Cli) -> Result<RepoOptions, Failure> {
     })
 }
 
+#[cfg(feature = "ui")]
 async fn serve_ui(cli: &Cli, listen: std::net::SocketAddr) -> Result<(), Failure> {
     let (store, prefix) = store_for(&cli.repo)?;
     let opts = RepoOptions {
@@ -903,7 +916,13 @@ async fn audit_cmd(cli: &Cli, server: Option<&str>, action: &AuditAction) -> Res
 #[allow(clippy::too_many_lines)] // one arm per subcommand
 async fn run(cli: Cli) -> Result<(), Failure> {
     if let Cmd::Ui { listen } = &cli.cmd {
+        #[cfg(feature = "ui")]
         return serve_ui(&cli, *listen).await;
+        #[cfg(not(feature = "ui"))]
+        {
+            let _ = listen;
+            return Err(not_built("`ledge ui`", "ui"));
+        }
     }
     if let Cmd::Access { server, action } = &cli.cmd {
         return access(&cli, server.as_deref(), action).await;
@@ -1243,11 +1262,18 @@ async fn run(cli: Cli) -> Result<(), Failure> {
             if !paths.is_empty() {
                 changes.retain(|c| paths.iter().any(|p| matches_path(p, &c.path)));
             }
+            #[cfg(not(feature = "tables"))]
+            if rows {
+                return Err(not_built("`ledge diff --rows`", "tables"));
+            }
+            #[cfg(feature = "tables")]
             if rows {
                 print_row_diffs(json_out, &*r, &left, &right, &changes).await?;
             } else {
                 print_changes(json_out, &changes);
             }
+            #[cfg(not(feature = "tables"))]
+            print_changes(json_out, &changes);
         }
         Cmd::Merge {
             source,
