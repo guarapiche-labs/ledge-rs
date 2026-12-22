@@ -64,7 +64,7 @@ Read [CLEAN_ROOM.md](CLEAN_ROOM.md) before doing anything else. In short:
      uv sync --project crates/ledge-rs-py --extra demo --extra fsspec && uv run --project crates/ledge-rs-py --no-sync pytest -q crates/ledge-rs-py/tests
      ```
    - **API changes:** `LEDGE_UPDATE_OPENAPI=1 cargo test -p ledge-rs-server --test openapi` and validate `docs/api/openapi.json` with `openapi-spec-validator`.
-   - **Workflows:** validate with `actionlint -shellcheck=`. If it isn't installed, download the release binary (`gh release download -R rhysd/actionlint`).
+   - **Workflows:** validate with `actionlint`, **with shellcheck** (it runs it when `shellcheck` is on `PATH`, e.g. `mise use shellcheck`). Don't turn it off with `-shellcheck=`: #216 found CI checks that could never fail that way. If `actionlint` isn't installed, download the release binary (`gh release download -R rhysd/actionlint`).
    - **Helm chart / containers:** validate with `helm lint` + `kubeconform` (mirroring `.github/workflows/k8s.yml`'s `chart` job; `gh release download v0.8.0 -R yannh/kubeconform`) and rootless `podman`.
    - **After any merge to `main`, re-check open PRs for conflicts** (`gh pr list --json number,mergeable`). Rebase (`git fetch origin && git agent rebase origin/main`), re-run the checks, `git agent-push --force-with-lease`, and update the SHA permalinks in the PR body.
 8. **Invariants that are easy to break.**
