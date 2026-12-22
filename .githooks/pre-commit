@@ -1,3 +1,8 @@
 #!/bin/sh
+# Wall lock: an agent commit that changes the wall needs Gian's signed override
+# (CLEAN_ROOM.md, "Changing the wall").
 # Clean-room wall: refuse to commit files that link to or contain lakeFS source.
-exec python3 "$(git rev-parse --show-toplevel)/tools/clean-room/wall.py" scan --staged
+set -e
+root="$(git rev-parse --show-toplevel)"
+python3 "$root/tools/clean-room/lock.py" check-staged
+exec python3 "$root/tools/clean-room/wall.py" scan --staged

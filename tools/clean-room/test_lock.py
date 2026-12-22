@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -221,6 +222,31 @@ class Unlock(Sandbox):
         self.assertIn("interactive terminal", p.stderr)
         self.assertFalse(lock.overrides_dir().exists())
 
+    def run_at_terminal(self):
+        script = shutil.which("script")
+        if not script or sys.platform != "linux":
+            self.skipTest("needs util-linux script(1) to allocate a pseudo-terminal")
+        cmd = shlex.join([sys.executable, LOCK, "unlock", "--for", "30m", "--reason", "x", "--key", str(self.key)])
+        p = subprocess.run([script, "-qec", cmd, "/dev/null"], capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, env={**os.environ})
+        return p.returncode, p.stdout + p.stderr
+
+    def test_works_at_a_real_terminal(self):
+        # Regression: opening /dev/tty in "r+" text mode fails on every terminal
+        # (not seekable), so unlock refused even in Gian's own shell.
+        code, out = self.run_at_terminal()
+        self.assertNotIn("interactive terminal", out)
+        self.assertIn("no trust anchor", out)  # got past the terminal check
+        self.assertNotEqual(code, 0)
+        self.assertFalse(lock.overrides_dir().exists())
+
+    def test_refuses_a_key_without_passphrase_at_a_terminal(self):
+        self.write_anchor()
+        code, out = self.run_at_terminal()
+        self.assertIn("without a passphrase", out)
+        self.assertNotEqual(code, 0)
+        self.assertFalse(lock.overrides_dir().exists())
+
     def test_duration_limits(self):
         self.assertEqual(lock._duration("30m"), 1800)
         self.assertEqual(lock._duration("8h"), 8 * 3600)
@@ -287,6 +313,78 @@ class StagedCommits(Sandbox):
         self.assertEqual(self.check(agent=False).returncode, 0)
         self.git("rm", "-q", "--cached", "CLEAN_ROOM.md")
         self.assertEqual(self.check(agent=True).returncode, 0)
+
+
+class Wiring(Sandbox):
+    """Every harness and the pre-commit hook call the lock, and fail closed.
+
+    Sandboxed, so a real override in the developer's own state can't unlock these tests.
+    """
+
+    BAD = "cp /tmp/x tools/clean-room/wall.py"
+
+    def sh(self, command, payload, env=None):
+        return subprocess.run(["/bin/sh", "-c", command], input=json.dumps(payload), capture_output=True,
+                              text=True, cwd=REPO, env=env or {**os.environ, "CLAUDE_PROJECT_DIR": str(REPO)})
+
+    def test_claude_code(self):
+        hooks = json.loads((REPO / ".claude" / "settings.json").read_text())["hooks"]["PreToolUse"][0]["hooks"]
+        (cmd,) = [h["command"] for h in hooks if "lock.py" in h["command"]]
+        payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": self.BAD},
+                   "cwd": str(REPO)}
+        self.assertEqual(self.sh(cmd, payload).returncode, 2)
+        payload["tool_input"] = {"command": "ls"}
+        self.assertEqual(self.sh(cmd, payload).returncode, 0)
+        no_python = {"PATH": "/nonexistent", "CLAUDE_PROJECT_DIR": str(REPO)}
+        self.assertEqual(self.sh(cmd, payload, env=no_python).returncode, 2)
+
+    def test_antigravity(self):
+        cfg = json.loads((REPO / ".agents" / "hooks.json").read_text())["ledge-rs-wall-lock"]
+        cmd = cfg["PreToolUse"][0]["hooks"][0]["command"]
+        payload = {"hookEventName": "PreToolUse", "cwd": str(REPO),
+                   "toolCall": {"name": "run_command", "args": {"CommandLine": self.BAD}}}
+        self.assertEqual(json.loads(self.sh(cmd, payload).stdout)["decision"], "deny")
+        no_python = self.sh(cmd, payload, env={"PATH": "/nonexistent"})
+        self.assertEqual((no_python.returncode, json.loads(no_python.stdout)["decision"]), (0, "deny"))
+
+    def test_pi_extension_runs_both_engines(self):
+        # Regression: the extension once looked up wall.py for both engines, so the lock never ran.
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        d = Path(tempfile.mkdtemp(prefix="pi-ext-"))
+        strip = ("const fs=require('fs'); const m=require('node:module');"
+                 "if(!m.stripTypeScriptTypes) process.exit(3);"
+                 f"fs.writeFileSync('{d}/ext.mjs', m.stripTypeScriptTypes(fs.readFileSync(process.argv[1],'utf8')));")
+        p = subprocess.run([node, "--no-warnings", "-e", strip, str(REPO / ".pi" / "extensions" / "clean-room-wall.ts")],
+                           capture_output=True, text=True)
+        if p.returncode == 3:
+            self.skipTest("this node can't strip TypeScript types")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        (d / "run.mjs").write_text("""import ext from "./ext.mjs";
+const h = {}; ext({ on: (n, f) => { h[n] = f; } });
+const ctx = { cwd: process.env.REPO, hasUI: false, sessionManager: { getSessionId: () => "s" } };
+const out = [];
+for (const command of JSON.parse(process.env.CMDS)) {
+  const r = await h.tool_call({ toolName: "bash", input: { command } }, ctx);
+  out.push(r ? r.reason.split("\\n")[1].trim().split("]")[0] + "]" : "allowed");
+}
+console.log(JSON.stringify(out));
+""")
+        tmp = Path(tempfile.mkdtemp(prefix="pi-state-"))
+        cmds = ["ls", self.BAD, "echo wall-canary:" + "4242"]
+        env = {**os.environ, "REPO": str(REPO), "CMDS": json.dumps(cmds), "LEDGE_CLEAN_ROOM_LOG": "off",
+               "XDG_STATE_HOME": str(tmp / "state"), "XDG_CONFIG_HOME": str(tmp / "config")}
+        p = subprocess.run([node, str(d / "run.mjs")], capture_output=True, text=True, env=env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(json.loads(p.stdout), ["allowed", "- [clean-room-wall-lock]", "- [wall-canary]"])
+
+    def test_pi_and_pre_commit(self):
+        ext = (REPO / ".pi" / "extensions" / "clean-room-wall.ts").read_text()
+        self.assertIn('join("tools", "clean-room", "lock.py")', ext)
+        self.assertIn('runEngine(lockEngine, "check-tool"', ext)
+        hook = (REPO / ".githooks" / "pre-commit").read_text()
+        self.assertIn("lock.py\" check-staged", hook)
 
 
 if __name__ == "__main__":

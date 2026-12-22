@@ -504,10 +504,14 @@ def cmd_unlock(argv: list[str]) -> int:
     seconds = _duration(args.duration)
 
     try:
-        tty = open("/dev/tty", "r+", encoding="utf-8")  # noqa: SIM115 - handed to ssh-keygen
-    except OSError:
-        print("unlock: this is a human-only action and needs an interactive terminal", file=sys.stderr)
+        # A raw read-write descriptor: Python's "r+" text mode needs a seekable file,
+        # which a terminal isn't. Text goes out through a write-only wrapper, and
+        # ssh-keygen gets the same descriptor (read-write) for its passphrase prompt.
+        tty_fd = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
+    except OSError as e:
+        print(f"unlock: this is a human-only action and needs an interactive terminal ({e})", file=sys.stderr)
         return 1
+    tty = os.fdopen(tty_fd, "w", encoding="utf-8")
     with tty:
         anchor = anchor_path()
         if not anchor.is_file():
