@@ -55,6 +55,7 @@ Read [CLEAN_ROOM.md](CLEAN_ROOM.md) before doing anything else. In short:
    - Dependencies must be permissively licensed (`cargo deny check` enforces `deny.toml`; widening it requires an ADR).
    - Reproduce every bug in a regression test before fixing it, and stress concurrency/race tests across multiple seeds in both debug and release modes.
 7. **Verify locally before spending CI minutes (#114).**
+   - **Tools come from mise.** `mise install` in the repository root installs the pinned versions in [`mise.toml`](mise.toml): `actionlint`, `shellcheck`, `cargo-deny`, `helm`, `kubeconform`, `uv`. Rust is pinned by `rust-toolchain.toml`. A new tool in this workflow goes into `mise.toml` with an exact version, not a one-off download.
    - Run all checks locally (using `-j 4` on 14 GB machines so DataFusion/Arrow builds stay memory-safe) and push a finished branch **once**:
      ```sh
      cargo fmt --all && cargo clippy -j 4 --workspace --all-targets --all-features --locked -- -D warnings
@@ -64,8 +65,8 @@ Read [CLEAN_ROOM.md](CLEAN_ROOM.md) before doing anything else. In short:
      uv sync --project crates/ledge-rs-py --extra demo --extra fsspec && uv run --project crates/ledge-rs-py --no-sync pytest -q crates/ledge-rs-py/tests
      ```
    - **API changes:** `LEDGE_UPDATE_OPENAPI=1 cargo test -p ledge-rs-server --test openapi` and validate `docs/api/openapi.json` with `openapi-spec-validator`.
-   - **Workflows:** validate with `actionlint`, **with shellcheck** (it runs it when `shellcheck` is on `PATH`, e.g. `mise use shellcheck`). Don't turn it off with `-shellcheck=`: #216 found CI checks that could never fail that way. If `actionlint` isn't installed, download the release binary (`gh release download -R rhysd/actionlint`).
-   - **Helm chart / containers:** validate with `helm lint` + `kubeconform` (mirroring `.github/workflows/k8s.yml`'s `chart` job; `gh release download v0.8.0 -R yannh/kubeconform`) and rootless `podman`.
+   - **Workflows:** validate with `actionlint`, which runs `shellcheck` on every `run:` script (both from `mise.toml`). Don't turn it off with `-shellcheck=`: #216 found CI checks that could never fail that way.
+   - **Helm chart / containers:** validate with `helm lint` + `kubeconform` (both from `mise.toml`, mirroring `.github/workflows/k8s.yml`'s `chart` job) and rootless `podman`.
    - **After any merge to `main`, re-check open PRs for conflicts** (`gh pr list --json number,mergeable`). Rebase (`git fetch origin && git agent rebase origin/main`), re-run the checks, `git agent-push --force-with-lease`, and update the SHA permalinks in the PR body.
 8. **Invariants that are easy to break.**
    - **Storage format:** `FORMAT = 1` is frozen ([ADR 0010](docs/adr/0010-storage-format-v1.md)). If `format_v1` tests fail, the change breaks existing repositories: it needs `format = 2` and an ADR. **Never regenerate the golden fixture to make a test pass.**

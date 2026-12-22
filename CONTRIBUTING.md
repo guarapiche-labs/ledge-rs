@@ -41,6 +41,7 @@ ledge-rs will never be relicensed under a source-available or non-open-source li
 ## Development setup
 
 - **Rust:** stable, through [rustup](https://rustup.rs) (`rust-toolchain.toml` selects it). DataFusion and Arrow are large: on machines with 16 GB of RAM or less, build with `-j 4`.
+- **Other tools:** [mise](https://mise.jdx.dev). `mise install` in the repository root installs the versions pinned in `mise.toml`: `uv`, `cargo-deny`, `actionlint` and `shellcheck` (workflows), `helm` and `kubeconform` (the chart). You can also install them another way, at the same versions.
 - **Python bindings** (`crates/ledge-rs-py`): [uv](https://docs.astral.sh/uv/). `uv sync --project crates/ledge-rs-py --extra demo --extra fsspec` builds the extension module into a virtual environment.
 - **Object stores for tests:** most tests use in-memory and local stores. The S3 and Azure suites run against RustFS and Azurite in containers (`podman` or Docker) and are skipped when their environment variables are not set; see `.github/workflows/ci.yml`.
 
@@ -58,6 +59,8 @@ cargo deny check
 python3 -m unittest discover -s tools/clean-room && python3 tools/clean-room/wall.py scan
 uv run --project crates/ledge-rs-py --no-sync pytest -q crates/ledge-rs-py/tests
 ```
+
+If you change a workflow, run `actionlint` (it runs `shellcheck` on the scripts). If you change the chart, run `helm lint deploy/helm/ledge` with the values in `.github/workflows/k8s.yml`'s `chart` job.
 
 If you change the HTTP API, regenerate the OpenAPI snapshot with `LEDGE_UPDATE_OPENAPI=1 cargo test -p ledge-rs-server --test openapi`.
 
