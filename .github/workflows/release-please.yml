@@ -35,18 +35,21 @@ jobs:
         if: ${{ steps.rp.outputs.pr }}
         uses: actions/checkout@v7
         with:
-          ref: ${{ fromJSON(steps.rp.outputs.pr).headBranchName }}
+          ref: ${{ steps.rp.outputs.pr && fromJSON(steps.rp.outputs.pr).headBranchName || '' }}
           persist-credentials: false
       # The commit is created through GraphQL createCommitOnBranch, not
       # `git push`: GitHub signs it (Verified), which main's
       # required_signatures needs, and the DCO sign-off goes in the body
       # (#213, as in adr-accept.yml). The base64 Cargo.lock (~170 KB) is
       # over the 128 KiB limit for one argument, so jq reads it from a file.
+      # `fromJSON('')` is an invalid template, and GitHub evaluated this step's
+      # env even with the step skipped. Without a release PR, `pr` is empty, so
+      # both uses are guarded; otherwise every run without a PR fails (#257).
       - name: Refresh Cargo.lock on the release PR
         if: ${{ steps.rp.outputs.pr }}
         env:
           GH_TOKEN: ${{ github.token }}
-          BRANCH: ${{ fromJSON(steps.rp.outputs.pr).headBranchName }}
+          BRANCH: ${{ steps.rp.outputs.pr && fromJSON(steps.rp.outputs.pr).headBranchName || '' }}
           SIGNOFF: "github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
         run: |
           cargo update --workspace
