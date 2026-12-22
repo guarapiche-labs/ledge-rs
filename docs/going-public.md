@@ -11,7 +11,7 @@ The steps that need the owner (Gian) when the repository is made public, collect
 - [x] Code-of-conduct contact: @gfvioli on GitHub (CODE_OF_CONDUCT.md; Gian, 2026-12-22).
 - [x] **Newcomer read-through** of README.md, docs/index.md, docs/quickstart.md, CONTRIBUTING.md and the package READMEs (2026-12-22). The README's CLI and server commands were run as written against the CLI and server binaries. Fixes are in the read-through PR; follow-ups are #249 (`ledge … | head` panics) and #250 (`--repo` help).
 - [x] **Code scanning:** the one alert was dismissed as a false positive (Gian, 2026-12-22): *Cleartext logging of sensitive information* at `crates/ledge-rs-cli/src/main.rs:1230` flagged `trusted_keys`, a count of trusted **public** keys (a `usize`), not key material. No open alerts remain.
-- [ ] **Session logs and issue history become public too.** Read `docs/sessions/` once. The logs describe the clean-room events of each session (blocked calls, redactions, lock-outs) factually, without quoting any source.
+- [x] **Session logs.** Sessions 2–8 stay published: checked on 2026-12-22, they contain no secrets, personal data or clean-room incidents. From session 9 on, logs are kept privately and `docs/sessions/` is gitignored, because only the maintainer's own sessions were ever logged ([docs/sessions/README.md](https://github.com/guarapiche-labs/ledge-rs/blob/main/docs/sessions/README.md)). The issue and pull request history becomes public as it is.
 
 ## Right after (Settings → Code security)
 

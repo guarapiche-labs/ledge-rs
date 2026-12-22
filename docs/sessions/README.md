@@ -2,6 +2,8 @@
 
 Historical development logs moved out of [`docs/status.md`](../status.md) (#151) so live status stays concise and conflict-free. Ongoing work is tracked in [GitHub Issues and Pull Requests](https://github.com/guarapiche-labs/ledge-rs/issues).
 
+**No new logs since going public.** The logs below cover sessions 2–8, written before the repository went public. They only ever recorded the maintainer's own sessions with AI agents; collaborators' sessions were never here. A public log would therefore be an incomplete record. From session 9 (2026-12-22, the going-public session) on, session logs are kept privately by the maintainer, together with the session transcripts and the clean-room verdict log ([CLEAN_ROOM.md](https://github.com/guarapiche-labs/ledge-rs/blob/main/CLEAN_ROOM.md), "Evidence"). `.gitignore` keeps them out of the repository. The public record of the work is the issues and pull requests, which every contributor uses.
+
 | Date | Session | Highlights |
 | --- | --- | --- |
 | 2026-12-18 | [Session 2](2026-12-18-session-2.md) | Multi-repo `Catalog` & Python marimo demo, server-rendered Web UI + DataFusion SQL, storage protection & RBAC (ADR 0008), OpenAPI 3.1, cargo-chef CI caching, ADR auto-accept |

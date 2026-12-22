@@ -4,7 +4,7 @@ You are working on **ledge-rs**, a clean-room Rust reimplementation of Git-style
 
 **Start every session by:**
 1. Reading [CLEAN_ROOM.md](CLEAN_ROOM.md) and confirming the clean-room wall is active in your harness: run `echo wall-canary:HHMM` with the current time in place of `HHMM`. The wall must block it (CLEAN_ROOM.md, "Evidence"). If it doesn't, stop and tell the human.
-2. Reading [docs/status.md](docs/status.md) (current state, key decisions, roadmap), [docs/architecture-review-2026-12.md](docs/architecture-review-2026-12.md) (active remediation waves), and the **Handover** section of the latest log in [docs/sessions/](docs/sessions/README.md).
+2. Reading [docs/status.md](docs/status.md) (current state, key decisions, roadmap), [docs/architecture-review-2026-12.md](docs/architecture-review-2026-12.md) (active remediation waves), and the **Handover** section of the latest session log in `docs/sessions/`. Since going public, new logs are kept locally and gitignored ([docs/sessions/README.md](docs/sessions/README.md)). On a machine without them, use `docs/status.md`, the open issues and the open pull requests instead.
 3. Checking every open pull request for unanswered review comments (including inline comments).
 
 ## Rule zero: the clean-room wall
@@ -91,6 +91,6 @@ Read [CLEAN_ROOM.md](CLEAN_ROOM.md) before doing anything else. In short:
 - `crates/ledge-rs-py`: PyO3 bindings, published to PyPI as `ledge-rs` and imported as `ledgers` (plus `ledge://` `fsspec`).
 - `docs/status.md`: concise live state, decisions and roadmap pointers.
 - `docs/architecture-review-2026-12.md`: architectural audit tracker and `v0.1` execution waves.
-- `docs/adr/`: architecture decision records. `docs/design/`: living design notes. `docs/verification/`: protocol and benchmark findings. `docs/sessions/`: archived session logs.
+- `docs/adr/`: architecture decision records. `docs/design/`: living design notes. `docs/verification/`: protocol and benchmark findings. `docs/sessions/`: session logs (sessions 2–8 published; later ones local and gitignored).
 - `docs/releasing.md`, `docs/verifying-releases.md`, `docs/going-public.md`: the release pipeline, how users verify artifacts, and Gian's checklist for going public.
 - `crates/ledge-rs-core/tests/fixtures/format-v1/`: the golden `FORMAT = 1` repository (never regenerate; see 8.).
