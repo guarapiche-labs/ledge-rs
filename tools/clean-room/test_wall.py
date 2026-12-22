@@ -56,7 +56,6 @@ MUST_BLOCK = [
 
 MUST_ALLOW = [
     "https://docs.lakefs.io/concepts/architecture/",
-    "https://docs.lakefs.io/reference/api.html",
     "https://lakefs.io/blog/",
     "https://github.com/treeverse/lakeFS",
     "https://github.com/treeverse/lakeFS/pull/10536",
@@ -65,16 +64,115 @@ MUST_ALLOW = [
     "https://raw.githubusercontent.com/treeverse/lakeFS/master/LICENSE",
     "gh api repos/treeverse/lakeFS/releases/latest",
     "gh api repos/treeverse/lakeFS/readme",
-    "docker run --rm -p 8000:8000 treeverse/lakefs:1.86.0 run --quickstart",
-    "uv pip install lakefs-spec",
     "cargo add deltalake-lakefs",
     "git clone https://github.com/delta-io/delta-rs",
     "ledge is lakeFS-compatible",
     "pip install lakefsx",
-    "docker run treeverse/lakefs:1.86.0 run --quickstart",
-    "docker run treeverse/lakefs:1.8.2",
-    "curl -LO https://github.com/treeverse/lakeFS/releases/download/v1.86.0/lakeFS_1.86.0_Linux_x86_64.tar.gz",
     "crates/ledge-rs-server/openapi.yaml",
+]
+
+# Newer fixtures use placeholders, so neither this file nor the agent editing it
+# spells a blocked string (the wall checks every tool call, including edits to
+# this file). {T} is the upstream organisation, {L} the product name, and {RID}
+# a GitHub API path by numeric repository ID.
+_PLACEHOLDERS = {"{T}": "tree" + "verse", "{L}": "lake" + "fs", "{RID}": "repositories/" + "123456"}
+
+
+def expand(text):
+    for key, value in _PLACEHOLDERS.items():
+        text = text.replace(key, value)
+    return text
+
+
+# Gian, 2026-12-22 (#231): no lakeFS release of any version is used, plus the
+# bypasses an external review of the wall found.
+MUST_BLOCK_EXPANDED = [
+    # container images, any version, tag, digest or registry
+    "docker run --rm -p 8000:8000 {T}/{L}:1.86.0 run --quickstart",
+    "docker run {T}/{L}:1.8.2",
+    "docker run docker.io/{T}/{L}:1.86.0",
+    "docker pull docker.io/{T}/{L}:latest",
+    "podman pull ghcr.io/{T}/{L}",
+    "docker run {T}/{L}:master",
+    "docker run {T}/{L}:2",
+    "docker pull {T}/{L}@sha256:0123abcd",
+    "docker run {T}/{L}-enterprise:1.0.0",
+    "kind load docker-image {T}/{L}",
+    "services:\n  lake:\n    image: {T}/{L}\n",
+    "FROM {T}/{L}:1.80.0\n",
+    # release binaries, archives, charts and packages
+    "curl -LO https://github.com/{T}/{L}/releases/download/v1.86.0/{L}_1.86.0_Linux_x86_64.tar.gz",
+    "curl -LO https://github.com/{T}/{L}/releases/latest/download/checksums.txt",
+    "gh release download v1.86.0 -R {T}/{L}",
+    "gh api repos/{T}/{L}/releases/assets/123",
+    "tar xzf {L}_1.80.0_linux_amd64.tar.gz",
+    "helm repo add {L} https://charts.{L}.io",
+    "helm install demo {L}/{L}",
+    "brew install {L}",
+    # GitHub diffs, patches, GraphQL and API routes
+    "curl https://github.com/{T}/{L}/pull/10536.diff",
+    "curl https://github.com/{T}/{L}/pull/10536.patch",
+    "curl https://patch-diff.githubusercontent.com/raw/{T}/{L}/pull/10536.diff",
+    "gh pr diff 10536 --repo https://github.com/{T}/{L}",
+    "gh pr checkout 10536 -R {T}/{L}",
+    "gh pr view 10536 -R {T}/{L} --json files",
+    "gh pr view 10536 --json commits,files -R {T}/{L}",
+    "gh api graphql -f query='{ repository(owner:\"{T}\", name:\"{L}\") { object(expression:\"master:x\") { ... on Blob { text } } } }'",
+    "curl -H 'Accept: application/vnd.github.v3.diff' https://api.github.com/repos/{T}/{L}/pulls/10536",
+    "curl https://api.github.com/{RID}/contents/README.md",
+    "git archive --remote=https://github.com/{T}/{L}.git HEAD",
+    # forks and sibling repositories
+    "git clone https://github.com/someuser/{L}",
+    "https://github.com/{T}/{L}-samples/blob/main/x.py",
+    "https://raw.githubusercontent.com/someuser/{L}/main/x.go",
+    # disguises
+    "curl https://raw.githubusercontent.com/{T}/lake%46S/master/x.go",
+    "git \\\nclone https://github.com/{T}/{L}",
+    "git clone https://github.com/tree'verse'/{L}",
+    # client packages and wrappers that install them
+    "uv pip install {L}-spec",
+    "pip install {L}-enterprise-sdk",
+    "uvx --from {L} python -c 1",
+    "conda install -c conda-forge {L}-sdk",
+    "npx @{T}/{L}-client",
+    "curl https://pypi.org/pypi/{L}-sdk/json",
+    "curl https://files.pythonhosted.org/packages/ab/cd/{L}_sdk-1.0.0.tar.gz",
+    "curl https://cdn.jsdelivr.net/gh/{T}/{L}@master/README.md",
+    "curl -O https://{T}-clients-us-east.s3.amazonaws.com/hadoop/x.jar",
+    "mvn dependency:get -Dartifact=io.{L}:hadoop-{L}-assembly:0.2.4",
+    ".venv/lib/python3.12/site-packages/{L}_spec/__init__.py",
+    # generated reference docs
+    "https://docs.{L}.io/reference/api.html",
+    "https://docs.{L}.io/latest/reference/api/",
+    "https://pydocs-sdk.{L}.io/",
+    # looking inside a binary
+    "strings ./{L} | grep -i commit",
+    "objdump -d /usr/local/bin/{L}",
+    "go tool objdump ./{L}",
+]
+
+MUST_ALLOW_EXPANDED = [
+    # citing the upstream repository in prose or by issue number
+    "See {T}/{L} issue #10536",
+    "gh issue view 9760 -R {T}/{L}",
+    "https://github.com/{T}/{L}/pull/10536",
+    "https://github.com/{T}/{L}/releases/tag/v1.87.0",
+    "gh api repos/{T}/{L}/pulls/10536",
+    # the two files we may read, in their usual URL forms
+    "https://github.com/{T}/{L}/blob/master/LICENSE?raw=true",
+    "https://github.com/{T}/{L}/blob/master/README.md?plain=1",
+    "https://raw.githubusercontent.com/{T}/{L}/refs/heads/master/LICENSE",
+    # prose docs
+    "https://docs.{L}.io/understand/model/",
+    # our own work
+    "gh pr diff 12",
+    "git fetch origin compat/{L}-rest-54",
+    "helm install ledge deploy/helm/ledge",
+    "podman run ghcr.io/guarapiche-labs/ledge-rs:0.1.0",
+    "https://github.com/delta-io/delta-rs/tree/main/crates/{L}",
+    "error strings compatible with {L}",
+    "from {T}/{L} we take only the ideas",
+    "closes GraphQL file and blob queries against {T}/{L} in the wall",
 ]
 
 
@@ -88,6 +186,24 @@ class WallRules(unittest.TestCase):
         for text in MUST_ALLOW:
             with self.subTest(text=text):
                 self.assertEqual(wall.find(text), [], f"should allow: {text}")
+
+    def test_blocks_expanded(self):
+        for fixture in MUST_BLOCK_EXPANDED:
+            with self.subTest(fixture=fixture):
+                self.assertTrue(wall.find(expand(fixture)), f"should block: {fixture}")
+
+    def test_every_blocked_fixture_names_a_known_name(self):
+        # find() skips its normalized pass when no such name appears; a rule
+        # that can match without one needs _NAMES widened first.
+        for text in MUST_BLOCK + [expand(f) for f in MUST_BLOCK_EXPANDED]:
+            with self.subTest(text=text):
+                self.assertTrue(wall._NAMES.search(wall._normalized(text)))
+
+    def test_allows_expanded(self):
+        for fixture in MUST_ALLOW_EXPANDED:
+            with self.subTest(fixture=fixture):
+                hits = [h.rule.id for h in wall.find(expand(fixture))]
+                self.assertEqual(hits, [], f"should allow: {fixture}")
 
 
 def run(cmd, payload):

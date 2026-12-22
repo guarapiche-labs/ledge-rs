@@ -116,7 +116,7 @@ A failed run never touches main; its branch stays for inspection.
 
 **Out of scope for milestone 1:** S3 gateway, REST API, auth and RBAC, hooks, garbage collection, Delta tables.
 
-**After it:** milestone 2 is a minimal S3 gateway, driven by what delta-rs needs to write a Delta table on a branch. Milestone 3 is a fixed REST subset, checked by running the same calls against a lakeFS release from before 1.87.0 and comparing responses.
+**After it:** milestone 2 is a minimal S3 gateway, driven by what delta-rs needs to write a Delta table on a branch. Milestone 3 is a fixed REST subset. (Originally to be checked against a lakeFS release from before 1.87.0; since 2026-12-22 no lakeFS release is run, see #54.)
 
 ## License, governance and clean-room rules
 
@@ -127,6 +127,8 @@ ledge ships under Apache-2.0 with DCO sign-off and no CLA, and is written from p
 **Why the rules matter.** The lakeFS README states that Treeverse considers sharing its source code with an AI agent a license violation and reserves the right to pursue legal action against parties who do it. That text sits in the README's Apache 2.0 licensing paragraph, so how it applies after the license change is unclear. Whatever its legal weight, a CV project that invites that dispute defeats its purpose.
 
 **Proposed rules**
+
+> **Since tightened** (2026-12-22, #231): no lakeFS release of any version is run, and the API reference page is not used. [CLEAN_ROOM.md](https://github.com/guarapiche-labs/ledge-rs/blob/main/CLEAN_ROOM.md) has the current rules.
 
 1. Work only from the public docs, the published API reference, and the observed behavior of a lakeFS release from before 1.87.0, run as a black box.
 2. Nobody on the project reads lakeFS source at 1.87.0 or later.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The clean-room wall: one rule engine, many adapters.
 
-ledge-rs is written from public documentation and black-box behavior only.
+ledge-rs is written from public prose documentation only.
 This engine decides whether an action would let lakeFS *source code* cross
 into the project, in either direction:
 
@@ -35,6 +35,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import unquote
 
 # The two spellings of the upstream repository path, case-insensitive.
 _REPO = r"treeverse/lakefs"
@@ -56,11 +57,26 @@ def _r(p: str) -> re.Pattern[str]:
     return re.compile(p, re.IGNORECASE)
 
 
+# Any GitHub repository whose name contains "lakefs": the upstream repository,
+# its forks and sibling repositories, and third-party wrappers that bundle a
+# Treeverse client (CLEAN_ROOM.md). Our own repositories never use the name.
+_ANY_REPO = r"[\w.-]+/[\w.-]*lakefs[\w.-]*"
+
 # Public, non-source pages on GitHub that the project cites on purpose.
 _ALLOWED_GITHUB_FILES = (
-    _r(rf"(https?://)?(www\.)?github\.com/{_REPO}/(blob|raw)/[^/\s]+/(LICENSE|README\.md)(#[\w-]*)?/?"),
-    _r(rf"(https?://)?raw\.githubusercontent\.com/{_REPO}/[^/\s]+/(LICENSE|README\.md)"),
+    _r(
+        rf"(https?://)?(www\.)?github\.com/{_REPO}/(blob|raw)/(refs/heads/)?[^/\s?#]+/(LICENSE|README\.md)"
+        r"(\?(raw=true|plain=1))?(#[\w-]*)?/?"
+    ),
+    _r(rf"(https?://)?raw\.githubusercontent\.com/{_REPO}/(refs/heads/)?[^/\s?#]+/(LICENSE|README\.md)"),
 )
+
+# The first argument after a command and its flags (e.g. `strings -a ./x`).
+_FIRST_ARG = r"\s+(-\S+\s+)*"
+
+# Query syntax that reads files or blobs (object(...), expression:, `... on Blob`),
+# so prose that merely mentions the API and blobs is not blocked.
+_GQL_SYNTAX = r"(\bobject\s*\(|\bexpression\s*:|\bon\s+(Blob|Tree)\b|\bfiles\s*[({])"
 
 RULES: tuple[Rule, ...] = (
     # ---- access: GitHub views of the source tree -------------------------
@@ -68,9 +84,9 @@ RULES: tuple[Rule, ...] = (
         "github-source-view",
         "access",
         _r(
-            rf"github\.com/{_REPO}/"
+            rf"github\.com/{_ANY_REPO}/"
             r"(tree|blob|raw|blame|commits?|compare|archive|zipball|tarball|find|search|"
-            r"pull/\d+/(files|commits|changes))\b"
+            r"pull/\d+(/(files|commits|changes)|\.(diff|patch)))\b"
         ),
         "GitHub page that shows lakeFS source or diffs",
         _ALLOWED_GITHUB_FILES,
@@ -78,36 +94,69 @@ RULES: tuple[Rule, ...] = (
     Rule(
         "github-raw",
         "access",
-        _r(rf"raw\.githubusercontent\.com/{_REPO}/"),
-        "raw lakeFS source file",
+        _r(rf"(raw|patch-diff)\.githubusercontent\.com/(raw/)?{_ANY_REPO}/"),
+        "raw lakeFS source file, diff or patch",
         _ALLOWED_GITHUB_FILES,
     ),
     Rule(
         "github-codeload",
         "access",
-        _r(rf"codeload\.github\.com/{_REPO}"),
+        _r(rf"codeload\.github\.com/{_ANY_REPO}"),
         "lakeFS source archive download",
     ),
     Rule(
         "github-api-source",
         "access",
         _r(
-            rf"(^|[\s/'\"=])repos/{_REPO}/"
+            rf"(^|[\s/'\"=])(repos/{_ANY_REPO}|repositories/\d+)/"
             r"(contents|git/|tarball|zipball|commits|compare|pulls/\d+/(files|commits))"
         ),
         "GitHub API call that returns lakeFS source or diffs",
     ),
     Rule(
+        "github-api-diff-media",
+        "access",
+        _r(
+            r"application/vnd\.github[\w.+-]*\.(diff|patch|raw)\b[^\n]*lakefs"
+            r"|lakefs[^\n]*application/vnd\.github[\w.+-]*\.(diff|patch|raw)\b"
+        ),
+        "GitHub API request for a lakeFS diff, patch or raw file",
+    ),
+    Rule(
+        "github-graphql-source",
+        "access",
+        _r(
+            rf"graphql[\s\S]{{0,400}}?lakefs[\s\S]{{0,400}}?{_GQL_SYNTAX}"
+            rf"|graphql[\s\S]{{0,400}}?{_GQL_SYNTAX}[\s\S]{{0,400}}?lakefs"
+        ),
+        "GitHub GraphQL query for lakeFS files or diffs",
+    ),
+    Rule(
         "git-clone",
         "access",
-        _r(rf"\bgit\b[^\n|;&]*\b(clone|fetch|pull|submodule|subtree|remote\s+add)\b[^\n|;&]*{_REPO}"),
-        "cloning or fetching the lakeFS repository",
+        _r(
+            r"\bgit\b[^\n|;&]*\b(clone|fetch|pull|submodule|subtree|archive|remote\s+(add|set-url))\b[^\n|;&]*"
+            rf"({_REPO}|[\w.-]+\.\w+[:/]{_ANY_REPO})"
+        ),
+        "cloning, fetching or archiving the lakeFS repository or a fork",
     ),
     Rule(
         "gh-cli-source",
         "access",
-        _r(rf"\bgh\s+(repo\s+(clone|fork|sync)|search\s+code|browse)\b[^\n|;&]*{_REPO}"),
-        "gh CLI command that fetches or searches lakeFS source",
+        _r(
+            r"\bgh\s+(repo\s+(clone|fork|sync)|search\s+code|browse|pr\s+(diff|checkout)|release\s+download)\b"
+            rf"[^\n|;&]*{_ANY_REPO}"
+        ),
+        "gh CLI command that fetches lakeFS source, diffs or release assets",
+    ),
+    Rule(
+        "gh-pr-files",
+        "access",
+        _r(
+            rf"\bgh\s+pr\s+view\b[^\n|;&]*--json[=\s][^\n|;&]*\b(files|commits)\b[^\n|;&]*{_ANY_REPO}"
+            rf"|\bgh\s+pr\s+view\b[^\n|;&]*{_ANY_REPO}[^\n|;&]*--json[=\s][^\n|;&]*\b(files|commits)\b"
+        ),
+        "gh CLI listing the files or commits of a lakeFS pull request",
     ),
     Rule(
         "gh-search-code-owner",
@@ -142,34 +191,54 @@ RULES: tuple[Rule, ...] = (
         _r(
             r"(sourcegraph\.com|grep\.app|github1s\.com|githubbox\.com|uithub\.com|"
             r"gitingest\.com|deepwiki\.com|codesandbox\.io/p/github|gitee\.com|"
-            r"gitlab\.com|bitbucket\.org|codeberg\.org)\S*treeverse"
+            r"gitlab\.com|bitbucket\.org|codeberg\.org)\S*(treeverse|lakefs)"
         ),
         "mirror, code search or AI summary of lakeFS source",
     ),
-    # ---- access: published client packages (their source is lakeFS code) -
+    # ---- access: client packages (their source is lakeFS code) ------------
+    # lakefs-spec is third-party, but it installs the Treeverse Python SDK.
     Rule(
         "client-package-install",
         "access",
         _r(
-            r"\b(pip3?\s+(download|install)|uv\s+(pip\s+install|add|run\s+--with)|poetry\s+add|"
-            r"pipx\s+install|pdm\s+add|npm\s+(i|install|pack)|yarn\s+add|pnpm\s+add)\b"
-            r"[^\n|;&]*(?<![\w-])(lakefs|lakefs[-_]sdk|lakefs[-_]client|@treeverse/[\w-]+)(?![\w-])"
+            r"\b(pip3?\s+(download|install|wheel)|uv\s+(pip\s+install|add|run\s+--with|tool\s+(install|run))|uvx|"
+            r"poetry\s+add|pipx\s+(install|run)|pdm\s+add|(conda|mamba|micromamba)\s+install|"
+            r"npm\s+(i|install|pack|exec)|npx|yarn\s+(add|dlx)|pnpm\s+(add|dlx)|bunx|bun\s+add|"
+            r"brew\s+(install|fetch|tap))\b"
+            r"[^\n|;&]*(?<![\w-])(lakefs|lakefs[-_](sdk|client|spec|enterprise[-_]sdk)|@?treeverse/[\w-]+)(?![\w-])"
         ),
-        "installing a lakeFS client package whose source is lakeFS code",
+        "installing a lakeFS client package, or a wrapper that installs one",
+    ),
+    Rule(
+        "client-package-download",
+        "access",
+        _r(
+            r"(pypi\.org/(pypi|simple|project)|files\.pythonhosted\.org|registry\.npmjs\.org|registry\.yarnpkg\.com|"
+            r"unpkg\.com|cdn\.jsdelivr\.net/(npm|gh)|esm\.sh|repo1?\.maven\.org|repo\.maven\.apache\.org|"
+            r"javadoc\.io|anaconda\.org)\S*(lakefs|treeverse)"
+            r"|treeverse-clients[\w.-]*\.amazonaws\.com"
+        ),
+        "downloading a lakeFS client package or its docs from a registry or CDN",
     ),
     Rule(
         "client-package-path",
         "access",
-        _r(r"site-packages/(lakefs|lakefs_sdk|lakefs_client)(/|\b)|node_modules/@treeverse/"),
+        _r(
+            r"site-packages/(lakefs|lakefs_sdk|lakefs_client|lakefs_spec|lakefs_enterprise\w*)(/|\b)"
+            r"|node_modules/@(treeverse)/"
+        ),
         "reading an installed lakeFS client package",
     ),
     Rule(
         "maven-client",
         "access",
-        _r(r"maven2?/io/lakefs/|\bio\.lakefs:[\w-]+-(sources|javadoc)\b"),
-        "downloading lakeFS Java/Hadoop client sources",
+        _r(
+            r"maven2?/io/lakefs/|\bio\.lakefs:[\w-]+-(sources|javadoc)\b"
+            r"|\b(mvnw?|gradlew?|coursier|cs|sbt)\b[^\n|;&]*\bio\.lakefs\b"
+        ),
+        "downloading lakeFS Java/Hadoop clients or their sources",
     ),
-    # ---- access: API specs and post-license-change releases (decided 2026-12-17)
+    # ---- access: API specs and generated reference docs (decided 2026-12-17)
     Rule(
         "openapi-spec",
         "access",
@@ -179,13 +248,56 @@ RULES: tuple[Rule, ...] = (
         "lakeFS OpenAPI spec file (not used, from any host or version)",
     ),
     Rule(
-        "lakefs-release-1.87-plus",
+        "generated-reference-docs",
         "access",
         _r(
-            r"(?<![/\w.-])treeverse/lakefs(?::(latest|v?1\.(8[7-9]|9\d|[1-9]\d{2,})|v?[2-9]\d*\.)|(?![\w:.-]))"
-            r"|github\.com/treeverse/lakefs/releases/download/v?(1\.(8[7-9]|9\d|[1-9]\d{2,})|[2-9]\d*\.)"
+            r"\bpydocs[\w-]*\.lakefs\.io|docs\.lakefs\.io/([\w.-]+/)?reference/api\b"
+            r"|swagger-ui[^\n]*lakefs|lakefs[^\n]*swagger-ui"
         ),
-        "lakeFS release 1.87.0 or later, or an untagged/latest image (only pre-1.87.0 releases may be run)",
+        "API reference or SDK docs generated from the lakeFS spec or source",
+    ),
+    # ---- access: lakeFS releases, of any version (Gian, 2026-12-22) -------
+    Rule(
+        "lakefs-container-image",
+        "access",
+        _r(
+            rf"{_REPO}[\w-]*(:\w|@sha256:)"
+            r"|\b(docker\.io|registry-1\.docker\.io|index\.docker\.io|ghcr\.io|quay\.io|public\.ecr\.aws|"
+            rf"gcr\.io|mirror\.gcr\.io)/(library/)?{_REPO}"
+            r"|\b(docker|podman|nerdctl|crictl|ctr|skopeo|oras|cosign|crane|buildah|kind|k3d|minikube)\b"
+            rf"[^\n|;&]*{_REPO}"
+            rf"|\bimage:\s*['\"]?([\w.-]+(:\d+)?/)?{_REPO}"
+            # Dockerfile instruction; case-sensitive so prose ("from ...") is fine.
+            rf"|(^|\n)\s*(?-i:FROM)\s+([\w.-]+(:\d+)?/)?{_REPO}"
+        ),
+        "lakeFS container image (no lakeFS release is run or pulled, of any version)",
+    ),
+    Rule(
+        "lakefs-enterprise",
+        "access",
+        _r(r"lakefs[-_]enterprise"),
+        "lakeFS Enterprise image, package or chart",
+    ),
+    Rule(
+        "lakefs-release-download",
+        "access",
+        _r(
+            rf"github\.com/{_ANY_REPO}/releases/(latest/)?download/"
+            rf"|repos/{_ANY_REPO}/releases/assets\b"
+            r"|\blakefs_v?\d+\.\d+\.\d+_(linux|darwin|windows)"
+            r"|\bcharts\.lakefs\.io\b"
+            r"|\bhelm\s+(install|upgrade|pull|fetch|template|show)\b[^\n|;&]*\blakefs/"
+        ),
+        "lakeFS release binary, archive or Helm chart (no lakeFS release is used, of any version)",
+    ),
+    Rule(
+        "binary-inspection",
+        "access",
+        _r(
+            r"\b(strings|objdump|nm|readelf|otool|radare2|r2|rizin|ghidra\w*|jadx|javap|cfr|binwalk|decompile\w*|"
+            rf"go\s+tool\s+(objdump|nm)|go\s+version\s+-m){_FIRST_ARG}\S*lakefs"
+        ),
+        "inspecting a lakeFS binary or archive",
     ),
     # ---- content: text that is lakeFS source ------------------------------
     Rule(
@@ -229,17 +341,51 @@ def _token_at(text: str, start: int) -> str:
     return text[s:e]
 
 
+# Every rule needs one of these in the text to match (test_wall checks this).
+_NAMES = re.compile(r"lakefs|treeverse|swagger|repositories/\d", re.IGNORECASE)
+
+
+def _normalized(text: str) -> str:
+    """Undo simple shell and URL disguises: line continuations, percent-encoding, quotes.
+
+    Regexes cannot see through real indirection (variables, base64, scripts);
+    this only closes the cheap tricks. See CLEAN_ROOM.md "Known limits".
+    """
+    t = re.sub(r"\\\r?\n", "", text)
+    for _ in range(3):
+        decoded = unquote(t)
+        if decoded == t:
+            break
+        t = decoded
+    # Quotes and backslashes inside a word: shell joins `a'b'c` and `a\bc` into abc.
+    return re.sub(r"""['"]|\\(?=\S)""", "", t)
+
+
 def find(text: str, rules: tuple[Rule, ...] = RULES) -> list[Hit]:
     hits: list[Hit] = []
+    variants = [text]
+    normalized = _normalized(text)
+    # The raw text is always checked by every rule. The normalized copy only
+    # matters if undoing a disguise revealed a name the rules look for.
+    if normalized != text and _NAMES.search(normalized):
+        variants.append(normalized)
     for rule in rules:
-        for m in rule.pattern.finditer(text):
-            if rule.allow:
-                token = _token_at(text, m.start()).rstrip(".")
-                if any(a.fullmatch(token) for a in rule.allow):
-                    continue
-            hits.append(Hit(rule, m.group(0).strip()))
-            break  # one hit per rule is enough to explain a block
+        for variant in variants:
+            hit = _first_hit(rule, variant)
+            if hit:
+                hits.append(hit)
+                break  # one hit per rule is enough to explain a block
     return hits
+
+
+def _first_hit(rule: Rule, text: str) -> Hit | None:
+    for m in rule.pattern.finditer(text):
+        if rule.allow:
+            token = _token_at(text, m.start()).rstrip(".")
+            if any(a.fullmatch(token) for a in rule.allow):
+                continue
+        return Hit(rule, m.group(0).strip())
+    return None
 
 
 def _flatten(value: object) -> str:
@@ -258,8 +404,8 @@ def explain(hits: list[Hit], where: str) -> str:
     for h in hits:
         lines.append(f"  - [{h.rule.id}] {h.rule.why}: {h.text[:120]}")
     lines.append(
-        "ledge-rs is built only from public lakeFS documentation and black-box "
-        "behaviour of pre-1.87.0 releases. Do not retry with another route to the source."
+        "ledge-rs is built only from public lakeFS prose documentation; no lakeFS "
+        "source or release of any version is used. Do not retry with another route."
     )
     return "\n".join(lines)
 

@@ -24,7 +24,7 @@ Unless you explicitly state otherwise, any contribution you intentionally submit
 
 ## The clean-room wall
 
-ledge-rs is built only from **public documentation** and the **black-box behavior** of lakeFS releases before 1.87.0. No one working on it, human or AI, reads lakeFS source code.
+ledge-rs is built only from **public prose documentation**. No one working on it, human or AI, reads lakeFS source code or runs a lakeFS release, of any version.
 
 Because most of this code is written with AI agents, the wall is **enforced by tooling**, not just stated as policy. One rule engine, [`tools/clean-room/wall.py`](tools/clean-room/wall.py), blocks any attempt to reach lakeFS source. It runs in five places:
 
@@ -133,7 +133,7 @@ The milestones are on [GitHub](https://github.com/guarapiche-labs/ledge-rs/miles
 1. **v0.1, the first public release:** a frozen storage format, a memory- and DoS-hardened stateless service, a tamper-evident audit log (in the logs and in the lake), a read-only web UI, and the Rust, Python and CLI clients.
 2. **v0.2, real-world data:** scale (hot-branch merges, streaming listings, compaction and GC of metadata), governance (Object Lock, history-rewrite detection in `fsck`, pull requests and writes in the UI), ranged Parquet reads, and zero-copy import of existing data.
 3. **v0.3, ecosystem:** a minimal S3 gateway (so delta-rs, Polars and DuckDB can write to a branch), async Python, Dagster and rivers integrations.
-4. **v0.4 and later, compatibility:** a fixed subset of the lakeFS REST API, verified against a pre-1.87.0 lakeFS run as a black box; Delta and Iceberg awareness; pre-merge hooks.
+4. **v0.4 and later, compatibility:** a fixed subset of the lakeFS REST API, built from the public docs and checked with third-party clients; Delta and Iceberg awareness; pre-merge hooks.
 
 The original scope note is [docs/scope.md](docs/scope.md).
 

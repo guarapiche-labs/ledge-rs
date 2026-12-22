@@ -34,3 +34,15 @@ Adopt the rules in [CLEAN_ROOM.md](https://github.com/guarapiche-labs/ledge-rs/b
 - False positives are possible, and they block. That is the right failure direction. Fix them by adding a test case and narrowing the rule.
 - Antigravity treats failing hooks as "allow", so its adapter returns explicit deny decisions instead of relying on exit codes (see CLEAN_ROOM.md).
 - The wall only recognises known routes. Known limits are listed in CLEAN_ROOM.md.
+
+## Amendment (2026-12-22, gfvioli; #237): no lakeFS releases, and a wider wall
+
+**Context.** A first external review of the policy and of `wall.py` (#69; kept private) found access-rule bypasses: registry-prefixed and Enterprise container images, GitHub `.diff`/`.patch` URLs, GraphQL, API media types, forks and sibling repositories, wrappers that install the Treeverse client SDK, generated reference docs, and percent-encoded or line-split commands. It also found false positives on plain citations of the upstream repository.
+
+**Decision.**
+- **No lakeFS release is used, of any version** (Gian, 2026-12-22). Rule 6 of CLEAN_ROOM.md no longer allows black-box runs of the Apache-2.0 releases before 1.87.0. Behavior comes from the public prose documentation only. The wall blocks every lakeFS container image, release download and Helm chart, with no version allowlist.
+- Third-party integrations stay outside the wall only if they don't install a Treeverse client package. `lakefs-spec` does, so it is forbidden.
+- The engine checks each input as written and in a normalized form (percent-decoded, line continuations joined, quotes inside words removed).
+- Test fixtures that would trip the wall use placeholders, so agents can maintain the tests through the wall.
+
+**Consequences.** API compatibility (#54) can't be checked against a running lakeFS; it is built from the prose docs and checked with third-party clients. The rest of the review's engineering findings are tracked in #233 (content and prompt checks), #234 (fail-closed adapters), #235 (verdict log) and #236 (human-only unlock).
