@@ -2610,6 +2610,7 @@ dependencies = [
  "axum",
  "bytes",
  "datafusion",
+ "futures",
  "ledge-rs-core",
  "ledge-rs-tables",
  "maud",

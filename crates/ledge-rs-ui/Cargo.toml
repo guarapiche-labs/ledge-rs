@@ -13,7 +13,7 @@ categories.workspace = true
 [features]
 default = ["sql"]
 ## SQL over CSV/Parquet/JSON files and row-level table diffs (Apache DataFusion).
-sql = ["dep:datafusion"]
+sql = ["dep:datafusion", "dep:futures"]
 
 [dependencies]
 async-trait = "0.1"
@@ -23,6 +23,7 @@ datafusion = { version = "56", optional = true, default-features = false, featur
 ] }
 axum = { version = "0.8", features = ["form", "query"] }
 bytes = "1"
+futures = { version = "0.3", optional = true }
 ledge-rs-core.workspace = true
 ledge-rs-tables.workspace = true
 maud = { version = "0.28", features = ["axum"] }

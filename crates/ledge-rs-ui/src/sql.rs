@@ -66,8 +66,18 @@ impl Table {
     }
 }
 
+/// What the first (or, for Parquet, last) bytes of a file say about its columns.
 #[cfg(feature = "sql")]
-pub(crate) use engine::{query, referenced_tables};
+#[derive(Debug)]
+pub(crate) enum Peek {
+    /// Column names and short types.
+    Columns(Vec<(String, String)>),
+    /// A Parquet footer needs the last this many bytes.
+    NeedTail(u64),
+}
+
+#[cfg(feature = "sql")]
+pub(crate) use engine::{peek_columns, query, referenced_tables};
 
 #[cfg(feature = "sql")]
 mod engine {
@@ -91,7 +101,7 @@ mod engine {
 
     use bytes::Bytes;
 
-    use super::{Format, Table};
+    use super::{Format, Peek, Table};
 
     type Res<T> = Result<T, String>;
 
@@ -421,6 +431,69 @@ mod engine {
         render(&batches, &schema, limit)
     }
 
+    /// The columns of a tabular file of `size` bytes, from `bytes`: its
+    /// first bytes for CSV, TSV and JSON lines (types inferred from the
+    /// complete rows they hold), or its last bytes for Parquet (the footer).
+    pub(crate) fn peek_columns(format: Format, bytes: &Bytes, size: u64) -> Res<Peek> {
+        use std::io::Cursor;
+
+        use datafusion::parquet::arrow::parquet_to_arrow_schema;
+        use datafusion::parquet::errors::ParquetError;
+        use datafusion::parquet::file::metadata::ParquetMetaDataReader;
+
+        let cols = |s: &datafusion::arrow::datatypes::Schema| {
+            Peek::Columns(
+                s.fields()
+                    .iter()
+                    .map(|f| (f.name().clone(), short_type(f.data_type())))
+                    .collect(),
+            )
+        };
+        // Only complete lines, unless this is the whole file.
+        let lines = || {
+            if bytes.len() as u64 >= size {
+                bytes.clone()
+            } else {
+                let end = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+                bytes.slice(..end)
+            }
+        };
+        match format {
+            Format::Csv | Format::Tsv => {
+                let delim = if format == Format::Tsv { b'\t' } else { b',' };
+                let (schema, _) = datafusion::arrow::csv::reader::Format::default()
+                    .with_header(true)
+                    .with_delimiter(delim)
+                    .infer_schema(Cursor::new(lines()), None)
+                    .map_err(err)?;
+                Ok(cols(&schema))
+            }
+            Format::Json => {
+                let (schema, _) = datafusion::arrow::json::reader::infer_json_schema_from_seekable(
+                    &mut Cursor::new(lines()),
+                    None,
+                )
+                .map_err(err)?;
+                Ok(cols(&schema))
+            }
+            Format::Parquet => {
+                let mut reader = ParquetMetaDataReader::new();
+                match reader.try_parse_sized(bytes, size) {
+                    Ok(()) => {
+                        let meta = reader.finish().map_err(err)?;
+                        let file = meta.file_metadata();
+                        let schema =
+                            parquet_to_arrow_schema(file.schema_descr(), file.key_value_metadata())
+                                .map_err(err)?;
+                        Ok(cols(&schema))
+                    }
+                    Err(ParquetError::NeedMoreData(n)) => Ok(Peek::NeedTail(n as u64)),
+                    Err(e) => Err(err(e)),
+                }
+            }
+        }
+    }
+
     /// Run `sql` over `tables` (name, format, bytes); at most `limit` rows.
     pub(crate) async fn query(
         tables: Vec<(String, Format, Bytes)>,
@@ -481,6 +554,56 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(t.rows, [[Some("42".into())]]);
+    }
+
+    /// SQL Studio lists each table's columns from a few bytes of the file:
+    /// the first complete lines of a CSV, or a Parquet file's footer.
+    #[test]
+    fn peeks_columns_from_the_head_or_the_footer() {
+        use std::sync::Arc;
+
+        use datafusion::arrow::array::{Int64Array, RecordBatch, StringArray};
+        use datafusion::arrow::datatypes::{DataType, Field, Schema};
+        use datafusion::parquet::arrow::ArrowWriter;
+
+        let csv = Bytes::from_static(b"id,name\n1,ada\n2,gra");
+        let Peek::Columns(c) = peek_columns(Format::Csv, &csv, 1000).unwrap() else {
+            panic!("needs no more bytes")
+        };
+        assert_eq!(
+            c,
+            [("id".into(), "i64".into()), ("name".into(), "str".into())]
+        );
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("n", DataType::Int64, false),
+            Field::new("s", DataType::Utf8, true),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(Int64Array::from(vec![1, 2])),
+                Arc::new(StringArray::from(vec![Some("a"), None])),
+            ],
+        )
+        .unwrap();
+        let mut file = Vec::new();
+        let mut w = ArrowWriter::try_new(&mut file, schema, None).unwrap();
+        w.write(&batch).unwrap();
+        w.close().unwrap();
+        let file = Bytes::from(file);
+        let size = file.len() as u64;
+        // too few bytes: asks for the footer's size
+        let Peek::NeedTail(n) =
+            peek_columns(Format::Parquet, &file.slice(file.len() - 8..), size).unwrap()
+        else {
+            panic!("8 bytes hold no footer")
+        };
+        let tail = file.slice(file.len() - usize::try_from(n).unwrap()..);
+        let Peek::Columns(c) = peek_columns(Format::Parquet, &tail, size).unwrap() else {
+            panic!("the footer is enough")
+        };
+        assert_eq!(c, [("n".into(), "i64".into()), ("s".into(), "str".into())]);
     }
 
     #[test]

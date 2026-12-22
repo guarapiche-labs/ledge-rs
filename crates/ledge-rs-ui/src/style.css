@@ -159,9 +159,24 @@ td.name { max-width: 420px; overflow: hidden; text-overflow: ellipsis; }
 .tree .d1 { padding-left: 26px; } .tree .d2 { padding-left: 40px; } .tree .d3 { padding-left: 54px; } .tree .d4 { padding-left: 68px; }
 .tree .d5 { padding-left: 82px; } .tree .d6 { padding-left: 96px; } .tree .d7 { padding-left: 110px; } .tree .d8 { padding-left: 124px; }
 
+/* SQL Studio's table list: each table opens to its columns. */
+.side > .head { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--bg-surface-low); font: 11px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.side > .head .title { color: var(--text); }
+.tree .stat { margin-left: auto; padding-left: 8px; font: 11px var(--mono); color: var(--faint); }
+.tree .tname { overflow: hidden; text-overflow: ellipsis; }
+.catalog .cols { padding: 2px 12px 8px 32px; font: 11.5px/1.7 var(--mono); color: var(--muted); }
+.catalog .col { display: inline-block; margin-right: 10px; white-space: nowrap; }
+.catalog .ty { color: var(--faint); }
+.catalog .links { margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.catalog .links a { color: var(--secondary); }
+.side .note { padding: 8px 12px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--border); }
+.headline h1 { margin-bottom: 0; }
+form.query .qbar input.ref { width: 200px; height: 26px; padding: 2px 8px; font-size: 12px; }
+
 /* Query box and results: row numbers, types in headers, numbers right-aligned. */
 form.query { background: var(--bg-surface); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; margin-bottom: 14px; }
-form.query textarea { display: block; border: 0; border-radius: 0; min-height: 76px; }
+form.query textarea { display: block; border: 0; border-radius: 0; min-height: 0; }
+form.query .hint { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 form.query .qbar { display: flex; align-items: center; gap: 10px; padding: 6px 10px 6px 12px; border-top: 1px solid var(--border); font-size: 12px; }
 form.query .qbar a { color: var(--secondary); }
 table.data th.rn, table.data td.rn { color: var(--faint); text-align: right; padding-right: 4px; user-select: none; }
