@@ -173,6 +173,28 @@ td.name { max-width: 420px; overflow: hidden; text-overflow: ellipsis; }
 .headline h1 { margin-bottom: 0; }
 form.query .qbar input.ref { width: 200px; height: 26px; padding: 2px 8px; font-size: 12px; }
 
+/* Compare: one collapsible diff per file, with a sticky header. */
+form.cmp { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+form.cmp select { height: 30px; padding: 2px 8px; max-width: 260px; }
+form.cmp button { height: 30px; }
+details.commits > summary { list-style: none; cursor: pointer; }
+details.commits > summary::-webkit-details-marker { display: none; }
+details.commits > summary span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 360px; }
+details.commits[open] > summary { border-bottom: 1px solid var(--border); }
+details.file { background: var(--bg-surface); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 12px; overflow: clip; }
+details.file > summary { list-style: none; display: flex; align-items: center; gap: 10px; padding: 7px 12px; background: var(--bg-surface-low); border-bottom: 1px solid var(--border); position: sticky; top: 48px; z-index: 2; cursor: pointer; }
+details.file:not([open]) > summary { border-bottom: 0; }
+details.file > summary::-webkit-details-marker { display: none; }
+details.file > summary .p { font: 13px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+details.file > summary .faint { font-size: 12px; white-space: nowrap; }
+details.file > summary .r { margin-left: auto; display: flex; gap: 10px; align-items: center; font: 12px var(--mono); }
+details.file > summary .btn { font-family: var(--sans); padding: 3px 10px; }
+.chip.letter { padding: 0 5px; font-size: 10.5px; flex: none; }
+.chip.letter.added { color: var(--success); } .chip.letter.removed { color: var(--error); } .chip.letter.changed { color: var(--warning); }
+.changes .stat { white-space: nowrap; }
+td.sign { color: var(--faint); }
+tr.row-add td.sign { color: var(--success); } tr.row-del td.sign { color: var(--error); }
+
 /* Query box and results: row numbers, types in headers, numbers right-aligned. */
 form.query { background: var(--bg-surface); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; margin-bottom: 14px; }
 form.query textarea { display: block; border: 0; border-radius: 0; min-height: 0; }
