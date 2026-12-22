@@ -4,9 +4,10 @@ Layout (mike's, which Zensical's version selector reads):
 
     <out>/dev/        main (this checkout)
     <out>/X.Y/        each release X.Y, from its newest vX.Y.Z tag
-    <out>/latest/     a copy of the newest release
+    <out>/latest/     a copy of the newest release (or dev before the first release)
     <out>/versions.json
-    <out>/index.html  redirects to latest/ (dev/ before the first release)
+    <out>/index.html  redirects to latest/
+    <out>/404.html    static 404 page (never a relative meta-refresh, which loops on subpaths)
 
 Every version is rebuilt from git on each deploy, with that version's own
 `mise run docs` (its own pinned tools and config), so nothing is kept on a
@@ -24,6 +25,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -71,6 +73,21 @@ def redirect(to: str) -> str:
     )
 
 
+def not_found(site_url: str) -> str:
+    """Static 404 page without a relative meta-refresh (which loops on nested paths)."""
+    home = site_url.rstrip("/") + "/latest/"
+    return (
+        "<!doctype html>\n<html lang=\"en\">\n<meta charset=\"utf-8\">\n"
+        '<meta name="viewport" content="width=device-width,initial-scale=1">\n'
+        "<title>Page not found · ledge-rs documentation</title>\n"
+        "<style>:root{color-scheme:light dark;font-family:system-ui,sans-serif}"
+        "body{max-width:36rem;margin:4rem auto;padding:0 1.25rem;line-height:1.6}</style>\n"
+        "<h1>404 — Page not found</h1>\n"
+        f'<p>That documentation page does not exist. Go to the <a href="{home}">latest ledge-rs documentation</a>.</p>\n'
+        "</html>\n"
+    )
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--out", type=Path, default=ROOT / "site-versions")
@@ -78,6 +95,7 @@ def main() -> None:
     out: Path = args.out.resolve()
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
+    site_url = tomllib.loads((ROOT / "zensical.toml").read_text())["project"]["site_url"]
 
     versions = []
     tags = releases()
@@ -93,17 +111,13 @@ def main() -> None:
     build(ROOT, "dev", out / "dev")
     versions.append({"version": "dev", "title": "dev (main)", "aliases": []})
 
-    if tags:
-        newest = tags[0][0]
-        versions[0]["aliases"] = ["latest"]
-        shutil.copytree(out / newest, out / "latest")
-        home = "latest/"
-    else:
-        home = "dev/"
+    latest_src = tags[0][0] if tags else "dev"
+    versions[0]["aliases"] = ["latest"]
+    shutil.copytree(out / latest_src, out / "latest")
     (out / "versions.json").write_text(json.dumps(versions, indent=2) + "\n")
-    (out / "index.html").write_text(redirect(home))
-    (out / "404.html").write_text(redirect(home))
-    print(f"built {', '.join(v['version'] for v in versions)} into {out}; / -> {home}")
+    (out / "index.html").write_text(redirect("latest/"))
+    (out / "404.html").write_text(not_found(site_url))
+    print(f"built {', '.join(v['version'] for v in versions)} into {out}; / -> latest/ ({latest_src})")
 
 
 if __name__ == "__main__":

@@ -14,3 +14,4 @@ demo-lake/
 /site/
 /site-versions/
 /.venv-docs/
+/.cache/

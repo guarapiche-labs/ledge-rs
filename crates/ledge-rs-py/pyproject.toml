@@ -29,7 +29,7 @@ classifiers = [
 
 [project.urls]
 Homepage = "https://guarapiche-labs.github.io/ledge-rs/"
-Documentation = "https://guarapiche-labs.github.io/ledge-rs/python/api/"
+Documentation = "https://guarapiche-labs.github.io/ledge-rs/latest/python/api/"
 Repository = "https://github.com/guarapiche-labs/ledge-rs"
 Issues = "https://github.com/guarapiche-labs/ledge-rs/issues"
 Changelog = "https://github.com/guarapiche-labs/ledge-rs/blob/main/CHANGELOG.md"

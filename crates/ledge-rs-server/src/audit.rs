@@ -396,7 +396,9 @@ pub fn resolve_client_ip(
 
 /// Requests that are never logged: probes and static assets.
 fn quiet(path: &str) -> bool {
-    matches!(path, "/healthz" | "/readyz" | "/metrics") || path.ends_with("/style.css")
+    matches!(path, "/healthz" | "/readyz" | "/metrics")
+        || path.ends_with("/style.css")
+        || path.ends_with("/isotype.svg")
 }
 
 fn is_read(method: &axum::http::Method) -> bool {
@@ -551,7 +553,12 @@ mod tests {
             Some("settings.update")
         );
         assert_eq!(admin_action("GET", "/api/v1/access"), None);
-        assert!(quiet("/healthz") && quiet("/ui/style.css") && !quiet("/api/v1/repos"));
+        assert!(
+            quiet("/healthz")
+                && quiet("/ui/style.css")
+                && quiet("/ui/isotype.svg")
+                && !quiet("/api/v1/repos")
+        );
     }
 
     #[test]

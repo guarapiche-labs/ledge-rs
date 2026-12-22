@@ -303,8 +303,8 @@ async fn anonymous(mut req: Request, next: Next) -> Response {
 }
 
 async fn require_session(State(s): State<Sessions>, mut req: Request, next: Next) -> Response {
-    // The stylesheet is public: the login page uses it.
-    if req.uri().path() == "/style.css" {
+    // Static assets are public: the login page and browser tab favicon use them.
+    if matches!(req.uri().path(), "/style.css" | "/isotype.svg") {
         return next.run(req).await;
     }
     let principal = match s.verify(req.headers()) {
