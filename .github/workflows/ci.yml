@@ -56,7 +56,9 @@ jobs:
                [ "$(git show -s --format=%ae "$c")" = "49699333+dependabot[bot]@users.noreply.github.com" ]; then
               continue
             fi
-            if ! git show -s --format=%B "$c" | grep -qE '^Signed-off-by: .+ <.+>'; then
+            # Not `git show | grep -q`: under pipefail an early grep exit can
+            # SIGPIPE git show and report a signed-off commit as missing (#216).
+            if ! grep -qE '^Signed-off-by: .+ <.+>' <<<"$(git show -s --format=%B "$c")"; then
               echo "::error::commit $c is not signed off (git commit -s)"; missing=1
             fi
           done
@@ -137,8 +139,8 @@ jobs:
         run: pipx run --spec openapi-spec-validator openapi-spec-validator docs/api/openapi.json
       - name: Verify conditional writes (ADR 0004)
         run: |
-          for i in $(seq 1 30); do curl -s -o /dev/null http://127.0.0.1:9000/ && break; sleep 1; done
-          for i in $(seq 1 60); do curl -s -o /dev/null http://127.0.0.1:10000/ && break; sleep 1; done
+          for _ in $(seq 1 30); do curl -s -o /dev/null http://127.0.0.1:9000/ && break; sleep 1; done
+          for _ in $(seq 1 60); do curl -s -o /dev/null http://127.0.0.1:10000/ && break; sleep 1; done
           uv run --with boto3 python -c "import boto3; boto3.client('s3', endpoint_url='$S3_ENDPOINT').create_bucket(Bucket='$S3_BUCKET')"
           uv run --with boto3 scripts/verify-conditional-writes.py
           uv run --with azure-storage-blob scripts/verify-conditional-writes-azure.py

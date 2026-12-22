@@ -56,6 +56,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # `! cmd` never stops a `bash -e` script, so refusals are checked
+          # with this helper, which fails the step if helm accepts (#216).
+          refused() {
+            if helm template t deploy/helm/ledge "$@" >/dev/null 2>&1; then
+              echo "::error::the chart accepted a misconfiguration: $*"
+              exit 1
+            fi
+          }
           helm lint deploy/helm/ledge --set storage=s3://b/ledge --set auth.bootstrapAdmin.existingSecret=adm
           gh release download v0.8.0 -R yannh/kubeconform -p kubeconform-linux-amd64.tar.gz -D /tmp/kc
           tar xzf /tmp/kc/kubeconform-linux-amd64.tar.gz -C /tmp/kc
@@ -78,8 +86,8 @@ jobs:
             --set gc.enabled=true --set 'gc.repositories={a}' --set fsck.enabled=true --set 'fsck.repositories={a}' \
             | tee /tmp/wi.yaml | /tmp/kc/kubeconform -strict -summary -kubernetes-version 1.33.0
           uv run --no-project --with pyyaml python -c 'import yaml; docs = [d for d in yaml.safe_load_all(open("/tmp/wi.yaml")) if d]; sas = {d["metadata"]["name"]: d["metadata"].get("annotations", {}) for d in docs if d["kind"] == "ServiceAccount"}; dep = next(d for d in docs if d["kind"] == "Deployment")["spec"]["template"]; jobs = [d["spec"]["jobTemplate"]["spec"]["template"] for d in docs if d["kind"] == "CronJob"]; fed = dep["spec"]["serviceAccountName"]; assert sas[fed]["azure.workload.identity/client-id"] == "cid" and sas[fed]["eks.amazonaws.com/role-arn"].endswith("role/ledge"), sas; assert dep["metadata"]["labels"]["azure.workload.identity/use"] == "true"; assert len(jobs) == 2 and all(j["spec"]["serviceAccountName"] != fed and not sas[j["spec"]["serviceAccountName"]] and "azure.workload.identity/use" not in j["metadata"]["labels"] for j in jobs), jobs'
-          ! helm template t deploy/helm/ledge --set storage=s3://b/x --set serviceAccount.create=false \
-            --set workloadIdentity.aws.roleArn=x 2>/dev/null
+          refused --set storage=s3://b/x --set serviceAccount.create=false \
+            --set workloadIdentity.aws.roleArn=x
           # monitoring pack (#60): ServiceMonitor and PrometheusRule against the Prometheus
           # Operator's CRD schemas; the dashboard ConfigMap holds valid JSON
           helm template t deploy/helm/ledge --set storage=s3://b/x --set auth.bootstrapAdmin.existingSecret=adm \
@@ -90,16 +98,16 @@ jobs:
               -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
           uv run --no-project --with pyyaml python -c 'import json, yaml; docs = [d for d in yaml.safe_load_all(open("/tmp/mon.yaml")) if d]; kinds = {d["kind"] for d in docs}; assert {"ServiceMonitor", "PrometheusRule"} <= kinds, kinds; cm = next(d for d in docs if d["kind"] == "ConfigMap" and d["metadata"]["name"].endswith("-dashboard")); assert json.loads(cm["data"]["ledge.json"])["uid"] == "ledge-overview"'
           # misconfigurations must be refused
-          ! helm template t deploy/helm/ledge 2>/dev/null
+          refused
           # values.schema.json (#61): misspelled keys and invalid choices fail at install time
-          ! helm template t deploy/helm/ledge --set storage=s3://b/x --set auth.bootstrapAdmin.existingSecret=adm \
-            --set auth.mdoe=none 2>/dev/null
-          ! helm template t deploy/helm/ledge --set storage=s3://b/x --set auth.bootstrapAdmin.existingSecret=adm \
-            --set logFormat=xml 2>/dev/null
-          ! helm template t deploy/helm/ledge --set storage=s3://b/x 2>/dev/null
+          refused --set storage=s3://b/x --set auth.bootstrapAdmin.existingSecret=adm \
+            --set auth.mdoe=none
+          refused --set storage=s3://b/x --set auth.bootstrapAdmin.existingSecret=adm \
+            --set logFormat=xml
+          refused --set storage=s3://b/x
           # a private key must never end up in the trusted (public) keys
-          ! helm template t deploy/helm/ledge --set storage=s3://b/x \
-            --set-string 'signing.trustedKeys=-----BEGIN PRIVATE KEY-----' 2>/dev/null
+          refused --set storage=s3://b/x \
+            --set-string 'signing.trustedKeys=-----BEGIN PRIVATE KEY-----'
 
   e2e:
     name: End-to-end on kind
