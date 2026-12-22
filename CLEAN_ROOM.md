@@ -52,20 +52,19 @@ Tool output is checked against the content rules only, since a page may mention 
 | | every user message | not sent if it contains source or a link to it |
 | **Claude Code** `.claude/settings.json` | `PreToolUse` | blocked |
 | | `UserPromptSubmit` | prompt discarded if it contains source or a link to it |
-| | `PostToolUse` | the model is told to disregard the output (Claude Code cannot redact output after the fact) |
+| | `PostToolUse` | output replaced with a redacted copy of the same shape (`updatedToolOutput`), and the turn ends so a human can check what happened |
 | **Antigravity** `.agents/hooks.json` | `PreToolUse` | `{"decision": "deny"}` |
 | | `PostToolUse` | output replaced with a redaction notice (`overwriteResult`) |
 | | `PreInvocation` | the turn is terminated if the last user message contains source or a link to it |
 | **git** `.githooks/pre-commit` | each commit | staged files that link to or contain source are refused |
 | **CI** `clean-room` job | each push and pull request | the whole tree is scanned, and the engine's own tests run |
 
-All adapters **fail closed**. If the engine is missing, crashes or times out, the action is blocked.
+All adapters **fail closed**. If the engine is missing, crashes or times out, the action is blocked. Two harnesses let a failing hook through by default, so their adapters compensate:
 
-Antigravity is the exception to keep in mind. It ignores hooks that fail (non-zero exit, timeout, invalid JSON) and lets the action through. To compensate:
-- the Antigravity adapter always exits 0 and returns an explicit deny or redact decision, even on internal errors;
-- each hook command ends in `|| echo '<deny JSON>'`, which covers the case where `python3` itself cannot start.
+- **Claude Code** only blocks on exit code 2 and treats any other failure as non-blocking. Every hook sets `"onFailure": "block"` (Claude Code **v2.1.295+**), so a crash, a missing `python3` or a timeout (30 s) blocks. As a backstop on older versions, each command ends in `|| exit 2`, and the engine exits 2 on its own errors. `PostToolUse` can't undo a tool that already ran, so a failure there only warns the model.
+- **Antigravity** ignores hooks that fail (non-zero exit, timeout, invalid JSON) and lets the action through. Its adapter always exits 0 and returns an explicit deny or redact decision, even on internal errors, in the shape of the event it was called for, even when the payload is malformed. Each hook command ends in `|| echo '<deny JSON>'`, which covers the case where `python3` itself cannot start. CI checks the shape of `.agents/hooks.json`, because Antigravity silently drops a file it can't read.
 
-The one remaining gap is a hook *timeout* (10 s), which Antigravity still treats as "allow". The engine normally answers in about 30 ms.
+The one remaining gap is an Antigravity hook *timeout* (30 s), which it still treats as "allow". The engine normally answers in about 30 ms.
 
 ### Setting up your harness
 
@@ -74,7 +73,7 @@ Each harness only loads project hooks after you trust the workspace. Check that 
 | Harness | Enable | Check |
 | --- | --- | --- |
 | pi | Trust the project when asked, then `/reload` | The footer shows `🧱 clean-room wall` |
-| Claude Code | Accept the project's hooks when asked | `/hooks` lists `wall.py claude-hook` |
+| Claude Code **v2.1.295+** | Accept the project's hooks when asked | `/hooks` lists `wall.py claude-hook` |
 | Antigravity (App, IDE or CLI) | Trust every folder in the workspace (hooks are blocked in Restricted Mode) | CLI: `/hooks`. App/IDE: … › Customizations › Hooks lists `ledge-rs-clean-room-wall` |
 
 Antigravity needs **App v2.38.0+ or CLI v1.5.22+**. Older versions do not send tool output to `PostToolUse`, so output redaction silently does nothing. All three harnesses load `AGENTS.md` (Claude Code through `CLAUDE.md`).
@@ -87,6 +86,7 @@ The wall is a seatbelt, not a vault:
 - It matches lakeFS names, so it can block our own work by mistake. Test fixtures in `tools/clean-room/test_wall.py` therefore use placeholders (`{T}/{L}`), and the wall's own rules avoid spelling a blocked string literally.
 - Agents without an adapter are not covered. That includes other harnesses, web chat UIs, and agents run outside this repository.
 - Antigravity hook timeouts fail open (see above).
+- Claude Code before v2.1.295 ignores `onFailure`, so a hook *timeout* there lets the action through; a crash still blocks through `|| exit 2`.
 - Humans can bypass the git hook with `--no-verify`. CI still catches this.
 
 So the rules above bind every contributor, human or AI, whether or not a tool is watching. If you find a gap, add a rule and a test case to `tools/clean-room/test_wall.py` in the same pull request.

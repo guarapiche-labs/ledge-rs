@@ -21,6 +21,8 @@ Adapters (all call this file, so there is exactly one rule set):
 
 Stdlib only, Python >= 3.9. Exit codes: 0 allow, 2 block, 1 engine error.
 Every adapter must treat anything other than 0 as "block" (fail closed).
+Exception: `claude-hook` exits 2 on engine errors too (Claude Code only blocks
+on 2), and answers prompts and tool output with JSON on stdout and exit 0.
 Exception: `antigravity-hook` always exits 0 and puts the decision in JSON on
 stdout, because Antigravity ignores (fails open on) non-zero exits.
 
@@ -471,19 +473,71 @@ def cmd_check_prompt(text: str, where: str = "user prompt") -> int:
     return 0
 
 
-def cmd_claude_hook(payload: dict) -> int:
-    """Claude Code hook protocol: exit 2 blocks, stderr is shown to the model."""
+_REDACTED = "[REDACTED by the clean-room wall]"
+
+
+def _redact_shape(value: object, long_text: int = 80) -> object:
+    """The same structure with every source-bearing or long string replaced.
+
+    Claude Code only uses a replacement output that matches the tool's output
+    shape (otherwise the model can get the original), so keys, lists and
+    non-string values stay; short strings such as enum fields stay unless they
+    match a content rule.
+    """
+    if isinstance(value, str):
+        if len(value) >= long_text or find(value, CONTENT_RULES):
+            return _REDACTED
+        return value
+    if isinstance(value, dict):
+        return {k: _redact_shape(v, long_text) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact_shape(v, long_text) for v in value]
+    return value
+
+
+def claude_decide(payload: dict) -> tuple[int, dict | None]:
+    """Claude Code hook protocol (v2.1.295+): (exit code, JSON for stdout).
+
+    PreToolUse blocks with exit 2 (stderr is the reason). UserPromptSubmit and
+    PostToolUse answer with JSON and exit 0: a blocked prompt, or a tool output
+    replaced by a redacted copy plus the end of the turn.
+    """
     event = payload.get("hook_event_name", "")
     if event == "PreToolUse":
-        return cmd_check_tool({"tool": payload.get("tool_name"), "input": payload.get("tool_input", {})})
+        return cmd_check_tool({"tool": payload.get("tool_name"), "input": payload.get("tool_input", {})}), None
     if event == "UserPromptSubmit":
-        return cmd_check_prompt(payload.get("prompt", ""))
+        hits = find(payload.get("prompt", ""), RULES)
+        if not hits:
+            return 0, None
+        return 0, {
+            "decision": "block",
+            "reason": explain(hits, "user prompt"),
+            "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": True},
+        }
     if event == "PostToolUse":
-        code = cmd_check_text(_flatten(payload.get("tool_response", "")), "tool output")
-        if code:
-            print("Disregard that tool output entirely and do not use it.", file=sys.stderr)
-        return code
-    return 0
+        response = payload.get("tool_response", "")
+        hits = find(_flatten(response), CONTENT_RULES)
+        if not hits:
+            return 0, None
+        return 0, {
+            "continue": False,
+            "stopReason": (
+                "The clean-room wall redacted a tool result that looked like lakeFS source. Check what "
+                "happened before you continue; if source may have reached the model, discard this "
+                "session (CLEAN_ROOM.md, 'If something gets through')."
+            ),
+            "decision": "block",
+            "reason": explain(hits, "tool output") + "\nThe output was redacted. Disregard this tool call entirely.",
+            "hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": _redact_shape(response)},
+        }
+    return 0, None
+
+
+def cmd_claude_hook(payload: dict) -> int:
+    code, out = claude_decide(payload)
+    if out is not None:
+        print(json.dumps(out))
+    return code
 
 
 def _antigravity_block(event: str, reason: str) -> dict:
@@ -522,6 +576,11 @@ def cmd_antigravity_hook(raw: str) -> int:
     """Always exit 0: Antigravity fails open on errors, so errors must deny in JSON."""
     event = "PreToolUse"
     try:
+        # Find the event even if the payload doesn't parse, so the deny has the
+        # shape that event needs (a PreToolUse deny is ignored on PostToolUse).
+        m = re.search(r'"hookEventName"\s*:\s*"(\w+)"', raw)
+        if m and _antigravity_block(m.group(1), "x"):
+            event = m.group(1)
         payload = json.loads(raw)
         event = payload.get("hookEventName", event)
         out = antigravity_decide(payload)
@@ -593,7 +652,8 @@ def main(argv: list[str]) -> int:
             return 0
     except Exception as e:  # noqa: BLE001 - fail closed, say why
         print(f"clean-room wall engine error: {e!r}", file=sys.stderr)
-        return 1
+        # Claude Code only blocks on exit 2; every other adapter blocks on any non-zero.
+        return 2 if cmd == "claude-hook" else 1
     print(USAGE, file=sys.stderr)
     return 1
 
