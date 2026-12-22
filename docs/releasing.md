@@ -9,7 +9,7 @@ Releases are cut by [release-please](https://github.com/googleapis/release-pleas
 3. **Artifacts.** The tag runs:
    - `.github/workflows/release.yml`:
      - **crates.io:** `ledge-rs-core`, `-tables`, `-client`, `-ui`, `-cli` and `-server`, packaged, verified and published in dependency order (`cargo publish --workspace`);
-     - **PyPI:** `ledge-rs` as abi3 wheels for Linux x86_64 and aarch64 (manylinux 2.28), macOS arm64 and x86_64, and Windows x64, plus the sdist;
+     - **PyPI:** `ledge-rs-py` as abi3 wheels for Linux x86_64 and aarch64 (manylinux 2.28), macOS arm64 and x86_64, and Windows x64, plus the sdist;
    - `.github/workflows/k8s.yml`: the multi-arch image `ghcr.io/guarapiche-labs/ledge-rs:X.Y.Z` (with SBOM and provenance), and the chart `oci://ghcr.io/guarapiche-labs/charts/ledge`.
 
 Both registries use **trusted publishing**: GitHub's OIDC token, with no API token stored in the repository.
@@ -24,7 +24,7 @@ The first release is **v0.1.0**. `release-please-config.json` pins it with `"rel
 
 These need the owner's accounts and can't be done by automation:
 
-1. **Reserve the names** (#25). crates.io: `ledge-rs-core`, `ledge-rs-tables`, `ledge-rs-client`, `ledge-rs-ui`, `ledge-rs-cli`, `ledge-rs-server`. PyPI: `ledge-rs`.
+1. **Reserve the names** (#25). crates.io: `ledge-rs-core`, `ledge-rs-tables`, `ledge-rs-client`, `ledge-rs-ui`, `ledge-rs-cli`, `ledge-rs-server`. PyPI: `ledge-rs-py`. (PyPI refuses `ledge-rs`: its typosquatting check treats it as the same name as the existing project `ledgers`. PyPI claims a name only on the first upload, so the pending publisher below doesn't reserve it.)
 2. **crates.io trusted publishing.** It can only be configured for a crate that exists, so the very first publish of each crate uses an API token, from the owner's machine or as a short-lived repository secret. Then, for each crate, go to *Settings → Trusted Publishing* and add repository `guarapiche-labs/ledge-rs`, workflow `release.yml`. Delete the token afterwards.
-3. **PyPI trusted publishing.** Add a *pending publisher* for project `ledge-rs` with owner `guarapiche-labs`, repository `ledge-rs`, workflow `release.yml` and environment `pypi`. In GitHub, create the environment `pypi` (*Settings → Environments*), optionally with required reviewers.
+3. **PyPI trusted publishing.** Add a *pending publisher* for project `ledge-rs-py` with owner `guarapiche-labs`, repository `ledge-rs`, workflow `release.yml` and environment `pypi`. In GitHub, create the environment `pypi` (*Settings → Environments*), optionally with required reviewers.
 4. **Release PRs and CI.** PRs opened with the default `GITHUB_TOKEN` don't trigger other workflows, so CI does not run on the release PR by itself. Either close and reopen it to run CI, or give release-please a GitHub App token (`token:` input) so that its PRs trigger CI.

@@ -18,7 +18,7 @@ uv run --project crates/ledge-rs-py marimo edit examples/python/demo.py    # int
 uv run --project crates/ledge-rs-py python examples/python/demo.py         # as a script (approves the merge itself)
 ```
 
-The demo's dependencies are the `demo` extra of the package: `pip install "ledge-rs[demo]"` once it is published (#25). Python 3.11+ (marimo).
+The demo's dependencies are the `demo` extra of the package: `pip install "ledge-rs-py[demo]"` once it is published (#25). Python 3.11+ (marimo).
 
 The lake is written to `./demo-lake` (override with `LEDGE_DEMO_DIR`). It uses the
 same layout as `ledge-server`, so you can serve it afterwards:

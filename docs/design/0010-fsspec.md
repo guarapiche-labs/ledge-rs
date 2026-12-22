@@ -49,7 +49,7 @@ Modes are `rb` and `wb`; appending isn't supported (objects are immutable versio
 ### Registration and packaging
 
 - `ledgers.fs.LedgeFileSystem` is registered for `ledge` through the `fsspec.specs` **entry point**, so `fsspec.open("ledge://…")` and pandas' `storage_options` find it without an import.
-- `fsspec` is an optional extra: `pip install "ledge-rs[fsspec]"`. Importing `ledgers` doesn't import fsspec.
+- `fsspec` is an optional extra: `pip install "ledge-rs-py[fsspec]"`. Importing `ledgers` doesn't import fsspec.
 - Tests run against both backends (local directory, ledge-server). Polars and pandas are exercised: Polars through file objects, because Polars 2's native readers don't dispatch custom fsspec protocols, and pandas with URLs (`read_csv`, `to_parquet`, `read_parquet`). The `interop` dependency group (pandas, pyarrow) is installed in CI for that.
 
 ## Alternatives considered

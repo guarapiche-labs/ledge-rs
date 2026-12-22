@@ -1,11 +1,11 @@
 # ledgers: Git-style version control for data lakes, from Python
 
-`ledgers` is the Python package of [ledge-rs](https://github.com/guarapiche-labs/ledge-rs): branch, commit, diff and merge over object storage (local disk, S3 and S3-compatible stores, Azure Blob / ADLS Gen2), embedded in your process or through a `ledge-server`. The distribution is called `ledge-rs`; the module is `ledgers`.
+`ledgers` is the Python package of [ledge-rs](https://github.com/guarapiche-labs/ledge-rs): branch, commit, diff and merge over object storage (local disk, S3 and S3-compatible stores, Azure Blob / ADLS Gen2), embedded in your process or through a `ledge-server`. The distribution is called `ledge-rs-py` (PyPI refuses `ledge-rs` as too similar to an existing project); the module is `ledgers`.
 
 ## Install
 
 ```sh
-pip install "ledge-rs[fsspec]"     # once published (#25); the extras: fsspec, demo
+pip install "ledge-rs-py[fsspec]"     # once published (#25); the extras: fsspec, demo
 ```
 
 Until the first release, build it from a checkout (needs Rust and [uv](https://docs.astral.sh/uv/)):

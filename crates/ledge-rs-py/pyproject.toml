@@ -3,7 +3,7 @@ requires = ["maturin>=1.16,<2"]
 build-backend = "maturin"
 
 [project]
-name = "ledge-rs"
+name = "ledge-rs-py"
 description = "Git-style version control for data lakes (Python bindings for ledge-rs)"
 readme = "README.md"
 license = "MIT OR Apache-2.0"
@@ -40,10 +40,10 @@ module-name = "ledgers._ledgers"
 features = ["pyo3/extension-module"]
 
 [project.optional-dependencies]
-# `pip install "ledge-rs[demo]"`: what examples/python/demo.py needs.
+# `pip install "ledge-rs-py[demo]"`: what examples/python/demo.py needs.
 # The notebook needs Python 3.11+ (marimo); ledgers itself supports 3.10+.
 demo = ["marimo>=0.26; python_version >= '3.11'", "polars>=1"]
-# `pip install "ledge-rs[fsspec]"`: ledge:// paths for pandas, Polars, PyArrow, DuckDB (ledgers.fs).
+# `pip install "ledge-rs-py[fsspec]"`: ledge:// paths for pandas, Polars, PyArrow, DuckDB (ledgers.fs).
 fsspec = ["fsspec>=2024.2"]
 
 [project.entry-points."fsspec.specs"]
