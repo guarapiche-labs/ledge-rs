@@ -41,7 +41,7 @@ The full policy, including what is allowed, what is forbidden and what to do if 
 | Path | What |
 | --- | --- |
 | `crates/ledge-rs-core` | The core library: refs, commits, staging, diff, merge |
-| `crates/ledge-rs-cli` | The `ledge` command-line tool |
+| `crates/ledge-rs-cli` | The `ledge` command-line tool. `--no-default-features` builds a lean `ledge` without the web UI and row diffs (no DataFusion, Arrow or axum); the features are `ui`, `sql` and `tables` |
 | `crates/ledge-rs-server` | The `ledge-server` HTTP service |
 | `crates/ledge-rs-client` | HTTP client; implements the same `Repo` interface as the core |
 | `crates/ledge-rs-tables` | Tabular files (CSV, TSV, Parquet, JSON lines) as Arrow, and row-level diffs |

@@ -14,17 +14,28 @@ categories.workspace = true
 name = "ledge"
 path = "src/main.rs"
 
+[features]
+default = ["ui", "sql", "tables"]
+## `ledge ui`: the web UI (axum; brings Arrow for its row diffs).
+ui = ["dep:ledge-rs-ui", "dep:axum", "dep:async-trait"]
+## SQL in `ledge ui` (Apache DataFusion).
+sql = ["ui", "ledge-rs-ui/sql"]
+## `ledge diff --rows`: row-level diffs of tables (Arrow, Parquet).
+tables = ["dep:ledge-rs-tables"]
+
 [dependencies]
-async-trait = "0.1"
-axum = "0.8"
+async-trait = { version = "0.1", optional = true }
+axum = { version = "0.8", optional = true }
 bytes = "1"
 futures = "0.3"
 clap.workspace = true
 ledge-rs-client.workspace = true
 ledge-rs-core = { workspace = true, features = ["s3", "azure"] }
-ledge-rs-tables.workspace = true
-ledge-rs-ui.workspace = true
-object_store = { version = "0.14", features = ["aws"] }
+ledge-rs-tables = { workspace = true, optional = true }
+ledge-rs-ui = { workspace = true, optional = true }
+# Store backends (S3, Azure) come from ledge-rs-core's features above;
+# the CLI only names the trait (RC-08).
+object_store = "0.14"
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "fs", "net", "signal"] }
 

@@ -109,6 +109,7 @@ fn log_of_a_path() {
 }
 
 /// Row-level diffs (design 0009): `ledge diff --rows`.
+#[cfg(feature = "tables")]
 #[test]
 fn diff_rows() {
     let r = Repo::new();
@@ -143,6 +144,28 @@ fn diff_rows() {
 }
 
 /// Filesystem operations (design 0006): cp, mv, rm -r, one-level ls.
+/// #150: a lean build (`--no-default-features`) keeps every command, and
+/// the ones it left out say which feature brings them back.
+#[cfg(not(any(feature = "ui", feature = "tables")))]
+#[test]
+fn lean_build_explains_missing_features() {
+    let r = Repo::new();
+    r.put("main", "people.csv", "id\n1\n");
+    r.ok(&["commit", "main", "-m", "load"]);
+    assert!(r.ok(&["diff", "main~1", "main"]).contains("people.csv"));
+    for (args, feature) in [
+        (&["diff", "main~1", "main", "--rows"][..], "`tables`"),
+        (&["ui", "--listen", "127.0.0.1:0"][..], "`ui`"),
+    ] {
+        let out = r.cmd(args).failure().get_output().stderr.clone();
+        let err = String::from_utf8(out).unwrap();
+        assert!(
+            err.contains("not in this build") && err.contains(feature),
+            "{err}"
+        );
+    }
+}
+
 #[test]
 fn copy_move_and_recursive_delete() {
     let r = Repo::new();
