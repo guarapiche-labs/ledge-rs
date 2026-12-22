@@ -29,7 +29,7 @@ The PyPI project `ledgers` exists: one empty placeholder release (0.1.0, 2026-02
 
 The Rust import path is `ledge_rs_core`. This is consistent, but long; the facade crate would shorten it.
 
-## Amendment (2026-12-22, Proposed): the PyPI distribution is `ledge-rs-py`
+## Amendment (2026-12-22, gfvioli; #248): the PyPI distribution is `ledge-rs-py`
 
 **Context.** PyPI refused `ledge-rs` as too similar to an existing project. Its typosquatting check compares *ultranormalized* names: it removes `.`, `_` and `-`, maps `l`/`i` to `1` and `o` to `0`, then lowercases. `ledge-rs` and the existing placeholder project `ledgers` (see the amendment above) both become `1edgers`, so PyPI will never accept `ledge-rs` while `ledgers` exists.
 
