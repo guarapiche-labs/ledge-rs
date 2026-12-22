@@ -298,6 +298,73 @@ Use this table to file/update GitHub Issues and group fixes without cross-PR con
 | `RC-06`, `RC-07`, `RC-09` | **`v0.2 real-world data`** | `P2`, `size: M`, `area: server`, `area: core` | File `v0.2` modularity & typed-handler issue: split `api.rs`, `repo.rs`, `cli/src/main.rs`, and `py/src/lib.rs` into focused submodules, and return typed `Json<T>` (`Serialize + ToSchema`) directly from server handlers. |
 | `RC-05` (client) + `RC-08` | **`v0.2 real-world data`** | `P2`, `size: S`, `area: cli`, `area: client` | Append to `#150` (lean CLI Cargo features): fix direct `object_store` feature mismatch in `crates/ledge-rs-cli/Cargo.toml` and cache `Credentials::BearerFile` token reads by `mtime`/TTL. |
 | `PY-04`, `PY-05`, `PY-07` | **`v0.2 real-world data`** | `P2`, `size: M`, `area: python` | File `v0.2` Python streaming & ergonomics issue: streaming `put_file` + chunked `LedgeFile._upload_chunk` over `Repo::put_stream`, `detail: bool = False` `@overload` on `diff()`/`uncommitted()`, and `with repo.run_branch(...)` context manager. |
+| `RC-10`, `RC-11` (2026-12-22 amendment) | **`v0.2 real-world data`** | `P3`, `size: S`, `area: server`, `area: client` | Fold into `#192` (server & client cleanup): guard `ledge_auth_verifications_waiting` with an RAII `Drop` guard across `ARGON2_SLOTS.acquire().await`, and `drop(resp)` before `tokio::time::sleep` in `Client::execute`. |
+
+---
+
+## 6. Amendment (2026-12-22 — Request-Limits Wave `#45` Review Notes)
+
+- **Baseline:** `main` at `6070e2fc` after merging `#222` (`ledge-rs-server`), `#223` (`ledge-rs-client`), and `#224` (Helm chart).
+- **Context:** All `v0.1` blockers from Sections 3–5 (`RC-01` in `#196`, `RC-02`/`RC-03` in `#199`/`#205`/`#212`, `RC-04`/`RC-05` server half in `#197`, `RC-08` in `#218`, and `PY-01`–`PY-03`/`PY-06` in `#198`) have landed on `main`. Architectural review of the `#45` request-limits wave (`#222`–`#224`) approved all three PRs and recorded two non-blocking Rust async-hygiene notes for `v0.2` (`#192`):
+
+### `RC-10` (`P3` Async Cancellation Hygiene, `v0.2` `#192`): Cancel-Unsafe Gauge Increment Across `ARGON2_SLOTS.acquire().await`
+
+- **File:** `crates/ledge-rs-server/src/principals.rs:112-121` (introduced in `#222`).
+- **What the code does:**
+  ```rust
+  async fn argon2<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, Error> {
+      let waiting = metrics::gauge!("ledge_auth_verifications_waiting");
+      waiting.increment(1.0);
+      let permit = ARGON2_SLOTS.acquire().await;
+      waiting.decrement(1.0);
+      let _permit = permit.map_err(|e| corrupt("argon2", e))?;
+      tokio::task::spawn_blocking(f)
+          .await
+          .map_err(|e| corrupt("argon2", e))
+  }
+  ```
+- **Why this is non-idiomatic async Rust:** `tokio::sync::Semaphore::acquire` is cancel-safe for semaphore permits, **but** manual increment/decrement pairs spanning an `.await` point are not: if Hyper cancels the HTTP request future while queued on `ARGON2_SLOTS.acquire().await` (client disconnect or timeout), `waiting.decrement(1.0)` never executes and `ledge_auth_verifications_waiting` permanently drifts upward by `+1.0`.
+- **Idiomatic Fix:** Decrement in `Drop` on a stack guard dropped immediately after `acquire().await` resolves:
+  ```rust
+  struct WaitingGuard;
+  impl Drop for WaitingGuard {
+      fn drop(&mut self) {
+          metrics::gauge!("ledge_auth_verifications_waiting").decrement(1.0);
+      }
+  }
+  metrics::gauge!("ledge_auth_verifications_waiting").increment(1.0);
+  let waiting = WaitingGuard;
+  let permit = ARGON2_SLOTS.acquire().await;
+  drop(waiting);
+  ```
+
+---
+
+### `RC-11` (`P3` Connection-Pool Hygiene, `v0.2` `#192`): Holding Unread `429` `Response` Across `Retry-After` Sleep
+
+- **File:** `crates/ledge-rs-client/src/lib.rs:361-366` (introduced in `#223`).
+- **What the code does:**
+  ```rust
+  match again {
+      Some(next) if resp.status() == StatusCode::TOO_MANY_REQUESTS => {
+          tokio::time::sleep(retry_after(&resp, attempt)).await;
+          req = next;
+          attempt += 1;
+      }
+      _ => return Ok(resp),
+  }
+  ```
+- **Why this is suboptimal:** `resp` remains live in the `match` arm's stack frame across `tokio::time::sleep(...).await` (up to `MAX_RETRY_WAIT = 30 s`), keeping the unread `reqwest::Response` body handle and underlying connection slot alive throughout the backoff window instead of releasing it before sleeping.
+- **Idiomatic Fix:** Extract the wait duration and `drop(resp)` before awaiting the timer:
+  ```rust
+  Some(next) if resp.status() == StatusCode::TOO_MANY_REQUESTS => {
+      let wait = retry_after(&resp, attempt);
+      drop(resp);
+      tokio::time::sleep(wait).await;
+      req = next;
+      attempt += 1;
+  }
+  ```
 
 ---
 
