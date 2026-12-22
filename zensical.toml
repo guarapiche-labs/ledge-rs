@@ -1,8 +1,8 @@
 # The documentation site (#71): https://guarapiche-labs.github.io/ledge-rs/
 # Built with Zensical from docs/: `mise run docs` (strict, as CI) or
 # `mise run docs:serve` to preview; deployed by .github/workflows/docs.yml.
-# Zensical and mkdocstrings-python are pinned with hashes in
-# tools/docs/requirements.txt.
+# Zensical and mkdocstrings-python are the `docs` dependency group of
+# crates/ledge-rs-py/pyproject.toml (locked in its uv.lock).
 [project]
 site_name = "ledge-rs"
 site_description = "Git-style version control for data lakes, written in Rust"
@@ -88,7 +88,7 @@ nav = [
 
 [project.theme]
 language = "en"
-logo = "assets/logo.svg"
+logo = "assets/brand/isotype.svg"
 favicon = "assets/logo.svg"
 features = [
   "content.action.edit",

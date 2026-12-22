@@ -1,4 +1,4 @@
-# ledge-rs
+<h1 align="center"><img src="docs/assets/brand/imagotype.svg" alt="ledge-rs" width="560"></h1>
 
 **Git-style version control for data lakes, written in Rust.** Branch, commit, diff and merge over object storage: a pipeline run writes to a branch, and a merge publishes the result to the lake only if the run succeeded.
 

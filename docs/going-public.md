@@ -16,7 +16,7 @@ The steps that need the owner (Gian) when the repository is made public, collect
 - [x] **Dependabot security updates:** already on (version updates are configured in `.github/dependabot.yml`).
 - [x] **Code scanning:** `.github/workflows/codeql.yml` runs while private (Code Security licence). Review open alerts under *Security → Code scanning* before going public.
 - [ ] Branch protection on `main` still requires the CI checks, signed commits and a review.
-- [ ] **Docs site (#71):** *Settings → Pages → Build and deployment → Source: GitHub Actions*. Then run the *Docs* workflow (*Actions → Docs → Run workflow* on `main`), or push to `main`, and check <https://guarapiche-labs.github.io/ledge-rs/>. The workflow builds on every docs PR but deploys only from `main` of a public repository.
+- [ ] **Docs site (#71):** Pages already runs privately (*Settings → Pages*: source *GitHub Actions*, visibility *Private*, set while private). When the repository turns public, Pages becomes public: check that <https://guarapiche-labs.github.io/ledge-rs/> serves the site (re-run the *Docs* workflow on `main` if not), and that the README and PyPI links to it work.
 
 ## First release (v0.1.0)
 

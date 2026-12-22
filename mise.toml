@@ -18,15 +18,13 @@ kind = "0.33.0"         # the end-to-end test's Kubernetes cluster (k8s.yml)
 kubectl = "1.37.1"      # the same
 
 # The docs site (#71). Its Python tools (Zensical, mkdocstrings-python) are
-# pinned with hashes in tools/docs/requirements.txt and installed with
-# `--require-hashes` into .venv-docs/; CI runs the same tasks
-# (.github/workflows/docs.yml).
+# the `docs` dependency group of crates/ledge-rs-py/pyproject.toml, locked
+# with hashes in its uv.lock, and installed into .venv-docs/ (not the
+# bindings' .venv). CI runs the same tasks (.github/workflows/docs.yml).
 [tasks."docs:env"]
-description = "Install the docs tools (hash-checked) into .venv-docs/"
-run = [
-  "uv venv -q --allow-existing .venv-docs",
-  "uv pip sync -q --require-hashes --python .venv-docs tools/docs/requirements.txt",
-]
+description = "Install the docs tools (the locked `docs` group) into .venv-docs/"
+env = { UV_PROJECT_ENVIRONMENT = "{{config_root}}/.venv-docs" }
+run = "uv sync --project crates/ledge-rs-py --locked --only-group docs --no-install-project --python '>=3.11'"
 
 [tasks.docs]
 description = "Build the docs site into site/, strictly, as CI does"

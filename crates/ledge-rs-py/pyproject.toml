@@ -54,6 +54,12 @@ ledge = "ledgers.fs:LedgeFileSystem"
 dev = ["maturin>=1.16,<2", "pytest>=8"]
 # Third-party readers the fsspec tests exercise (`uv sync --group interop`).
 interop = ["pandas>=2", "pyarrow>=15"]
+# The docs site (#71): `mise run docs`. Exact pins; uv.lock holds the hashes.
+# (Python 3.11+; ledgers itself supports 3.10.)
+docs = [
+  "zensical==0.1.7; python_version >= '3.11'",
+  "mkdocstrings-python==2.0.12; python_version >= '3.11'",
+]
 
 [tool.uv]
 # Rebuild the extension when the Rust code changes (uv otherwise caches the build).

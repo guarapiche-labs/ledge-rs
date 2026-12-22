@@ -3,9 +3,11 @@
 # Every docs change is built (strict: a broken link fails) and its links out
 # of docs/ are checked. Zensical reads the Python API from the type stubs, so
 # nothing is compiled: a run takes seconds. Pushes to main deploy to GitHub
-# Pages once the repository is public (#25), like release.yml; until then the
-# deploy job is skipped. The build is `mise run docs` (mise.toml); Zensical and
-# mkdocstrings-python are pinned with hashes in tools/docs/requirements.txt.
+# Pages. While the repository is private, Pages is private too (Enterprise
+# access control: organisation members only, at a *.pages.github.io URL);
+# once public, the site is https://guarapiche-labs.github.io/ledge-rs/.
+# The build is `mise run docs` (mise.toml): Zensical and mkdocstrings-python
+# are the `docs` dependency group of crates/ledge-rs-py, locked in uv.lock.
 name: Docs
 
 on:
@@ -18,6 +20,8 @@ on:
       - crates/ledge-rs-py/README.md # included as the Python quick start
       - crates/ledge-rs-client/README.md # included in the Rust page
       - tools/docs/**
+      - crates/ledge-rs-py/pyproject.toml # the `docs` dependency group
+      - crates/ledge-rs-py/uv.lock
       - mise.toml
       - mise.lock
       - .github/workflows/docs.yml
@@ -42,18 +46,18 @@ jobs:
         with:
           install_args: uv
       # tools/docs/check_links.py, then zensical build --strict --clean, with
-      # the hash-checked tools of tools/docs/requirements.txt (mise.toml)
+      # the locked `docs` group of crates/ledge-rs-py (mise.toml)
       - name: Check links and build (strict)
         run: mise run docs
       - uses: actions/upload-pages-artifact@v5.0.1
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !github.event.repository.private
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         with:
           path: site
 
   deploy:
     name: Deploy to GitHub Pages
     needs: build
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !github.event.repository.private
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       pages: write
