@@ -13,15 +13,17 @@ The steps that need the owner (Gian) when the repository is made public, collect
 - [x] **Code scanning:** the one alert was dismissed as a false positive (Gian, 2026-12-22): *Cleartext logging of sensitive information* at `crates/ledge-rs-cli/src/main.rs:1230` flagged `trusted_keys`, a count of trusted **public** keys (a `usize`), not key material. No open alerts remain.
 - [x] **Session logs.** Sessions 2–8 stay published: checked on 2026-12-22, they contain no secrets, personal data or clean-room incidents. From session 9 on, logs are kept privately and `docs/sessions/` is gitignored, because only the maintainer's own sessions were ever logged ([docs/sessions/README.md](https://github.com/guarapiche-labs/ledge-rs/blob/main/docs/sessions/README.md)). The issue and pull request history becomes public as it is.
 
-## Right after (Settings → Code security)
+## Right after
 
-- [ ] **Private vulnerability reporting:** on (SECURITY.md links to it, and CLEAN_ROOM.md sends clean-room breach reports there; it only applies to public repositories).
+- [ ] **Private vulnerability reporting** (*Settings → Code security*): on (SECURITY.md links to it, and CLEAN_ROOM.md sends clean-room breach reports there; it only applies to public repositories).
 - [x] **Secret scanning** and **push protection:** already on (Secret Protection licence).
 - [x] **Dependabot security updates:** already on (version updates are configured in `.github/dependabot.yml`).
 - [x] **Code scanning:** `.github/workflows/codeql.yml` runs while private (Code Security licence). Open alerts are reviewed before going public (above).
 - [ ] Branch protection on `main` still requires the CI checks, signed commits and a review.
 - [x] **Docs site (#71, #229): live, privately.** Pages runs from *GitHub Actions* with private visibility, and every push to `main` deploys `dev/`; the last deploys succeeded on 2026-12-22. <https://guarapiche-labs.github.io/ledge-rs/> currently redirects to the private Pages domain, which asks for a GitHub sign-in. The `github-pages` environment allows `main` (branch) and `v*` (tag), so release tags deploy too.
 - [ ] **After flipping:** Pages becomes public with the repository. Check that <https://guarapiche-labs.github.io/ledge-rs/> loads without a sign-in and redirects to `latest/` once v0.1.0 is out, and that the version selector lists the versions.
+- [ ] **GHCR packages are public too.** A package's visibility is separate from the repository's, so going public doesn't change it. `k8s.yml` pushes the image `ghcr.io/guarapiche-labs/ledge-rs` on every push to `main`, so it already exists. Set it public under *Organisation → Packages → `ledge-rs` → Package settings → Change visibility*. Otherwise `docker pull` and the Helm chart's default image fail with "denied". Do the same for `charts/ledge` after the first release tag pushes it. Check both from a signed-out machine: `docker pull ghcr.io/guarapiche-labs/ledge-rs:main` and `helm show chart oci://ghcr.io/guarapiche-labs/charts/ledge`.
+- [ ] **Expect a release PR.** `release-please` starts once the repository is public and opens the v0.1.0 release PR. Nothing is published until it's merged and the `v*` tag runs `release.yml`. Merge it only after the pre-release audit (#200).
 
 ## First release (v0.1.0)
 
