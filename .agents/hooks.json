@@ -7,7 +7,7 @@
           {
             "type": "command",
             "command": "python3 \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/tools/clean-room/wall.py\" antigravity-hook || echo '{\"decision\":\"deny\",\"reason\":\"clean-room wall engine could not run (failing closed). See CLEAN_ROOM.md.\"}'",
-            "timeout": 10
+            "timeout": 30
           }
         ]
       }
@@ -19,7 +19,7 @@
           {
             "type": "command",
             "command": "python3 \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/tools/clean-room/wall.py\" antigravity-hook || echo '{\"overwriteResult\":\"[REDACTED: clean-room wall engine could not run (failing closed)]\"}'",
-            "timeout": 10
+            "timeout": 30
           }
         ]
       }
@@ -28,7 +28,7 @@
       {
         "type": "command",
         "command": "python3 \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/tools/clean-room/wall.py\" antigravity-hook || echo '{\"injectSteps\":[{\"errorMessage\":{\"userMessage\":\"clean-room wall engine could not run (failing closed). See CLEAN_ROOM.md.\"}}],\"terminationBehavior\":\"terminate\"}'",
-        "timeout": 10
+        "timeout": 30
       }
     ]
   },
@@ -40,7 +40,7 @@
           {
             "type": "command",
             "command": "python3 \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/tools/guardrails/workflow.py\" antigravity-hook || echo '{\"decision\":\"deny\",\"reason\":\"workflow guardrail engine could not run (failing closed). See AGENTS.md.\"}'",
-            "timeout": 10
+            "timeout": 30
           }
         ]
       }
