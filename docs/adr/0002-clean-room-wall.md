@@ -47,7 +47,7 @@ Adopt the rules in [CLEAN_ROOM.md](https://github.com/guarapiche-labs/ledge-rs/b
 
 **Consequences.** API compatibility (#54) can't be checked against a running lakeFS; it is built from the prose docs and checked with third-party clients. The rest of the review's engineering findings are tracked in #233 (content and prompt checks), #234 (fail-closed adapters), #235 (verdict log) and #236 (human-only unlock).
 
-## Amendment (2026-12-22, Proposed): the wall is locked against agents
+## Amendment (2026-12-22, gfvioli; #242): the wall is locked against agents
 
 **Context.** The wall runs from files in this repository, so an agent that edits them changes the wall that is checking it. The edit takes effect locally before any review (#236).
 
