@@ -17,5 +17,6 @@ The **Sources** section is required. It is how ledge-rs shows that its behavior 
 | [0009](0009-row-diffs.md) | Row-level diffs of tables in the UI, CLI and Python (`ledge-rs-tables`) | Implemented |
 | [0010](0010-fsspec.md) | `ledge://` paths for Python data tools (fsspec) | Implemented |
 | [0011](0011-zero-copy-import.md) | Zero-copy import: register existing objects as a commit | Draft, for review |
-| [0012](0012-audit-log.md) | Audit log: who moved which ref (events, sinks, hash-chained batches) | Accepted; events and stdout sink implemented (#177), storage sink pending (#153) |
+| [0012](0012-audit-log.md) | Audit log: who moved which ref (events, sinks, hash-chained batches) | Implemented (#177, storage sink #182) |
 | [0013](0013-cli-login.md) | `ledge login`: OIDC device flow and token cache for the CLI | Draft, for review |
+| [0014](0014-request-limits.md) | Request limits: failed-authentication and per-principal rate limits, body sizes (#45) | Accepted |
