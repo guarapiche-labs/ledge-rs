@@ -30,7 +30,14 @@ The clean-room wall ([CLEAN_ROOM.md](https://github.com/guarapiche-labs/ledge-rs
 - **Still allowed:** reading, running and copying *out of* the wall (`python3 tools/clean-room/wall.py scan`, `cp tools/clean-room/wall.py /tmp/x`).
 - **Not caught:** indirection such as `cd` followed by a relative path, variables, `eval` or base64. That is what layer 2 is for.
 
-**Layer 2: commits.** `.githooks/pre-commit` runs `lock.py check-staged`. If the commit is an agent's and its staged changes touch a protected path, it needs an active override. A commit counts as an agent's if the committer identity contains `[bot]` (as `git agent commit` sets it) or the environment has an agent session ID. Every file change ends in a commit before it can reach GitHub, and agents may not use `--no-verify` (workflow guardrail `no-hook-bypass`). So no agent change to the wall gets published without an override. CODEOWNERS review remains the final control.
+**Layer 2: commits.** `lock.py check-staged` runs from three git hooks, because `cherry-pick`, `rebase`, `merge` and `am` skip `pre-commit` (#244):
+- `pre-commit` covers plain commits;
+- `prepare-commit-msg` covers `cherry-pick`, `rebase` and `merge`, and plain commits again;
+- `pre-applypatch` covers `am`.
+
+Each can abort with the change already in the index. `check-staged` checks the repository being committed to. If the commit is an agent's and its staged changes touch a protected path, it needs an active override. A commit counts as an agent's if the committer identity contains `[bot]` (as `git agent commit` sets it) or the environment has an agent session ID. Every file change ends in a commit before it can reach GitHub, and agents may not use `--no-verify` (workflow guardrail `no-hook-bypass`). So no agent change to the wall gets published without an override. CODEOWNERS review remains the final control.
+
+**Not at push time.** `git agent-push` publishes through GitHub's API and runs no repository hooks, so a push-time check belongs in countersign (an extra-engine hook in `git agent-push`) once it takes over the lock.
 
 **Overrides,** following countersign design 0005 and ADR 0005, so that countersign can take them over unchanged:
 
@@ -61,6 +68,7 @@ If one exists, the call or commit goes ahead and `override.used` is audited. `lo
 | No terminal (agent shell, CI) | `unlock` refuses; nothing is written |
 | Key without a passphrase, or not in the anchor | `unlock` refuses |
 | Clock skew | It can only shorten an override; creation requires a signature less than 120 s old |
+| A checkout without `lock.py` (any commit before #242) | Every agent tool call fails closed. Decided on #245 (Gian, 2026-12-22): keep that, and do such work in a separate `git worktree` so the main checkout always has the lock |
 | countersign installed later | It reads the same anchor, overrides and audit log. Its R11 also protects `.agents/`, `.claude/`, `.pi/` and `.githooks/` with no override possible, so those then become hand-edit only |
 
 ## Alternatives considered

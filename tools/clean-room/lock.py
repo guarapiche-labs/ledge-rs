@@ -140,8 +140,8 @@ class Hit:
     detail: str
 
 
-def protected_rule(path_text: str, cwd: str | Path) -> str | None:
-    """The rule that protects this path, or None."""
+def protected_rule(path_text: str, cwd: str | Path, root: Path | None = None) -> str | None:
+    """The rule that protects this path (in `root`, by default this engine's repository), or None."""
     s = path_text.strip().strip("'\"")
     if not s or "\n" in s or len(s) > 4096:
         return None
@@ -149,7 +149,7 @@ def protected_rule(path_text: str, cwd: str | Path) -> str | None:
     s = re.sub(r"^(\$HOME|\$\{HOME\})(?=/|$)", home, s)
     s = os.path.expanduser(s)
     p = Path(s) if os.path.isabs(s) else Path(cwd) / s
-    root = repo_root().resolve()
+    root = (root or repo_root()).resolve()
     for cand in {Path(os.path.normpath(p)), Path(os.path.realpath(p))}:
         for ext in (config_dir(), state_dir()):
             ext = Path(os.path.normpath(ext.expanduser()))
@@ -178,6 +178,8 @@ _WRAPPERS = {"sudo", "env", "command", "nohup", "time", "exec", "doas", "nice", 
 _ANY_ARG = {"mv", "rm", "rmdir", "unlink", "shred", "truncate", "touch", "chmod", "chown", "ln", "tee", "patch", "mkdir"}
 _LAST_ARG = {"cp", "install", "rsync", "scp"}
 _INTERPRETERS = {"python", "python3", "node", "deno", "bun", "perl", "ruby", "sh", "bash", "zsh"}
+# What may stand before `lock.py` in a command that runs it.
+_LAUNCHERS = _INTERPRETERS | {"uv", "run", "uvx", "poetry", "pdm", "pipx", "exec", "nohup", "timeout"}
 # Writing from inside an interpreter, a heredoc or an inline script.
 _WRITE_API = re.compile(
     r"write_text|write_bytes|\.write\(|open\([^)]*['\"][wax+]|writeFile|appendFile|createWriteStream|"
@@ -210,11 +212,20 @@ def _segments(tokens: list[str]) -> list[list[str]]:
     return segs
 
 
+def _runs_unlock(args: list[str]) -> bool:
+    """`lock.py unlock` in command position (run directly or by an interpreter), not in prose."""
+    for i, a in enumerate(args):
+        if os.path.basename(a) == "lock.py":
+            following = [x for x in args[i + 1 :] if not x.startswith("-")]
+            return bool(following) and following[0] == "unlock"
+        if not (a.startswith("-") or os.path.basename(a) in _LAUNCHERS):
+            return False
+    return False
+
+
 def shell_hits(command: str, cwd: str | Path) -> list[Hit]:
     hits: list[Hit] = []
     text = re.sub(r"\\\r?\n", " ", command)
-    if re.search(r"\block\.py\b[^\n;&|]*\bunlock\b", text):
-        hits.append(Hit(RULE_HUMAN_ONLY, "lock.py unlock needs the human at a terminal"))
 
     def check(arg: str, why: str) -> None:
         rule = protected_rule(arg, cwd)
@@ -245,6 +256,11 @@ def shell_hits(command: str, cwd: str | Path) -> list[Hit]:
             rest = [a for a in args[1:] if not a.startswith("-") or a == "-"]
             if name in _INTERPRETERS:
                 interpreter_seen = True
+            if _runs_unlock(args):
+                hits.append(Hit(RULE_HUMAN_ONLY, "lock.py unlock needs the human at a terminal"))
+            if name in ("sh", "bash", "zsh", "dash") and "-c" in args[1:-1]:
+                # `bash -c '...'`: check the inner script like a command line of its own.
+                hits.extend(shell_hits(args[args.index("-c", 1) + 1], cwd))
             if name in _ANY_ARG:
                 for a in rest:
                     check(a, name)
@@ -432,12 +448,14 @@ def cmd_check_staged() -> int:
     """pre-commit: an agent commit that changes the wall needs an active override."""
     if not _is_agent_commit():
         return 0
-    root = repo_root()
+    # The repository being committed to (git runs hooks at its top level).
+    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip()
+    root = Path(top) if top else repo_root()
     names = subprocess.run(
         ["git", "-C", str(root), "diff", "--cached", "--name-only", "--diff-filter=ACDMRT", "-z"],
         capture_output=True, text=True, check=True,
     ).stdout.split("\0")
-    touched = [n for n in names if n and protected_rule(str(root / n), root)]
+    touched = [n for n in names if n and protected_rule(str(root / n), root, root)]
     if not touched:
         return 0
     override = active_override()
