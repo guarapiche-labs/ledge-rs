@@ -104,6 +104,9 @@ jobs:
             --set auth.mdoe=none
           refused --set storage=s3://b/x --set auth.bootstrapAdmin.existingSecret=adm \
             --set logFormat=xml
+          # request limits (#45): rates and sizes can't be negative
+          refused --set storage=s3://b/x --set auth.bootstrapAdmin.existingSecret=adm \
+            --set limits.rate.perSecond=-1
           refused --set storage=s3://b/x
           # a private key must never end up in the trusted (public) keys
           refused --set storage=s3://b/x \

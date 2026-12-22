@@ -606,6 +606,60 @@
           "description": "Proxy IPs or CIDRs whose X-Forwarded-For header is trusted (LEDGE_AUDIT_TRUSTED_PROXIES)"
         }
       }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Request limits per replica (design 0014); they apply only with authentication on, and 0 turns one off",
+      "properties": {
+        "rate": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "perSecond": {
+              "anyOf": [
+                {
+                  "type": "number",
+                  "minimum": 0
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[0-9]+(\\.[0-9]+)?$"
+                }
+              ],
+              "description": "Requests per second per principal (LEDGE_RATE_LIMIT_RPS); a string is accepted because helm --set reads fractions as strings"
+            },
+            "burst": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Requests a principal may make at once before the rate applies (LEDGE_RATE_LIMIT_BURST)"
+            },
+            "exempt": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": "Principals that are never rate-limited (LEDGE_RATE_LIMIT_EXEMPT)"
+            }
+          }
+        },
+        "authFailuresPerMinute": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Failed authentications per minute per client IP before it is refused without checking credentials (LEDGE_AUTH_FAILURES_PER_MINUTE); the client IP needs audit.trustedProxies behind an ingress"
+        },
+        "maxJsonBodyMiB": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Largest JSON or form request body in MiB (LEDGE_MAX_JSON_BODY_MIB)"
+        },
+        "maxObjectMiB": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Largest uploaded object in MiB, 0 for unlimited (LEDGE_MAX_OBJECT_MIB)"
+        }
+      }
     }
   }
 }

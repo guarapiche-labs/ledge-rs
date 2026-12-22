@@ -101,6 +101,19 @@ audit:
   reads: true          # LEDGE_AUDIT_READS: log read requests too, not only changes
   maxPaths: 100        # LEDGE_AUDIT_MAX_PATHS: list a commit's paths up to this many
   trustedProxies: []   # LEDGE_AUDIT_TRUSTED_PROXIES: IPs/CIDRs whose X-Forwarded-For is believed
+                       # (the client IP for the audit log and for limits.authFailuresPerMinute)
+
+# Request limits, per replica (design 0014, docs/deploying.md). They apply
+# only with auth.mode=on; 0 turns a limit off. With N replicas, a principal
+# gets up to N times the rate.
+limits:
+  rate:
+    perSecond: 200          # LEDGE_RATE_LIMIT_RPS: requests per second per principal
+    burst: 1000             # LEDGE_RATE_LIMIT_BURST: requests at once before the rate applies
+    exempt: []              # LEDGE_RATE_LIMIT_EXEMPT: principals never limited (e.g. a bulk importer)
+  authFailuresPerMinute: 30 # LEDGE_AUTH_FAILURES_PER_MINUTE: per client IP; refused before checking credentials
+  maxJsonBodyMiB: 2         # LEDGE_MAX_JSON_BODY_MIB: largest JSON or form body
+  maxObjectMiB: 0           # LEDGE_MAX_OBJECT_MIB: largest uploaded object (0: unlimited)
 extraEnv: []
 
 service:
