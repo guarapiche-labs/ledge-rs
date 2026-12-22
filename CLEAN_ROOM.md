@@ -10,30 +10,29 @@ ledge-rs reimplements the *ideas* of lakeFS (branches, commits, diff and merge o
 - The [lakeFS README](https://github.com/treeverse/lakeFS/blob/master/README.md) says Treeverse considers sharing lakeFS source with an AI agent a license violation and reserves the right to take legal action.
 - ledge-rs is written mostly by AI agents. An agent cannot "unsee" what is put in its context, so the only safe rule is that **no lakeFS source ever enters an agent's context**, from any version, under any license.
 
-Note that older lakeFS releases are Apache-2.0, so copying from them would probably be legal. We still forbid it. The point of ledge-rs is new engineering work that can be shown to be independent.
+Note that older lakeFS releases are Apache-2.0, so copying from them would probably be legal. We still forbid it, and we don't run them either. The point of ledge-rs is new engineering work that can be shown to be independent.
 
 ## The rules
 
 1. **Allowed sources.** Use only these:
    - the public prose documentation at `docs.lakefs.io` and `lakefs.io`;
    - the lakeFS `README` and `LICENSE` files;
-   - discussion pages on GitHub (issues, release notes, pull request conversations), but never diffs;
-   - the *observed behavior* of a lakeFS release **before 1.87.0**, run as a black box (for example its Docker image), by calling its API and looking at responses.
+   - discussion pages on GitHub (issues, release notes, pull request conversations), but never diffs.
 2. **Forbidden: source in any form.** This covers lakeFS source code of any version, and anything derived from it:
    - git clones;
    - GitHub tree, blob, blame, commit and diff views;
    - source archives;
    - Go module downloads and caches, and `pkg.go.dev`;
-   - the source of published client packages (Python SDK, Java/Hadoop clients, npm packages);
+   - the source of published client packages (Python SDK, Java/Hadoop clients, npm packages), and installing them or any package that installs them;
    - code search engines and mirrors;
    - AI-generated summaries of the repository (for example DeepWiki);
-   - OpenAPI spec files (the "swagger" YAML/JSON files) of any version, from any host, including the copy the docs site loads for its API reference page. API compatibility comes from prose docs and from responses observed on a running pre-1.87.0 server.
+   - OpenAPI spec files (the "swagger" YAML/JSON files) of any version, from any host, and the pages generated from them: the docs site's API reference page and the generated SDK docs. API compatibility comes from the prose docs only.
 3. **Never paste lakeFS source into any AI tool.** This includes the tools used to build ledge-rs, any other AI tool, and AI tools used outside the project.
 4. **Cite your sources.** Every design note in [`docs/design/`](docs/design/) lists the public pages its behavior came from. This is how we can show independent creation later.
 5. **Use the name for description only.** Call ledge-rs "lakeFS-compatible" when describing it. Never use the lakeFS name or logo as ledge-rs branding.
-6. **Black-box runs: only releases before 1.87.0, and only from the outside.** Tests may run official lakeFS releases **before 1.87.0** (the Apache-2.0 ones), as a release binary or a container image. Extracting a release archive in order to run the binary is allowed. Nothing else is: no reading, decompiling or browsing what is inside the archive, binary or image (including its web UI bundle). Only network behavior is observed: requests and responses. Releases 1.87.0 and later are never run. (Decided 2026-12-17.)
+6. **No lakeFS releases, of any version.** Nobody working on ledge-rs runs, downloads, pulls or installs a lakeFS release: no binaries, archives, container images, Helm charts or packages, and that includes the Apache-2.0 releases before 1.87.0. Release *notes* are discussion pages and stay allowed (rule 1). (Decided 2026-12-17 to allow black-box runs of releases before 1.87.0; tightened by Gian on 2026-12-22 to none at all, #231.)
 
-Third-party code that integrates with lakeFS but is **not** Treeverse code is outside the wall. Examples are delta-rs's `deltalake-lakefs` crate and `lakefs-spec`. Read their own documentation and licenses as usual.
+Third-party code that integrates with lakeFS but is **not** Treeverse code is outside the wall, as long as it doesn't install or bundle a Treeverse client package. delta-rs's `deltalake-lakefs` crate is an example (its dependencies include no Treeverse package; checked 2026-12-22 for 1.0.0). Read its own documentation and license as usual. `lakefs-spec` is **not** outside the wall: it installs the Treeverse Python SDK, so it is forbidden like the SDK itself.
 
 ## Enforcement: one engine, five adapters
 
@@ -82,7 +81,8 @@ Antigravity needs **App v2.38.0+ or CLI v1.5.22+**. Older versions do not send t
 
 The wall is a seatbelt, not a vault:
 
-- It recognises known routes to the source. It cannot recognise source text that has been retyped, renamed or translated into another language.
+- It recognises known routes to the source. It undoes cheap disguises before matching (percent-encoding, quotes inside a word, shell line continuations), but not real indirection such as variables, scripts or base64. It cannot recognise source text that has been retyped, renamed or translated into another language.
+- It matches lakeFS names, so it can block our own work by mistake. Test fixtures in `tools/clean-room/test_wall.py` therefore use placeholders (`{T}/{L}`), and the wall's own rules avoid spelling a blocked string literally.
 - Agents without an adapter are not covered. That includes other harnesses, web chat UIs, and agents run outside this repository.
 - Antigravity hook timeouts fail open (see above).
 - Humans can bypass the git hook with `--no-verify`. CI still catches this.

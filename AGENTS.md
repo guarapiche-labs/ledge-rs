@@ -12,7 +12,8 @@ You are working on **ledge-rs**, a clean-room Rust reimplementation of Git-style
 Read [CLEAN_ROOM.md](CLEAN_ROOM.md) before doing anything else. In short:
 
 - **Never access lakeFS source code**, from any version or by any route. That includes git clones, GitHub tree, blob, commit and diff views, source archives, Go modules, `pkg.go.dev`, client SDK packages, code search, mirrors and AI repository summaries. OpenAPI spec files count as source too, from any host.
-- **Allowed:** prose docs on `docs.lakefs.io` and `lakefs.io`, the lakeFS `README` and `LICENSE`, GitHub discussion pages (never diffs), and black-box runs (network behavior only) of official lakeFS releases **before 1.87.0**.
+- **Allowed:** prose docs on `docs.lakefs.io` and `lakefs.io`, the lakeFS `README` and `LICENSE`, and GitHub discussion pages (never diffs).
+- **Forbidden too: lakeFS releases of any version.** No binaries, archives, container images, Helm charts or client packages, including the Apache-2.0 releases before 1.87.0 (Gian, 2026-12-22, #231).
 - If a tool call is **blocked by the clean-room wall**, do not look for another route to the same information. Use the public docs, or ask the human.
 - If a tool result is **redacted** by the wall, disregard it completely and tell the human.
 - If you realise you may have seen lakeFS source, **stop and tell the human** (see "If something gets through" in CLEAN_ROOM.md).

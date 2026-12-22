@@ -10,7 +10,7 @@ Closes #
 
 ## Public sources
 
-<!-- Which public docs or black-box observations did this behavior come from? "n/a" for non-behavioral changes. -->
+<!-- Which public prose docs did this behavior come from? "n/a" for non-behavioral changes. -->
 
 ## Checklist
 

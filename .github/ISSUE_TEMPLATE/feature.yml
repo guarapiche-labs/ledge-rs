@@ -25,7 +25,7 @@ body:
     id: sources
     attributes:
       label: Public sources
-      description: Public docs or black-box observations this behavior comes from ("n/a" if none).
+      description: Public prose docs this behavior comes from ("n/a" if none).
   - type: checkboxes
     id: cleanroom
     attributes:
