@@ -1,8 +1,7 @@
 """The brand files stay consistent (#71).
 
 docs/assets/brand/ holds the isotype (the mark), the logotype (the wordmark)
-and the imagotype (both); docs/assets/logo.svg is the isotype in a square
-frame. The mark and the wordmark are written once per file between
+and the imagotype (both). The mark and the wordmark are written once per file between
 `<!-- mark…:begin -->`/`end` and `<!-- wordmark:begin -->`/`end` comments;
 these tests check every file has the same text there, so a change to the
 mark (say, the node radius) can't reach only some of them.
@@ -17,7 +16,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 BRAND = ROOT / "docs" / "assets" / "brand"
-SQUARE = ROOT / "docs" / "assets" / "logo.svg"
 UI = ROOT / "crates" / "ledge-rs-ui" / "src" / "assets"
 
 
@@ -30,13 +28,13 @@ def block(path: Path, name: str) -> str:
 
 class Brand(unittest.TestCase):
     def test_every_file_is_svg(self):
-        for f in [*BRAND.glob("*.svg"), SQUARE, *UI.glob("*.svg")]:
+        for f in [*BRAND.glob("*.svg"), *UI.glob("*.svg")]:
             with self.subTest(f.name):
                 doc = xml.dom.minidom.parse(str(f))
                 self.assertEqual(doc.documentElement.tagName, "svg")
 
     def test_the_mark_is_the_same_everywhere(self):
-        files = [BRAND / "isotype.svg", BRAND / "imagotype.svg", SQUARE]
+        files = [BRAND / "isotype.svg", BRAND / "imagotype.svg"]
         for name in ("mark:defs", "mark"):
             want = block(files[0], name)
             for f in files[1:]:
@@ -51,9 +49,8 @@ class Brand(unittest.TestCase):
         radii = re.findall(r'<circle id="node"[^>]* r="([0-9.]+)"', (BRAND / "isotype.svg").read_text())
         self.assertEqual(len(radii), 1, "the node radius is set once")
 
-    def test_the_web_ui_copies_match(self):
+    def test_the_web_ui_copy_matches(self):
         self.assertEqual((UI / "isotype.svg").read_bytes(), (BRAND / "isotype.svg").read_bytes())
-        self.assertEqual((UI / "logo.svg").read_bytes(), SQUARE.read_bytes())
 
 
 if __name__ == "__main__":

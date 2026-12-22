@@ -83,7 +83,6 @@ pub fn router(source: Arc<dyn RepoSource>, base: &str) -> Router {
         .route("/", get(pages::home))
         .route("/style.css", get(stylesheet))
         .route("/isotype.svg", get(|| async { svg(ISOTYPE_SVG) }))
-        .route("/logo.svg", get(|| async { svg(LOGO_SVG) }))
         .route("/r/{repo}", get(pages::repo))
         .route("/r/{repo}/tree", get(pages::tree))
         .route("/r/{repo}/blob", get(pages::blob))
@@ -142,11 +141,10 @@ pub fn standalone_page(title: &str, stylesheet_href: &str, body: &Html) -> Html 
     }
 }
 
-/// The ledge-rs isotype, a copy of `docs/assets/brand/isotype.svg` (the app
-/// bar). A file, not inline markup: it carries its own `<style>` and ids.
+/// The ledge-rs isotype, a copy of `docs/assets/brand/isotype.svg`: the app
+/// bar and the tab icon. A file, not inline markup: it carries its own
+/// `<style>` and ids.
 const ISOTYPE_SVG: &str = include_str!("assets/isotype.svg");
-/// The isotype in a square frame, a copy of `docs/assets/logo.svg` (the tab icon).
-const LOGO_SVG: &str = include_str!("assets/logo.svg");
 
 fn svg(body: &'static str) -> Response {
     (

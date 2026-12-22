@@ -5,7 +5,7 @@ type: application
 version: 0.0.1
 appVersion: "0.0.1"
 home: https://github.com/guarapiche-labs/ledge-rs
-icon: https://raw.githubusercontent.com/guarapiche-labs/ledge-rs/main/docs/assets/logo.svg
+icon: https://raw.githubusercontent.com/guarapiche-labs/ledge-rs/main/docs/assets/brand/isotype.svg
 sources:
   - https://github.com/guarapiche-labs/ledge-rs
 keywords: [data-lake, version-control, git, s3, azure, object-storage, lakefs-compatible]

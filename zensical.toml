@@ -45,35 +45,39 @@ nav = [
     { "Rust crates" = "rust.md" },
     { "Errors" = "errors.md" },
   ] },
-  { "Design notes" = [
-    { "Overview" = "design/README.md" },
-    { "0001 Core data model" = "design/0001-core-data-model.md" },
-    { "0002 Service" = "design/0002-service.md" },
-    { "0003 Web UI" = "design/0003-web-ui.md" },
-    { "0004 Storage protection" = "design/0004-storage-protection.md" },
-    { "0005 RBAC" = "design/0005-rbac.md" },
-    { "0006 Filesystem operations" = "design/0006-filesystem-operations.md" },
-    { "0007 fsck" = "design/0007-fsck.md" },
-    { "0008 Path history" = "design/0008-path-history.md" },
-    { "0009 Row diffs" = "design/0009-row-diffs.md" },
-    { "0010 fsspec" = "design/0010-fsspec.md" },
-    { "0011 Zero-copy import" = "design/0011-zero-copy-import.md" },
-    { "0012 Audit log" = "design/0012-audit-log.md" },
-    { "0013 ledge login" = "design/0013-cli-login.md" },
-    { "0014 Request limits" = "design/0014-request-limits.md" },
-  ] },
-  { "Architecture decisions" = [
-    { "Overview" = "adr/README.md" },
-    { "0001 Dual license" = "adr/0001-dual-license.md" },
-    { "0002 Clean-room wall" = "adr/0002-clean-room-wall.md" },
-    { "0003 Naming" = "adr/0003-naming.md" },
-    { "0004 Metadata in object storage" = "adr/0004-metadata-in-object-storage.md" },
-    { "0005 Test object store" = "adr/0005-test-object-store.md" },
-    { "0006 CDLA root certificates" = "adr/0006-cdla-permissive-root-certs.md" },
-    { "0007 RSA advisory" = "adr/0007-rsa-advisory-for-jwt-verification.md" },
-    { "0008 RBAC roles and scopes" = "adr/0008-rbac-roles-and-scopes.md" },
-    { "0009 Signed commits" = "adr/0009-signed-commits.md" },
-    { "0010 Storage format v1" = "adr/0010-storage-format-v1.md" },
+  # Design notes and ADRs are long lists: nested under one heading, they
+  # start collapsed (navigation.sections only expands the top level).
+  { "Architecture" = [
+    { "Design notes" = [
+      { "Overview" = "design/README.md" },
+      { "0001 Core data model" = "design/0001-core-data-model.md" },
+      { "0002 Service" = "design/0002-service.md" },
+      { "0003 Web UI" = "design/0003-web-ui.md" },
+      { "0004 Storage protection" = "design/0004-storage-protection.md" },
+      { "0005 RBAC" = "design/0005-rbac.md" },
+      { "0006 Filesystem operations" = "design/0006-filesystem-operations.md" },
+      { "0007 fsck" = "design/0007-fsck.md" },
+      { "0008 Path history" = "design/0008-path-history.md" },
+      { "0009 Row diffs" = "design/0009-row-diffs.md" },
+      { "0010 fsspec" = "design/0010-fsspec.md" },
+      { "0011 Zero-copy import" = "design/0011-zero-copy-import.md" },
+      { "0012 Audit log" = "design/0012-audit-log.md" },
+      { "0013 ledge login" = "design/0013-cli-login.md" },
+      { "0014 Request limits" = "design/0014-request-limits.md" },
+    ] },
+    { "Decisions (ADRs)" = [
+      { "Overview" = "adr/README.md" },
+      { "0001 Dual license" = "adr/0001-dual-license.md" },
+      { "0002 Clean-room wall" = "adr/0002-clean-room-wall.md" },
+      { "0003 Naming" = "adr/0003-naming.md" },
+      { "0004 Metadata in object storage" = "adr/0004-metadata-in-object-storage.md" },
+      { "0005 Test object store" = "adr/0005-test-object-store.md" },
+      { "0006 CDLA root certificates" = "adr/0006-cdla-permissive-root-certs.md" },
+      { "0007 RSA advisory" = "adr/0007-rsa-advisory-for-jwt-verification.md" },
+      { "0008 RBAC roles and scopes" = "adr/0008-rbac-roles-and-scopes.md" },
+      { "0009 Signed commits" = "adr/0009-signed-commits.md" },
+      { "0010 Storage format v1" = "adr/0010-storage-format-v1.md" },
+    ] },
   ] },
   { "Project" = [
     { "Verification reports" = [
@@ -89,7 +93,7 @@ nav = [
 [project.theme]
 language = "en"
 logo = "assets/brand/isotype.svg"
-favicon = "assets/logo.svg"
+favicon = "assets/brand/isotype.svg"
 features = [
   "content.action.edit",
   "content.code.copy",

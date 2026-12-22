@@ -233,7 +233,7 @@ impl<'a> Page<'a> {
                     meta name="viewport" content="width=device-width, initial-scale=1";
                     title { (self.title) " · ledge" }
                     link rel="stylesheet" href={ (base) "/style.css" };
-                    link rel="icon" type="image/svg+xml" href={ (base) "/logo.svg" };
+                    link rel="icon" type="image/svg+xml" href={ (base) "/isotype.svg" };
                 }
                 body {
                     header.appbar {
@@ -2692,8 +2692,8 @@ mod tests {
         assert!(matches!(&last["d/b.txt"], LastChange::Commit(id, _) if *id == first));
     }
 
-    /// The brand (#71): the app bar shows the isotype and the tab its square
-    /// version, served as files; they are the same as the docs site's.
+    /// The brand (#71): the app bar and the tab show the isotype, served as
+    /// a file; it is the same as the docs site's.
     #[tokio::test]
     async fn brand_logo_and_favicon() {
         use tower::ServiceExt as _;
@@ -2703,11 +2703,8 @@ mod tests {
             html.contains(r#"<img src="/ui/isotype.svg" alt="""#),
             "{html}"
         );
-        assert!(html.contains(r#"<link rel="icon" type="image/svg+xml" href="/ui/logo.svg">"#));
-        for (route, file) in [
-            ("/isotype.svg", "docs/assets/brand/isotype.svg"),
-            ("/logo.svg", "docs/assets/logo.svg"),
-        ] {
+        assert!(html.contains(r#"<link rel="icon" type="image/svg+xml" href="/ui/isotype.svg">"#));
+        for (route, file) in [("/isotype.svg", "docs/assets/brand/isotype.svg")] {
             let resp = app
                 .clone()
                 .oneshot(

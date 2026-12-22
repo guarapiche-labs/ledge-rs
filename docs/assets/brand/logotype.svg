@@ -6,8 +6,8 @@
     imagotype.svg  the mark and the wordmark
   The mark and the wordmark are identical in every file that has them, between
   the begin/end comments; tools/brand/test_brand.py checks it. To change
-  the mark, change it in all of them (and docs/assets/logo.svg, the square
-  favicon; crates/ledge-rs-ui/src/assets/ keeps copies for the web UI).
+  the mark, change it in all of them (crates/ledge-rs-ui/src/assets/
+  keeps a copy of the isotype for the web UI).
   Palette: violet #7B61FF, coral #FF7E67, cyan #28D9F5.
 -->
   <title id="title">ledge-rs</title>
