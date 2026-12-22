@@ -10,7 +10,7 @@ The steps that need the owner (Gian) when the repository is made public, collect
   - [ ] **crates.io: `ledge-rs-core`, `-tables`, `-client`, `-ui`, `-cli`, `-server`.** All free on 2026-12-22. Verify the account's email on crates.io now. The names are then claimed by the first publish at v0.1.0, with a short-lived token followed by trusted publishing ([releasing.md](releasing.md), one-time setup). Placeholder crates were rejected: crates.io's policy forbids name squatting, and #25 publishes nothing while private.
 - [x] Code-of-conduct contact: @gfvioli on GitHub (CODE_OF_CONDUCT.md; Gian, 2026-12-22).
 - [x] **Newcomer read-through** of README.md, docs/index.md, docs/quickstart.md, CONTRIBUTING.md and the package READMEs (2026-12-22). The README's CLI and server commands were run as written against the CLI and server binaries. Fixes are in the read-through PR; follow-ups are #249 (`ledge … | head` panics) and #250 (`--repo` help).
-- [ ] **Code scanning:** dismiss the one open alert as a false positive, *Cleartext logging of sensitive information* at `crates/ledge-rs-cli/src/main.rs:1230`. `trusted_keys` is a count of trusted **public** keys (a `usize`), not key material.
+- [x] **Code scanning:** the one alert was dismissed as a false positive (Gian, 2026-12-22): *Cleartext logging of sensitive information* at `crates/ledge-rs-cli/src/main.rs:1230` flagged `trusted_keys`, a count of trusted **public** keys (a `usize`), not key material. No open alerts remain.
 - [ ] **Session logs and issue history become public too.** Read `docs/sessions/` once. The logs describe the clean-room events of each session (blocked calls, redactions, lock-outs) factually, without quoting any source.
 
 ## Right after (Settings → Code security)
