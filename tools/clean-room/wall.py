@@ -31,13 +31,21 @@ See CLEAN_ROOM.md for the policy this file enforces.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote
+
+try:  # POSIX; on Windows the verdict log is appended without a lock
+    import fcntl
+except ImportError:  # pragma: no cover
+    fcntl = None  # type: ignore[assignment]
 
 # The two spellings of the upstream repository path, case-insensitive.
 _REPO = r"treeverse/lakefs"
@@ -301,6 +309,13 @@ RULES: tuple[Rule, ...] = (
         ),
         "inspecting a lakeFS binary or archive",
     ),
+    # ---- canary: proves the wall is live in a session (CLEAN_ROOM.md) ------
+    Rule(
+        "wall-canary",
+        "access",
+        _r(r"\bwall-canary:\d{4}\b"),
+        "canary: the clean-room wall is active in this session (this block is expected)",
+    ),
     # ---- content: text that is lakeFS source ------------------------------
     Rule(
         "go-import-path",
@@ -407,6 +422,7 @@ def find(text: str, rules: tuple[Rule, ...] = RULES) -> list[Hit]:
             if hit:
                 hits.append(hit)
                 break  # one hit per rule is enough to explain a block
+    _SEEN.extend(hits)
     return hits
 
 
@@ -440,6 +456,119 @@ def explain(hits: list[Hit], where: str) -> str:
         "source or release of any version is used. Do not retry with another route."
     )
     return "\n".join(lines)
+
+
+# ---- verdict log (CLEAN_ROOM.md, "Evidence") -------------------------------
+
+# Hits found while answering one hook call, for its log entry.
+_SEEN: list[Hit] = []
+# Engine errors an adapter turned into a deny itself (Antigravity), for the same entry.
+_ENGINE_ERRORS: list[str] = []
+_GENESIS = "0" * 64
+_HOOK_COMMANDS = ("check-tool", "check-text", "check-prompt", "claude-hook", "antigravity-hook")
+
+
+def log_path() -> Path | None:
+    """Outside the repository and per user; LEDGE_CLEAN_ROOM_LOG overrides it ("off" disables)."""
+    override = os.environ.get("LEDGE_CLEAN_ROOM_LOG")
+    if override == "off":
+        return None
+    if override:
+        return Path(override)
+    state = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    return Path(state) / "ledge-rs" / "clean-room" / "verdicts.jsonl"
+
+
+def _engine_hash() -> str:
+    """The git blob hash of this file, so an entry names the exact rule set."""
+    data = Path(__file__).read_bytes()
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def _last_line_hash(f) -> str:  # noqa: ANN001 - binary file object
+    f.seek(0, os.SEEK_END)
+    pos = f.tell()
+    buf = b""
+    while pos > 0:
+        step = min(65536, pos)
+        pos -= step
+        f.seek(pos)
+        buf = f.read(step) + buf
+        body = buf.rstrip(b"\n")
+        cut = body.rfind(b"\n")
+        if cut != -1:
+            return hashlib.sha256(body[cut + 1 :]).hexdigest()
+    body = buf.rstrip(b"\n")
+    return hashlib.sha256(body).hexdigest() if body else _GENESIS
+
+
+def _append_entry(path: Path, entry: dict) -> None:
+    """Append under an exclusive lock; each line carries the hash of the line before."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "r+b") as f:
+        if fcntl is not None:
+            fcntl.flock(f, fcntl.LOCK_EX)
+        entry["prev"] = _last_line_hash(f)
+        f.write(json.dumps(entry, sort_keys=True).encode() + b"\n")
+
+
+def record(cmd: str, raw: str, verdict: str) -> None:
+    """Log one decision: what was checked (as a hash), where, and the outcome.
+
+    Never raises and never changes a verdict; a failure only warns on stderr.
+    """
+    try:
+        path = log_path()
+        if path is None:
+            return
+        payload: dict = {}
+        if cmd in ("check-tool", "claude-hook", "antigravity-hook"):
+            try:
+                parsed = json.loads(raw)
+                payload = parsed if isinstance(parsed, dict) else {}
+            except ValueError:
+                pass
+        call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
+        default_event = {"check-tool": "tool_call", "check-text": "tool_result", "check-prompt": "input"}
+        entry = {
+            "v": 1,
+            "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+            "adapter": {"claude-hook": "claude-code", "antigravity-hook": "antigravity"}.get(
+                cmd, os.environ.get("LEDGE_WALL_ADAPTER") or ("pi" if os.environ.get("PI_SESSION_ID") else "cli")
+            ),
+            "event": payload.get("hook_event_name") or payload.get("hookEventName") or default_event.get(cmd),
+            "session": payload.get("session_id")
+            or payload.get("conversationId")
+            or os.environ.get("PI_SESSION_ID")
+            or os.environ.get("CLAUDE_CODE_SESSION_ID"),
+            "tool": payload.get("tool_name") or payload.get("tool") or call.get("name"),
+            "input_sha256": hashlib.sha256(raw.encode("utf-8", "surrogatepass")).hexdigest(),
+            "verdict": verdict,
+            "rules": sorted({h.rule.id for h in _SEEN}),
+            "engine": _engine_hash(),
+        }
+        _append_entry(path, entry)
+    except Exception as e:  # noqa: BLE001 - logging must not change a verdict
+        print(f"clean-room wall: verdict log not written: {e!r}", file=sys.stderr)
+
+
+def cmd_verify_log(path: Path) -> int:
+    """Check the hash chain of a verdict log; exit 2 at the first broken link."""
+    prev, n = _GENESIS, 0
+    with open(path, "rb") as f:
+        for n, line in enumerate(f, 1):
+            line = line.rstrip(b"\n")
+            try:
+                ok = json.loads(line).get("prev") == prev
+            except ValueError:
+                ok = False
+            if not ok:
+                print(f"verdict log {path}: chain broken at line {n}", file=sys.stderr)
+                return 2
+            prev = hashlib.sha256(line).hexdigest()
+    print(f"verdict log {path}: {n} entries, chain intact (head {prev[:16]})")
+    return 0
 
 
 # ---- commands ------------------------------------------------------------
@@ -585,6 +714,7 @@ def cmd_antigravity_hook(raw: str) -> int:
         event = payload.get("hookEventName", event)
         out = antigravity_decide(payload)
     except Exception as e:  # noqa: BLE001 - fail closed
+        _ENGINE_ERRORS.append(repr(e))
         out = _antigravity_block(event, f"clean-room wall engine error: {e!r} (failing closed)")
     print(json.dumps(out))
     return 0
@@ -624,6 +754,8 @@ USAGE = """usage: wall.py <command>
   claude-hook    stdin: Claude Code hook JSON
   antigravity-hook  stdin: Antigravity hook JSON (always exits 0; decision on stdout)
   scan [--staged]  scan git-tracked (or staged) files under the repo root
+  verify-log [PATH]  check the hash chain of the verdict log (default: this user's log)
+  log-head       print the hash of the newest verdict log entry (nothing if empty)
   rules          list rules"""
 
 
@@ -632,17 +764,24 @@ def main(argv: list[str]) -> int:
         print(USAGE, file=sys.stderr)
         return 1
     cmd = argv[1]
+    if cmd in _HOOK_COMMANDS:
+        return _hook(cmd)
     try:
-        if cmd == "check-tool":
-            return cmd_check_tool(json.load(sys.stdin))
-        if cmd == "check-text":
-            return cmd_check_text(sys.stdin.read())
-        if cmd == "check-prompt":
-            return cmd_check_prompt(sys.stdin.read())
-        if cmd == "claude-hook":
-            return cmd_claude_hook(json.load(sys.stdin))
-        if cmd == "antigravity-hook":
-            return cmd_antigravity_hook(sys.stdin.read())
+        if cmd == "log-head":
+            # The hash of the newest entry: committed as a trailer, it anchors the log.
+            path = log_path()
+            if path is not None and path.is_file():
+                with open(path, "rb") as f:
+                    head = _last_line_hash(f)
+                if head != _GENESIS:
+                    print(head)
+            return 0
+        if cmd == "verify-log":
+            path = Path(argv[2]) if len(argv) > 2 else log_path()
+            if path is None:
+                print("verdict log disabled (LEDGE_CLEAN_ROOM_LOG=off)", file=sys.stderr)
+                return 1
+            return cmd_verify_log(path)
         if cmd == "scan":
             root = Path(__file__).resolve().parents[2]
             return cmd_scan(root, staged="--staged" in argv[2:])
@@ -652,10 +791,33 @@ def main(argv: list[str]) -> int:
             return 0
     except Exception as e:  # noqa: BLE001 - fail closed, say why
         print(f"clean-room wall engine error: {e!r}", file=sys.stderr)
-        # Claude Code only blocks on exit 2; every other adapter blocks on any non-zero.
-        return 2 if cmd == "claude-hook" else 1
+        return 1
     print(USAGE, file=sys.stderr)
     return 1
+
+
+def _hook(cmd: str) -> int:
+    """Answer one adapter call, then record the decision."""
+    raw = ""
+    try:
+        raw = sys.stdin.read()
+        if cmd == "check-tool":
+            code = cmd_check_tool(json.loads(raw))
+        elif cmd == "check-text":
+            code = cmd_check_text(raw)
+        elif cmd == "check-prompt":
+            code = cmd_check_prompt(raw)
+        elif cmd == "claude-hook":
+            code = cmd_claude_hook(json.loads(raw))
+        else:
+            code = cmd_antigravity_hook(raw)
+    except Exception as e:  # noqa: BLE001 - fail closed, say why
+        print(f"clean-room wall engine error: {e!r}", file=sys.stderr)
+        record(cmd, raw, "error")
+        # Claude Code only blocks on exit 2; every other adapter blocks on any non-zero.
+        return 2 if cmd == "claude-hook" else 1
+    record(cmd, raw, "error" if _ENGINE_ERRORS else "block" if _SEEN else "allow")
+    return code
 
 
 if __name__ == "__main__":

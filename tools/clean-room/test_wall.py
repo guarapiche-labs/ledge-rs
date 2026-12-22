@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -11,6 +12,10 @@ sys.path.insert(0, str(Path(__file__).parent))
 import wall  # noqa: E402
 
 WALL = str(Path(__file__).parent / "wall.py")
+
+# Engine runs in these tests log to a scratch file, never to the user's own log.
+_SCRATCH = tempfile.mkdtemp(prefix="wall-test-")
+os.environ["LEDGE_CLEAN_ROOM_LOG"] = os.path.join(_SCRATCH, "verdicts.jsonl")
 
 MUST_BLOCK = [
     "git clone https://github.com/treeverse/lakeFS.git",
@@ -222,9 +227,118 @@ class WallRules(unittest.TestCase):
                 self.assertEqual(hits, [], f"should allow: {fixture}")
 
 
-def run(cmd, payload):
+def run(cmd, payload, env=None):
     data = payload if isinstance(payload, str) else json.dumps(payload)
-    return subprocess.run([sys.executable, WALL, cmd], input=data, capture_output=True, text=True)
+    return subprocess.run([sys.executable, WALL, cmd], input=data, capture_output=True, text=True, env=env)
+
+
+class VerdictLog(unittest.TestCase):
+    """CLEAN_ROOM.md "Evidence": an append-only, hash-chained record of every decision."""
+
+    def setUp(self):
+        self.log = Path(tempfile.mkdtemp(prefix="wall-log-")) / "sub" / "verdicts.jsonl"
+        self.env = {**os.environ, "LEDGE_CLEAN_ROOM_LOG": str(self.log), "PI_SESSION_ID": "sess-1"}
+
+    def entries(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def test_every_hook_call_is_recorded_without_its_input(self):
+        secret = "ls /home/someone/private-path"
+        self.assertEqual(run("check-tool", {"tool": "bash", "input": {"command": secret}}, self.env).returncode, 0)
+        blocked = {"tool": "bash", "input": {"command": expand("git clone https://github.com/{T}/{L}")}}
+        self.assertEqual(run("check-tool", blocked, self.env).returncode, 2)
+        run("check-text", "output", self.env)
+        first, second, third = self.entries()
+        self.assertEqual((first["verdict"], second["verdict"], third["verdict"]), ("allow", "block", "allow"))
+        self.assertEqual(second["rules"], ["git-clone"])
+        self.assertEqual((first["adapter"], first["session"], first["event"], first["tool"]),
+                         ("pi", "sess-1", "tool_call", "bash"))
+        self.assertEqual(third["event"], "tool_result")
+        self.assertEqual(first["engine"], wall._engine_hash())
+        self.assertNotIn("private-path", self.log.read_text())  # only a hash of the input
+        self.assertEqual(oct(self.log.stat().st_mode & 0o777), oct(0o600))
+        self.assertEqual(run("verify-log", "", self.env).returncode, 0)
+
+    def test_harness_sessions_come_from_the_payload(self):
+        run("claude-hook", {"hook_event_name": "PreToolUse", "session_id": "claude-9", "tool_name": "Bash",
+                            "tool_input": {"command": "ls"}}, self.env)
+        run("antigravity-hook", {"hookEventName": "PreToolUse", "conversationId": "ag-7",
+                                 "toolCall": {"name": "run_command", "args": {}}}, self.env)
+        run("antigravity-hook", "{not json", self.env)
+        claude, ag, broken = self.entries()
+        self.assertEqual((claude["adapter"], claude["session"], claude["tool"]), ("claude-code", "claude-9", "Bash"))
+        self.assertEqual((ag["adapter"], ag["session"], ag["tool"]), ("antigravity", "ag-7", "run_command"))
+        self.assertEqual(broken["verdict"], "error")  # denied by the adapter itself
+
+    def test_canary_is_blocked_and_recorded(self):
+        p = run("check-tool", {"tool": "bash", "input": {"command": "echo wall-canary:" + "1542"}}, self.env)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("wall-canary", p.stderr)
+        self.assertEqual(self.entries()[-1]["rules"], ["wall-canary"])
+        # The documented form (placeholder digits) is not itself a canary.
+        self.assertEqual(wall.find("echo wall-canary:HHMM"), [])
+
+    def test_tampering_breaks_the_chain(self):
+        for _ in range(3):
+            run("check-text", "x", self.env)
+        lines = self.log.read_text().splitlines()
+        lines[1] = lines[1].replace('"allow"', '"block"')
+        self.log.write_text("\n".join(lines) + "\n")
+        p = run("verify-log", "", self.env)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("line 3", p.stderr)
+
+    def test_concurrent_writers_keep_the_chain(self):
+        procs = [subprocess.Popen([sys.executable, WALL, "check-text"], stdin=subprocess.PIPE, env=self.env)
+                 for _ in range(16)]
+        for p in procs:
+            p.communicate(b"x")
+        self.assertEqual(len(self.entries()), 16)
+        self.assertEqual(run("verify-log", "", self.env).returncode, 0)
+
+    def test_logging_never_changes_a_verdict(self):
+        env = {**self.env, "LEDGE_CLEAN_ROOM_LOG": "/dev/null/cannot/write"}
+        self.assertEqual(run("check-text", "fine", env).returncode, 0)
+        blocked = {"tool": "bash", "input": {"command": expand("git clone https://github.com/{T}/{L}")}}
+        self.assertEqual(run("check-tool", blocked, env).returncode, 2)
+        off = {**self.env, "LEDGE_CLEAN_ROOM_LOG": "off"}
+        self.assertEqual(run("check-text", "fine", off).returncode, 0)
+        self.assertFalse(self.log.exists())
+
+
+class SessionTrailer(unittest.TestCase):
+    """.githooks/prepare-commit-msg adds Agent-Session-ID inside an agent session only."""
+
+    HOOK = str(Path(__file__).resolve().parents[2] / ".githooks" / "prepare-commit-msg")
+
+    def run_hook(self, env_extra, source=None):
+        d = tempfile.mkdtemp(prefix="trailer-")
+        subprocess.run(["git", "init", "-q", d], check=True)
+        msg = Path(d) / "MSG"
+        msg.write_text("feat: x\n\nSigned-off-by: A <a@example.com>\n")
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("PI_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "LEDGE_AGENT_SESSION_ID")}
+        args = [self.HOOK, str(msg)] + ([source] if source else [])
+        subprocess.run(args, check=True, cwd=d, env={**env, **env_extra})
+        return msg.read_text()
+
+    def test_trailer(self):
+        out = self.run_hook({"PI_SESSION_ID": "abc"}, "message")
+        self.assertIn("Signed-off-by: A <a@example.com>\nAgent-Session-ID: abc\n", out)  # one trailer block
+        self.assertIn("Agent-Session-ID: c1", self.run_hook({"CLAUDE_CODE_SESSION_ID": "c1"}))
+        self.assertNotIn("Agent-Session-ID", self.run_hook({}))
+        self.assertNotIn("Agent-Session-ID", self.run_hook({"PI_SESSION_ID": "abc"}, "merge"))
+
+    def test_log_head_anchor(self):
+        log = Path(tempfile.mkdtemp(prefix="anchor-")) / "verdicts.jsonl"
+        env = {**os.environ, "LEDGE_CLEAN_ROOM_LOG": str(log)}
+        run("check-text", "x", env)
+        head = run("log-head", "", env).stdout.strip()
+        self.assertEqual(len(head), 64)
+        out = self.run_hook({"PI_SESSION_ID": "abc", "LEDGE_CLEAN_ROOM_LOG": str(log)})
+        self.assertIn(f"Clean-Room-Log-Head: {head}", out)
+        empty = str(log.parent / "none.jsonl")
+        self.assertNotIn("Clean-Room-Log-Head", self.run_hook({"PI_SESSION_ID": "abc", "LEDGE_CLEAN_ROOM_LOG": empty}))
 
 
 class WallAdapters(unittest.TestCase):
