@@ -28,6 +28,8 @@ on:
       - .dockerignore
       - "deploy/**"
       - .github/workflows/k8s.yml
+      - mise.toml
+      - mise.lock
 
 permissions:
   contents: read
@@ -50,11 +52,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: azure/setup-helm@v5.1.0
-      - uses: astral-sh/setup-uv@v10.4.2
+      # helm, kubeconform and uv at the versions in mise.toml / mise.lock (#221)
+      - uses: jdx/mise-action@v5.6.2
+        with:
+          install_args: helm kubeconform uv
       - name: Lint and validate rendered manifests
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           # `! cmd` never stops a `bash -e` script, so refusals are checked
           # with this helper, which fails the step if helm accepts (#216).
@@ -65,15 +67,13 @@ jobs:
             fi
           }
           helm lint deploy/helm/ledge --set storage=s3://b/ledge --set auth.bootstrapAdmin.existingSecret=adm
-          gh release download v0.8.0 -R yannh/kubeconform -p kubeconform-linux-amd64.tar.gz -D /tmp/kc
-          tar xzf /tmp/kc/kubeconform-linux-amd64.tar.gz -C /tmp/kc
           helm template t deploy/helm/ledge --set storage=s3://b/x --set auth.bootstrapAdmin.existingSecret=adm \
             --set gc.enabled=true --set 'gc.repositories={a,b}' --set ingress.enabled=true \
             --set fsck.enabled=true --set 'fsck.repositories={a}' --set fsck.sample=0.01 \
             --set autoscaling.enabled=true --set 'auth.oidc.issuers={https://idp.example.com}' \
             --set auth.oidc.audience=ledge \
             --set signing.existingSecret=sig --set-string 'signing.trustedKeys=-----BEGIN PUBLIC KEY-----' \
-            | /tmp/kc/kubeconform -strict -summary -kubernetes-version 1.33.0
+            | kubeconform -strict -summary -kubernetes-version 1.33.0
           # CronJob pods must not carry the Service's selector labels (they'd get API traffic)
           helm template t deploy/helm/ledge --set storage=s3://b/x --set auth.bootstrapAdmin.existingSecret=adm \
             --set gc.enabled=true --set 'gc.repositories={a}' --set fsck.enabled=true --set 'fsck.repositories={a}' \
@@ -84,7 +84,7 @@ jobs:
             --set auth.bootstrapAdmin.existingSecret=adm --set workloadIdentity.azure.clientId=cid \
             --set workloadIdentity.aws.roleArn=arn:aws:iam::1:role/ledge \
             --set gc.enabled=true --set 'gc.repositories={a}' --set fsck.enabled=true --set 'fsck.repositories={a}' \
-            | tee /tmp/wi.yaml | /tmp/kc/kubeconform -strict -summary -kubernetes-version 1.33.0
+            | tee /tmp/wi.yaml | kubeconform -strict -summary -kubernetes-version 1.33.0
           uv run --no-project --with pyyaml python -c 'import yaml; docs = [d for d in yaml.safe_load_all(open("/tmp/wi.yaml")) if d]; sas = {d["metadata"]["name"]: d["metadata"].get("annotations", {}) for d in docs if d["kind"] == "ServiceAccount"}; dep = next(d for d in docs if d["kind"] == "Deployment")["spec"]["template"]; jobs = [d["spec"]["jobTemplate"]["spec"]["template"] for d in docs if d["kind"] == "CronJob"]; fed = dep["spec"]["serviceAccountName"]; assert sas[fed]["azure.workload.identity/client-id"] == "cid" and sas[fed]["eks.amazonaws.com/role-arn"].endswith("role/ledge"), sas; assert dep["metadata"]["labels"]["azure.workload.identity/use"] == "true"; assert len(jobs) == 2 and all(j["spec"]["serviceAccountName"] != fed and not sas[j["spec"]["serviceAccountName"]] and "azure.workload.identity/use" not in j["metadata"]["labels"] for j in jobs), jobs'
           refused --set storage=s3://b/x --set serviceAccount.create=false \
             --set workloadIdentity.aws.roleArn=x
@@ -93,7 +93,7 @@ jobs:
           helm template t deploy/helm/ledge --set storage=s3://b/x --set auth.bootstrapAdmin.existingSecret=adm \
             --set monitoring.serviceMonitor.enabled=true --set monitoring.prometheusRule.enabled=true \
             --set monitoring.dashboard.enabled=true --set fsck.enabled=true --set 'fsck.repositories={a}' \
-            | tee /tmp/mon.yaml | /tmp/kc/kubeconform -strict -summary -kubernetes-version 1.33.0 \
+            | tee /tmp/mon.yaml | kubeconform -strict -summary -kubernetes-version 1.33.0 \
               -schema-location default \
               -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
           uv run --no-project --with pyyaml python -c 'import json, yaml; docs = [d for d in yaml.safe_load_all(open("/tmp/mon.yaml")) if d]; kinds = {d["kind"] for d in docs}; assert {"ServiceMonitor", "PrometheusRule"} <= kinds, kinds; cm = next(d for d in docs if d["kind"] == "ConfigMap" and d["metadata"]["name"].endswith("-dashboard")); assert json.loads(cm["data"]["ledge.json"])["uid"] == "ledge-overview"'
@@ -141,7 +141,7 @@ jobs:
           mapfile -t files < <(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename')
           for f in "${files[@]}"; do
             case "$f" in
-              deploy/*|.github/*|docs/*|*.md) ;;
+              deploy/*|.github/*|docs/*|*.md|mise.toml|mise.lock) ;;
               *) echo "image input changed: $f; building from source"; exit 0 ;;
             esac
           done
@@ -171,10 +171,12 @@ jobs:
           build-args: CARGO_PROFILE=${{ github.event_name == 'push' && 'ci' || 'e2e' }}
           cache-from: type=gha,scope=e2e-${{ github.event_name == 'push' && 'ci' || 'e2e' }}
           cache-to: type=gha,scope=e2e-${{ github.event_name == 'push' && 'ci' || 'e2e' }},mode=max
-      - uses: helm/kind-action@v1.15.2
+      # kind, kubectl and helm at the versions in mise.toml / mise.lock (#221)
+      - uses: jdx/mise-action@v5.6.2
         with:
-          cluster_name: ledge
-      - uses: azure/setup-helm@v5.1.0
+          install_args: kind kubectl helm
+      - name: Create the kind cluster
+        run: kind create cluster --name ledge --wait 120s
       - name: Load image and extract the shipped CLI
         run: |
           kind load docker-image "$IMAGE:e2e" --name ledge
@@ -256,8 +258,10 @@ jobs:
           got=$(docker buildx imagetools inspect "$REF" --format '{{ json (index .Image "linux/amd64").Config.Labels }}' | jq -r '."org.opencontainers.image.licenses"')
           echo "license label: $got"
           test "$got" = "MIT OR Apache-2.0"
-      - uses: azure/setup-helm@v5.1.0
+      - uses: jdx/mise-action@v5.6.2
         if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          install_args: helm
       - name: Push Helm chart (tags only)
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
