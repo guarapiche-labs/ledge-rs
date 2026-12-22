@@ -233,11 +233,11 @@ impl<'a> Page<'a> {
                     meta name="viewport" content="width=device-width, initial-scale=1";
                     title { (self.title) " · ledge" }
                     link rel="stylesheet" href={ (base) "/style.css" };
-                    link rel="icon" type="image/svg+xml" href={ (base) "/favicon.svg" };
+                    link rel="icon" type="image/svg+xml" href={ (base) "/logo.svg" };
                 }
                 body {
                     header.appbar {
-                        a.brand href=(base) title={ "ledge v" (ledge_rs_core::VERSION) } { img src={ (base) "/logo.svg" } alt="" width="43" height="22"; span { "ledge" } }
+                        a.brand href=(base) title={ "ledge v" (ledge_rs_core::VERSION) } { img src={ (base) "/isotype.svg" } alt="" width="43" height="22"; span { "ledge" } }
                         details.switch.menu {
                             summary { span.k { "repo" } (self.repo.unwrap_or("all")) span.caret { "▾" } }
                             div.pop {
@@ -2699,11 +2699,14 @@ mod tests {
         use tower::ServiceExt as _;
         let app = demo().await;
         let (_, _, html) = get(&app, "/r/lake").await;
-        assert!(html.contains(r#"<img src="/ui/logo.svg" alt="""#), "{html}");
-        assert!(html.contains(r#"<link rel="icon" type="image/svg+xml" href="/ui/favicon.svg">"#));
+        assert!(
+            html.contains(r#"<img src="/ui/isotype.svg" alt="""#),
+            "{html}"
+        );
+        assert!(html.contains(r#"<link rel="icon" type="image/svg+xml" href="/ui/logo.svg">"#));
         for (route, file) in [
-            ("/logo.svg", "docs/assets/brand/isotype.svg"),
-            ("/favicon.svg", "docs/assets/logo.svg"),
+            ("/isotype.svg", "docs/assets/brand/isotype.svg"),
+            ("/logo.svg", "docs/assets/logo.svg"),
         ] {
             let resp = app
                 .clone()
