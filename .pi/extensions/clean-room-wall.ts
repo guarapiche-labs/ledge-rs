@@ -6,7 +6,7 @@
  *
  *   tool_call    block any tool call that would reach lakeFS source
  *   tool_result  redact any tool output that contains lakeFS source text
- *   input        refuse user messages that contain lakeFS source text
+ *   input        refuse user messages that contain lakeFS source text or a link to it
  *
  * Fails closed: if the engine cannot run, the call is blocked.
  * Policy: CLEAN_ROOM.md.
@@ -92,7 +92,7 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("input", async (event, ctx) => {
 		engine ??= findEngine(ctx.cwd);
-		const v = await runEngine(engine, "check-text", event.text);
+		const v = await runEngine(engine, "check-prompt", event.text);
 		if (v.allowed) return { action: "continue" };
 		if (ctx.hasUI) ctx.ui.notify(`🧱 Message not sent: it appears to contain lakeFS source.\n${v.reason}`, "error");
 		return { action: "handled" };

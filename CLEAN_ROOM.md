@@ -39,7 +39,9 @@ Third-party code that integrates with lakeFS but is **not** Treeverse code is ou
 The engine has two kinds of rules:
 
 - **Access rules** match actions that would *reach* lakeFS source: URLs, `git`/`gh`/`go`/`pip` commands, and file paths into module or package caches.
-- **Content rules** match text that *is* lakeFS source, such as the lakeFS Go module import path or the header of its Business Source License.
+- **Content rules** match text that *is* lakeFS source: the lakeFS Go module path in imports or `go.mod`, the package clause of its versioning engine, Treeverse copyright headers, the header of its Business Source License, and its OpenAPI document or SDK code generated from it.
+
+Tool output is checked against the content rules only, since a page may mention a link without fetching it. A message from a human is checked against **every** rule, so a pasted link to the source is refused just like a fetch.
 
 `python3 tools/clean-room/wall.py rules` lists the current rules.
 
@@ -47,13 +49,13 @@ The engine has two kinds of rules:
 | --- | --- | --- |
 | **pi** `.pi/extensions/clean-room-wall.ts` | every tool call | blocked if it matches any rule |
 | | every tool result | replaced with a redaction notice if it contains source |
-| | every user message | not sent if it contains source |
+| | every user message | not sent if it contains source or a link to it |
 | **Claude Code** `.claude/settings.json` | `PreToolUse` | blocked |
-| | `UserPromptSubmit` | prompt discarded |
+| | `UserPromptSubmit` | prompt discarded if it contains source or a link to it |
 | | `PostToolUse` | the model is told to disregard the output (Claude Code cannot redact output after the fact) |
 | **Antigravity** `.agents/hooks.json` | `PreToolUse` | `{"decision": "deny"}` |
 | | `PostToolUse` | output replaced with a redaction notice (`overwriteResult`) |
-| | `PreInvocation` | the turn is terminated if the last user message contains source |
+| | `PreInvocation` | the turn is terminated if the last user message contains source or a link to it |
 | **git** `.githooks/pre-commit` | each commit | staged files that link to or contain source are refused |
 | **CI** `clean-room` job | each push and pull request | the whole tree is scanned, and the engine's own tests run |
 
