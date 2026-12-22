@@ -107,6 +107,7 @@ All errors derive from `ledgers.LedgeError`. Four of them are also the matching 
 | `BranchProtectedError` | Writing to a protected branch (by default `main`; merge into it instead) |
 | `NoChangesError`, `NothingToMergeError` | Nothing to commit, nothing to merge |
 | `ConcurrentUpdateError` | The branch kept moving under heavy contention; retry |
+| `LedgeError` with `rate-limited` (429) | The server's rate limit (design 0014). The client already waited and retried three times; slow down, or ask the operator about the limits |
 | `AuthenticationError`, `PermissionDeniedError` | Server only: bad credentials, or a missing role |
 
 ## More

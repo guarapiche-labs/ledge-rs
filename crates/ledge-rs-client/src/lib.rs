@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use base64::Engine;
@@ -94,6 +95,29 @@ fn transport(e: &reqwest::Error) -> Error {
         kind: "transport".into(),
         detail: e.to_string(),
     }
+}
+
+/// Times a request refused with `429` is sent again (design 0014).
+const RATE_LIMIT_RETRIES: u32 = 3;
+/// The longest wait between those tries, whatever `Retry-After` says.
+const MAX_RETRY_WAIT: Duration = Duration::from_secs(30);
+
+/// How long to wait before retrying a `429`: its `Retry-After` seconds
+/// (1 s if absent), capped at [`MAX_RETRY_WAIT`], plus up to 250 ms of
+/// jitter so clients limited together don't retry together.
+fn retry_after(resp: &Response, attempt: u32) -> Duration {
+    let secs = resp
+        .headers()
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(1);
+    let jitter = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos())
+        .wrapping_add(attempt.wrapping_mul(7_919))
+        % 250;
+    Duration::from_secs(secs).min(MAX_RETRY_WAIT) + Duration::from_millis(u64::from(jitter))
 }
 
 /// Map a problem+json response to the core error it came from.
@@ -318,11 +342,35 @@ impl Client {
         u
     }
 
-    async fn send(&self, mut req: RequestBuilder) -> Result<Response> {
+    /// Send `req` with credentials. A `429` means the server did not run the
+    /// request (design 0014), so it is sent again after `Retry-After`, up to
+    /// [`RATE_LIMIT_RETRIES`] times, if it can be replayed (a streamed body
+    /// can't; that `429` is returned to the caller).
+    async fn execute(&self, mut req: RequestBuilder) -> Result<Response> {
         if let Some(h) = self.creds.header()? {
             req = req.header("authorization", h);
         }
-        let resp = req.send().await.map_err(|e| transport(&e))?;
+        let mut attempt = 0;
+        loop {
+            let again = if attempt < RATE_LIMIT_RETRIES {
+                req.try_clone()
+            } else {
+                None
+            };
+            let resp = req.send().await.map_err(|e| transport(&e))?;
+            match again {
+                Some(next) if resp.status() == StatusCode::TOO_MANY_REQUESTS => {
+                    tokio::time::sleep(retry_after(&resp, attempt)).await;
+                    req = next;
+                    attempt += 1;
+                }
+                _ => return Ok(resp),
+            }
+        }
+    }
+
+    async fn send(&self, req: RequestBuilder) -> Result<Response> {
+        let resp = self.execute(req).await?;
         if resp.status().is_success() {
             Ok(resp)
         } else {
@@ -490,10 +538,7 @@ impl RemoteRepository {
         for (k, v) in headers {
             req = req.header(*k, *v);
         }
-        if let Some(h) = self.client.creds.header()? {
-            req = req.header("authorization", h);
-        }
-        let resp = req.send().await.map_err(|e| transport(&e))?;
+        let resp = self.client.execute(req).await?;
         if resp.status().is_success() {
             return Ok(Some(resp));
         }
@@ -781,11 +826,8 @@ impl Repo for RemoteRepository {
             ByteRange::Suffix(n) => format!("bytes=-{n}"),
         };
         let url = self.object_url(&["refs", reference, "objects"], path);
-        let mut req = self.client.http.get(url).header("range", spec);
-        if let Some(h) = self.client.creds.header()? {
-            req = req.header("authorization", h);
-        }
-        let resp = req.send().await.map_err(|e| transport(&e))?;
+        let req = self.client.http.get(url).header("range", spec);
+        let resp = self.client.execute(req).await?;
         match resp.status() {
             StatusCode::PARTIAL_CONTENT => resp.bytes().await.map(Some).map_err(|e| transport(&e)),
             StatusCode::OK => {

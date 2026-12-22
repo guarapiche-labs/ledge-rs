@@ -58,6 +58,8 @@ async fn publish(repo: &dyn Repo, run: &str) -> Result<()> {
 
 Every method returns `ledge_rs_core::Result`. The server answers with RFC 9457 problem documents, which the client maps back to the same `ledge_rs_core::Error` variants the embedded backend returns. For example, `NotFound`, `Conflict`, `BranchProtected`, `Unauthenticated`, `Forbidden` and `ConcurrentUpdate`. See [docs/errors.md](https://github.com/guarapiche-labs/ledge-rs/blob/main/docs/errors.md).
 
+A server over its rate limit answers `429` without running the request ([design 0014](https://github.com/guarapiche-labs/ledge-rs/blob/main/docs/design/0014-request-limits.md)). The client waits for `Retry-After` (at most 30 s, with jitter) and sends it again, up to three times. A streamed upload (`put_stream`, `upload_stream`) can't be sent twice, so its `429` is returned. After the retries, the error is `Error::Remote { status: 429, kind: "rate-limited", .. }`.
+
 ## Admin
 
 `Client` also manages repositories (`list_repos`, `create_repo`, `delete_repo`) and, for global admins, role bindings (`list_access`, `grant_access`, `revoke_access`); see [ADR 0008](https://github.com/guarapiche-labs/ledge-rs/blob/main/docs/adr/0008-rbac-roles-and-scopes.md).
