@@ -19,17 +19,19 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const ENGINE_REL = join("tools", "clean-room", "wall.py");
+// The wall lock (CLEAN_ROOM.md, "Changing the wall"): a separate engine, also fail-closed.
+const LOCK_REL = join("tools", "clean-room", "lock.py");
 const TIMEOUT_MS = 10_000;
 
-function findEngine(cwd: string): string | undefined {
+function findEngine(cwd: string, rel: string = ENGINE_REL): string | undefined {
 	const candidates: string[] = [];
 	try {
-		candidates.push(resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", ENGINE_REL));
+		candidates.push(resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", rel));
 	} catch {
 		// import.meta.url unavailable; fall back to walking up from cwd
 	}
 	for (let dir = resolve(cwd); ; dir = dirname(dir)) {
-		candidates.push(join(dir, ENGINE_REL));
+		candidates.push(join(dir, rel));
 		if (dirname(dir) === dir) break;
 	}
 	return candidates.find((p) => existsSync(p));
@@ -48,7 +50,7 @@ function sessionOf(ctx: { sessionManager?: { getSessionId(): string | undefined 
 
 function runEngine(engine: string | undefined, command: string, stdin: string, session: string): Promise<Verdict> {
 	if (!engine) {
-		return Promise.resolve({ allowed: false, reason: `clean-room wall: engine ${ENGINE_REL} not found (failing closed)` });
+		return Promise.resolve({ allowed: false, reason: `clean-room wall: engine (${ENGINE_REL} or ${LOCK_REL}) not found (failing closed)` });
 	}
 	return new Promise((done) => {
 		const env = { ...process.env, LEDGE_WALL_ADAPTER: "pi", PI_SESSION_ID: session || process.env.PI_SESSION_ID || "" };
@@ -72,6 +74,7 @@ function textOf(content: unknown): string {
 
 export default function (pi: ExtensionAPI) {
 	let engine: string | undefined;
+	let lockEngine: string | undefined;
 
 	pi.on("session_start", (_event, ctx) => {
 		engine = findEngine(ctx.cwd);
@@ -80,7 +83,10 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("tool_call", async (event, ctx) => {
 		engine ??= findEngine(ctx.cwd);
-		const v = await runEngine(engine, "check-tool", JSON.stringify({ tool: event.toolName, input: event.input }), sessionOf(ctx));
+		lockEngine ??= findEngine(ctx.cwd, LOCK_REL);
+		const call = JSON.stringify({ tool: event.toolName, input: event.input, cwd: ctx.cwd });
+		let v = await runEngine(engine, "check-tool", call, sessionOf(ctx));
+		if (v.allowed) v = await runEngine(lockEngine, "check-tool", call, sessionOf(ctx));
 		if (v.allowed) return undefined;
 		if (ctx.hasUI) ctx.ui.notify(`🧱 Blocked ${event.toolName} call (clean-room wall)`, "warning");
 		return { block: true, reason: v.reason };

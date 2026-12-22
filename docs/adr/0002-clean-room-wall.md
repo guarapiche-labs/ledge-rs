@@ -46,3 +46,14 @@ Adopt the rules in [CLEAN_ROOM.md](https://github.com/guarapiche-labs/ledge-rs/b
 - Test fixtures that would trip the wall use placeholders, so agents can maintain the tests through the wall.
 
 **Consequences.** API compatibility (#54) can't be checked against a running lakeFS; it is built from the prose docs and checked with third-party clients. The rest of the review's engineering findings are tracked in #233 (content and prompt checks), #234 (fail-closed adapters), #235 (verdict log) and #236 (human-only unlock).
+
+## Amendment (2026-12-22, gfvioli; #242): the wall is locked against agents
+
+**Context.** The wall runs from files in this repository, so an agent that edits them changes the wall that is checking it. The edit takes effect locally before any review (#236).
+
+**Decision.**
+- **What's locked:** the wall's engines, adapters, git hooks, policy file and CODEOWNERS are locked against agent writes, in tool calls and in agent commits.
+- **Who can unlock:** only Gian, with a time-limited override signed by his passphrase-protected SSH key (`ssh-keygen -Y sign -n countersign-override`, with ssh-agent bypassed).
+- **Compatibility:** the lock is a separate engine (`tools/clean-room/lock.py`) and uses countersign's override scheme and file layout (countersign design 0005), so countersign can dispatch to it and take over the overrides later ([design 0015](../design/0015-wall-lock.md)).
+
+**Consequences.** Every agent change to the wall needs Gian at his terminal. Countersign's config and state, and the unlock command itself, can never be overridden.

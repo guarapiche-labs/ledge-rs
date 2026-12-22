@@ -99,6 +99,30 @@ The wall is a seatbelt, not a vault:
 
 So the rules above bind every contributor, human or AI, whether or not a tool is watching. If you find a gap, add a rule and a test case to `tools/clean-room/test_wall.py` in the same pull request.
 
+## Changing the wall
+
+The wall's own files are **locked** against agents: `tools/clean-room/`, `tools/guardrails/`, `.pi/`, `.claude/`, `.agents/`, `.githooks/`, this file and `.github/CODEOWNERS`. A separate engine, `tools/clean-room/lock.py`, enforces this in two layers ([design 0015](docs/design/0015-wall-lock.md)):
+- **Tool calls:** every harness blocks agent writes to those paths. This is a seatbelt: shell indirection can get past it.
+- **Commits:** the pre-commit hook refuses an agent commit that changes them.
+
+Humans edit these files as usual.
+
+To let an agent work on the wall, **Gian unlocks it for a limited time** at his own terminal:
+
+```sh
+python3 tools/clean-room/lock.py unlock --for 30m --reason "#236: wire the lock into the adapters"
+python3 tools/clean-room/lock.py status     # anyone: locked or unlocked, until when
+python3 tools/clean-room/lock.py revoke <id> # anyone: lock again early
+```
+
+`unlock` signs an override with his passphrase-protected SSH signing key. It uses `ssh-keygen -Y sign -n countersign-override`, with ssh-agent bypassed, so the passphrase must be typed at the terminal. An override is limited to this repository (unless `--all-repos` is given) and lasts at most 8 h. Agents have no terminal and no passphrase, so they can't create one. The lock also blocks them from running `unlock` and from writing the trust anchor, the overrides and the audit log. The scheme and file layout are countersign's (design 0005), so countersign can take over when it is ready:
+
+| File | Content |
+| --- | --- |
+| `~/.config/countersign/credentials/human/allowed_signers` | The trust anchor. Written by hand, once: `<email> namespaces="countersign-presence,countersign-override" <contents of your signing key's .pub file>` |
+| `~/.local/state/countersign/overrides/<id>.json` | The signed overrides |
+| `~/.local/state/countersign/audit.log` | Overrides created, used and revoked |
+
 ## For contributors
 
 Every pull request includes this attestation (it is in the pull request template):
