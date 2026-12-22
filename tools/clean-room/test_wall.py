@@ -1,6 +1,7 @@
 """Tests for the clean-room wall. Run: python3 -m unittest discover tools/clean-room"""
 
 import json
+import os
 import subprocess
 import sys
 import unittest
@@ -246,7 +247,7 @@ class WallAdapters(unittest.TestCase):
                "tool_input": {"url": expand("https://github.com/{T}/{L}/tree/master/pkg")}}
         self.assertEqual(run("claude-hook", pre).returncode, 2)
         prompt = {"hook_event_name": "UserPromptSubmit", "prompt": expand("Licensed Work: {L} ...")}
-        self.assertEqual(run("claude-hook", prompt).returncode, 2)
+        self.assertPromptBlocked(run("claude-hook", prompt))
         ok = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}}
         self.assertEqual(run("claude-hook", ok).returncode, 0)
 
@@ -258,10 +259,82 @@ class WallAdapters(unittest.TestCase):
         self.assertEqual(run("check-text", link).returncode, 0)
         self.assertEqual(run("check-prompt", "fix the tests").returncode, 0)
         prompt = {"hook_event_name": "UserPromptSubmit", "prompt": link}
-        self.assertEqual(run("claude-hook", prompt).returncode, 2)
+        self.assertPromptBlocked(run("claude-hook", prompt))
+        clean = run("claude-hook", {"hook_event_name": "UserPromptSubmit", "prompt": "fix the tests"})
+        self.assertEqual((clean.returncode, clean.stdout), (0, ""))
+
+    def assertPromptBlocked(self, p):
+        # https://code.claude.com/docs/en/hooks (read 2026-12-22): JSON decision, exit 0.
+        self.assertEqual(p.returncode, 0, p.stderr)
+        out = json.loads(p.stdout)
+        self.assertEqual(out["decision"], "block")
+        self.assertTrue(out["hookSpecificOutput"]["suppressOriginalPrompt"])
+
+    def test_claude_post_tool_use_redacts_keeping_shape(self):
+        # Claude Code only uses a replacement that keeps the tool's output shape.
+        source = expand('package kv\n\nimport "github.com/{T}/{L}/pkg/kv"\n') + "x" * 200
+        response = {"stdout": source, "stderr": "", "interrupted": False, "isImage": False}
+        p = run("claude-hook", {"hook_event_name": "PostToolUse", "tool_name": "Bash",
+                                "tool_input": {"command": "cat x.go"}, "tool_response": response})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        out = json.loads(p.stdout)
+        self.assertIs(out["continue"], False)
+        replaced = out["hookSpecificOutput"]["updatedToolOutput"]
+        self.assertEqual(replaced, {"stdout": wall._REDACTED, "stderr": "", "interrupted": False, "isImage": False})
+        self.assertNotIn("pkg/kv", p.stdout)
+        # A plain string output (a failed call) is replaced by a string.
+        p = run("claude-hook", {"hook_event_name": "PostToolUse", "tool_name": "Bash",
+                                "tool_response": expand('import "github.com/{T}/{L}/pkg/kv"')})
+        self.assertEqual(json.loads(p.stdout)["hookSpecificOutput"]["updatedToolOutput"], wall._REDACTED)
+        # Clean output: no JSON, so Claude Code keeps the original.
+        p = run("claude-hook", {"hook_event_name": "PostToolUse", "tool_name": "Bash",
+                                "tool_response": {"stdout": "ok", "stderr": ""}})
+        self.assertEqual((p.returncode, p.stdout), (0, ""))
+
+    def test_claude_engine_error_blocks(self):
+        # Claude Code treats exit 1 as a non-blocking error, so the wall must exit 2.
+        self.assertEqual(run("claude-hook", "not json").returncode, 2)
 
     def test_bad_input_fails_closed(self):
         self.assertEqual(run("check-tool", "not json").returncode, 1)
+
+
+def claude_commands():
+    """(event, command, handler) for every hook in .claude/settings.json."""
+    cfg = json.loads((REPO / ".claude" / "settings.json").read_text())["hooks"]
+    return [(event, h["command"], h) for event, groups in cfg.items() for g in groups for h in g["hooks"]]
+
+
+class ClaudeCodeSettings(unittest.TestCase):
+    """Contract from https://code.claude.com/docs/en/hooks (read 2026-12-22)."""
+
+    def test_every_guard_hook_blocks_on_failure(self):
+        cmds = claude_commands()
+        self.assertEqual({e for e, _, _ in cmds}, {"PreToolUse", "PostToolUse", "UserPromptSubmit"})
+        for event, command, handler in cmds:
+            with self.subTest(event=event, command=command):
+                self.assertEqual(handler.get("onFailure"), "block")  # Claude Code v2.1.295+
+                self.assertEqual(handler.get("timeout"), 30)
+                self.assertTrue(command.endswith("|| exit 2"), command)
+
+    def test_missing_python_still_blocks(self):
+        # Older versions ignore onFailure; `|| exit 2` still turns a crash into a block.
+        env = {"PATH": "/nonexistent", "CLAUDE_PROJECT_DIR": str(REPO)}
+        for event, command, _ in claude_commands():
+            with self.subTest(event=event, command=command):
+                p = subprocess.run(["/bin/sh", "-c", command], input="{}", capture_output=True, text=True, env=env)
+                self.assertEqual(p.returncode, 2)
+
+    def test_wall_verdicts_pass_through(self):
+        env = {**os.environ, "CLAUDE_PROJECT_DIR": str(REPO)}
+        wall_pre = next(c for e, c, _ in claude_commands() if e == "PreToolUse" and "clean-room" in c)
+        blocked = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
+                   "tool_input": {"command": expand("git clone https://github.com/{T}/{L}")}}
+        allowed = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}}
+        for payload, code in [(blocked, 2), (allowed, 0)]:
+            p = subprocess.run(["/bin/sh", "-c", wall_pre], input=json.dumps(payload),
+                               capture_output=True, text=True, env=env)
+            self.assertEqual(p.returncode, code, p.stderr)
 
 
 REPO = Path(__file__).resolve().parents[2]
@@ -323,6 +396,43 @@ class AntigravityAdapter(unittest.TestCase):
         p = subprocess.run([sys.executable, WALL, "antigravity-hook"], input="{not json", capture_output=True, text=True)
         self.assertEqual(p.returncode, 0)
         self.assertEqual(json.loads(p.stdout)["decision"], "deny")
+
+    def test_hooks_json_shape(self):
+        # Antigravity silently drops a hooks.json it can't read, which fails open.
+        cfg = json.loads((REPO / ".agents" / "hooks.json").read_text())
+        for name, hook in cfg.items():
+            with self.subTest(hook=name):
+                self.assertLessEqual(set(hook), {"enabled", "PreToolUse", "PostToolUse", "PreInvocation"})
+                self.assertNotIn(False, [hook.get("enabled", True)])
+                for event in ("PreToolUse", "PostToolUse"):
+                    for group in hook.get(event, []):
+                        self.assertEqual(set(group), {"matcher", "hooks"})
+                        self.assertEqual(group["matcher"], "*")
+                        for handler in group["hooks"]:
+                            self.assertHandler(handler)
+                for handler in hook.get("PreInvocation", []):  # a flat list, no matcher
+                    self.assertHandler(handler)
+        wall_hook = cfg["ledge-rs-clean-room-wall"]
+        self.assertEqual(set(wall_hook), {"PreToolUse", "PostToolUse", "PreInvocation"})
+
+    def assertHandler(self, handler):
+        self.assertEqual(set(handler), {"type", "command", "timeout"})
+        self.assertEqual(handler["type"], "command")
+        self.assertEqual(handler["timeout"], 30)
+        fallback = handler["command"].split(" || echo ", 1)[1]
+        self.assertTrue(fallback.startswith("'") and fallback.endswith("'"))
+        self.assertIsInstance(json.loads(fallback[1:-1]), dict)
+
+    def test_malformed_payload_denies_in_the_right_shape(self):
+        # A truncated payload still names its event; the deny must fit that event.
+        for event, key in [("PostToolUse", "overwriteResult"), ("PreInvocation", "terminationBehavior"),
+                           ("PreToolUse", "decision")]:
+            with self.subTest(event=event):
+                raw = '{"hookEventName": "%s", "result": "trunc' % event
+                p = subprocess.run([sys.executable, WALL, "antigravity-hook"], input=raw,
+                                   capture_output=True, text=True)
+                self.assertEqual(p.returncode, 0)
+                self.assertIn(key, json.loads(p.stdout))
 
     def test_missing_python_still_denies(self):
         # sh finds no python3 on PATH: the `|| echo` fallback must still deny.
