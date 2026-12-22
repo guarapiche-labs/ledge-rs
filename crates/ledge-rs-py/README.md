@@ -1,6 +1,6 @@
 # ledgers: Git-style version control for data lakes, from Python
 
-`ledgers` is the Python package of [ledge-rs](https://github.com/guarapiche-labs/ledge-rs): branch, commit, diff and merge over object storage (local disk, S3 and S3-compatible stores, Azure Blob / ADLS Gen2), embedded in your process or through a `ledge-server`. The distribution is called `ledge-rs`; the module is `ledgers`.
+`ledgers` is the Python package of [ledge-rs](https://github.com/guarapiche-labs/ledge-rs): branch, commit, diff and merge over object storage (local disk, S3 and S3-compatible stores, Azure Blob / ADLS Gen2), embedded in your process or through a `ledge-server`. The distribution is called `ledge-rs-py` (PyPI refuses `ledge-rs` as too similar to an existing project); the module is `ledgers`.
 
 ## Install
 
