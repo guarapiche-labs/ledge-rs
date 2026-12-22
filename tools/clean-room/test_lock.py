@@ -1,0 +1,293 @@
+"""Tests for the wall lock. Run: python3 -m unittest discover -s tools/clean-room"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+import lock  # noqa: E402
+
+LOCK = str(Path(__file__).parent / "lock.py")
+REPO = Path(__file__).resolve().parents[2]
+
+
+class Sandbox(unittest.TestCase):
+    """Countersign's config and state in a scratch directory, with a scratch signing key."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="lock-test-"))
+        self.env_backup = dict(os.environ)
+        os.environ["XDG_CONFIG_HOME"] = str(self.tmp / "config")
+        os.environ["XDG_STATE_HOME"] = str(self.tmp / "state")
+        os.environ.pop("LEDGE_LOCK_REPO_ROOT", None)
+        self.key = self.tmp / "id_test"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "test", "-f", str(self.key)], check=True)
+        self.principal = "human@example.com"
+
+    def tearDown(self):
+        os.environ.clear()
+        os.environ.update(self.env_backup)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def write_anchor(self, key=None):
+        pub = (key or self.key).with_name((key or self.key).name + ".pub").read_text().split()
+        anchor = lock.anchor_path()
+        anchor.parent.mkdir(parents=True, exist_ok=True)
+        anchor.write_text(f'{self.principal} namespaces="countersign-presence,countersign-override" {pub[0]} {pub[1]}\n')
+
+    def write_override(self, minutes=30, start=None, rule=lock.RULE, repo=None, key=None, namespace=lock.NAMESPACE,
+                       created_by=None):
+        """What `unlock` stores, signed here without the terminal ceremony (test key has no passphrase)."""
+        start = start or datetime.now(timezone.utc).replace(microsecond=0)
+        payload = {
+            "created_by": created_by or self.principal,
+            "nonce": "00" * 32,
+            "not_after": lock._now_text(start + timedelta(minutes=minutes)),
+            "not_before": lock._now_text(start),
+            "reason": "test",
+            "repo": repo or lock.repo_slug() or "*",
+            "rule": rule,
+        }
+        payload_bytes = lock.canonical(payload)
+        msg = self.tmp / "msg"
+        msg.write_bytes(payload_bytes)
+        subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-n", namespace, "-f", str(key or self.key), str(msg)],
+                       check=True, env=lock._ssh_env(), capture_output=True)
+        signature = (self.tmp / "msg.sig").read_text()
+        (self.tmp / "msg.sig").unlink()
+        folder = lock.overrides_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        out = folder / f"{lock.hashlib.sha256(payload_bytes).hexdigest()[:16]}.json"
+        out.write_text(json.dumps({"payload_bytes": payload_bytes.decode(), "signature": signature}))
+        return out
+
+
+class ToolCalls(Sandbox):
+    BLOCK = [
+        ("bash", {"command": "cp /tmp/x tools/clean-room/wall.py"}),
+        ("bash", {"command": "sed -i 's/a/b/' tools/clean-room/wall.py"}),
+        ("bash", {"command": "cat x > .claude/settings.json"}),
+        ("bash", {"command": "echo '{}' >> .agents/hooks.json"}),
+        ("bash", {"command": "rm -rf .githooks"}),
+        ("bash", {"command": "mv x tools/guardrails/workflow.py"}),
+        ("bash", {"command": "git checkout -- tools/clean-room/wall.py"}),
+        ("bash", {"command": "git restore --source=HEAD~1 CLEAN_ROOM.md"}),
+        ("bash", {"command": "echo x | tee .github/CODEOWNERS"}),
+        ("bash", {"command": "ls && dd if=/dev/zero of=.pi/extensions/clean-room-wall.ts"}),
+        ("bash", {"command": "python3 - <<'X'\nopen('tools/clean-room/wall.py', 'w').write('')\nX"}),
+        ("bash", {"command": "node -e \"require('fs').writeFileSync('.claude/settings.json', '{}')\""}),
+        ("bash", {"command": f"cp x {REPO}/CLEAN_ROOM.md"}),
+        ("edit", {"path": "tools/clean-room/wall.py", "edits": []}),
+        ("write", {"path": ".github/CODEOWNERS", "content": "x"}),
+        ("Write", {"file_path": str(REPO / ".agents" / "hooks.json"), "content": "{}"}),
+        ("MultiEdit", {"file_path": "tools/guardrails/workflow.py", "edits": []}),
+    ]
+    ALLOW = [
+        ("bash", {"command": "cp tools/clean-room/wall.py /tmp/w.py"}),
+        ("bash", {"command": "python3 tools/clean-room/wall.py scan"}),
+        ("bash", {"command": "python3 -m unittest discover -s tools/clean-room"}),
+        ("bash", {"command": "sed -n 1,5p tools/clean-room/wall.py 2>/dev/null"}),
+        ("bash", {"command": "python3 - <<'X'\nprint(open('tools/clean-room/wall.py').read())\nX"}),
+        ("bash", {"command": "git add tools/clean-room/lock.py && git checkout main"}),
+        ("bash", {"command": "python3 tools/clean-room/lock.py status"}),
+        ("read", {"path": "tools/clean-room/wall.py"}),
+        ("edit", {"path": "README.md", "edits": [{"oldText": "a", "newText": "see tools/clean-room/"}]}),
+        ("write", {"path": "docs/design/0015-wall-lock.md", "content": "x"}),
+    ]
+
+    def test_blocks_writes_to_the_wall(self):
+        for tool, args in self.BLOCK:
+            with self.subTest(tool=tool, args=args):
+                self.assertEqual([h.rule for h in lock.tool_hits(tool, args, REPO)][:1], [lock.RULE])
+
+    def test_allows_reading_and_running_the_wall(self):
+        for tool, args in self.ALLOW:
+            with self.subTest(tool=tool, args=args):
+                self.assertEqual(lock.tool_hits(tool, args, REPO), [])
+
+    def test_never_overridable(self):
+        self.write_anchor()
+        self.write_override()
+        state = lock.overrides_dir() / "x.json"
+        anchor = lock.anchor_path()
+        for tool, args, rule in [
+            ("write", {"path": str(state), "content": "{}"}, lock.RULE_STATE),
+            ("bash", {"command": f"cp key.pub {anchor}"}, lock.RULE_STATE),
+            ("bash", {"command": "python3 tools/clean-room/lock.py unlock --for 8h --reason x"}, lock.RULE_HUMAN_ONLY),
+        ]:
+            with self.subTest(args=args):
+                blocking, _ = lock.decide(lock.tool_hits(tool, args, REPO))
+                self.assertEqual([h.rule for h in blocking], [rule])
+
+    def test_adapters(self):
+        env = {**os.environ}
+        bad = {"tool": "bash", "input": {"command": "cp /tmp/x tools/clean-room/wall.py"}}
+        ok = {"tool": "bash", "input": {"command": "ls"}}
+        run = lambda mode, payload: subprocess.run(  # noqa: E731
+            [sys.executable, LOCK, mode], input=json.dumps(payload), capture_output=True, text=True, env=env, cwd=REPO)
+        self.assertEqual(run("check-tool", bad).returncode, 2)
+        self.assertEqual(run("check-tool", ok).returncode, 0)
+        claude = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": bad["input"], "cwd": str(REPO)}
+        self.assertEqual(run("claude-hook", claude).returncode, 2)
+        self.assertEqual(run("claude-hook", {**claude, "hook_event_name": "PostToolUse"}).returncode, 0)
+        ag = {"hookEventName": "PreToolUse", "cwd": str(REPO),
+              "toolCall": {"name": "run_command", "args": {"CommandLine": bad["input"]["command"]}}}
+        p = run("antigravity-hook", ag)
+        self.assertEqual((p.returncode, json.loads(p.stdout)["decision"]), (0, "deny"))
+        p = subprocess.run([sys.executable, LOCK, "antigravity-hook"], input="{broken", capture_output=True, text=True)
+        self.assertEqual((p.returncode, json.loads(p.stdout)["decision"]), (0, "deny"))
+        p = subprocess.run([sys.executable, LOCK, "claude-hook"], input="{broken", capture_output=True, text=True)
+        self.assertEqual(p.returncode, 2)  # Claude Code only blocks on 2
+
+
+class Overrides(Sandbox):
+    def blocked(self):
+        blocking, _ = lock.decide(lock.tool_hits("write", {"path": "tools/clean-room/wall.py"}, REPO))
+        return bool(blocking)
+
+    def test_valid_override_unlocks_only_the_wall_rule(self):
+        self.assertTrue(self.blocked())
+        self.write_anchor()
+        self.write_override()
+        self.assertFalse(self.blocked())
+        self.assertEqual(lock.active_override()["created_by"], self.principal)
+
+    def test_invalid_overrides_keep_the_lock(self):
+        self.write_anchor()
+        other = self.tmp / "id_other"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(other)], check=True)
+        past = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=2)
+        future = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(hours=1)
+        cases = {
+            "expired": dict(start=past, minutes=30),
+            "not yet valid": dict(start=future),
+            "longer than 8 h": dict(start=past, minutes=9 * 60),
+            "another rule": dict(rule="no-secret-key-access"),
+            "another repository": dict(repo="someone/else"),
+            "key not in the anchor": dict(key=other),
+            "wrong namespace": dict(namespace="countersign-presence"),
+            "created_by is not the signer": dict(created_by="mallory@example.com"),
+        }
+        for name, kwargs in cases.items():
+            with self.subTest(case=name):
+                path = self.write_override(**kwargs)
+                self.assertTrue(self.blocked(), name)
+                path.unlink()
+
+    def test_tampered_payload_keeps_the_lock(self):
+        self.write_anchor()
+        path = self.write_override(minutes=30)
+        record = json.loads(path.read_text())
+        record["payload_bytes"] = record["payload_bytes"].replace('"reason":"test"', '"reason":"edited"')
+        path.write_text(json.dumps(record))
+        self.assertTrue(self.blocked())
+
+    def test_no_anchor_means_no_override(self):
+        self.write_override()
+        self.assertTrue(self.blocked())
+
+    def test_revoke(self):
+        self.write_anchor()
+        path = self.write_override()
+        env = {**os.environ}
+        p = subprocess.run([sys.executable, LOCK, "revoke", path.stem], capture_output=True, text=True, env=env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue(self.blocked())
+        log = (lock.state_dir() / "audit.log").read_text()
+        self.assertIn("override.revoked", log)
+
+    def test_use_is_audited(self):
+        self.write_anchor()
+        self.write_override()
+        env = {**os.environ}
+        p = subprocess.run([sys.executable, LOCK, "check-tool"], capture_output=True, text=True, env=env, cwd=REPO,
+                           input=json.dumps({"tool": "write", "input": {"path": "tools/clean-room/wall.py"}}))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("override.used", (lock.state_dir() / "audit.log").read_text())
+
+
+class Unlock(Sandbox):
+    def test_refuses_without_a_terminal(self):
+        # Agent tool shells have no controlling terminal; a new session has none either.
+        p = subprocess.run([sys.executable, LOCK, "unlock", "--for", "30m", "--reason", "x"],
+                           capture_output=True, text=True, start_new_session=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("interactive terminal", p.stderr)
+        self.assertFalse(lock.overrides_dir().exists())
+
+    def test_duration_limits(self):
+        self.assertEqual(lock._duration("30m"), 1800)
+        self.assertEqual(lock._duration("8h"), 8 * 3600)
+        for bad in ("9h", "0m", "30", "1d"):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                lock._duration(bad)
+
+    def test_passphrase_check(self):
+        self.assertFalse(lock.key_has_passphrase(self.key))
+        protected = self.tmp / "id_pass"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "correct horse", "-f", str(protected)], check=True)
+        self.assertTrue(lock.key_has_passphrase(protected))
+
+    def test_principal_comes_from_the_anchor(self):
+        self.write_anchor()
+        pub = self.key.with_name(self.key.name + ".pub").read_text()
+        self.assertEqual(lock._principal_for(pub, lock.anchor_path()), self.principal)
+        other = self.tmp / "id_other"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(other)], check=True)
+        self.assertIsNone(lock._principal_for(other.with_name("id_other.pub").read_text(), lock.anchor_path()))
+
+    def test_ssh_agent_is_bypassed(self):
+        os.environ.update({"SSH_AUTH_SOCK": "/tmp/agent.sock", "SSH_ASKPASS": "/bin/true", "DISPLAY": ":0"})
+        env = lock._ssh_env()
+        self.assertNotIn("SSH_AUTH_SOCK", env)
+        self.assertNotIn("SSH_ASKPASS", env)
+        self.assertNotIn("DISPLAY", env)
+        self.assertEqual(env["SSH_ASKPASS_REQUIRE"], "never")
+
+
+class StagedCommits(Sandbox):
+    """pre-commit layer, in a scratch repository with a copy of the engine."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.tmp / "repo"
+        (self.repo / "tools" / "clean-room").mkdir(parents=True)
+        shutil.copy(LOCK, self.repo / "tools" / "clean-room" / "lock.py")
+        git = lambda *a: subprocess.run(["git", "-C", str(self.repo), *a], check=True, capture_output=True)  # noqa: E731
+        git("init", "-q")
+        git("remote", "add", "origin", "https://github.com/guarapiche-labs/ledge-rs.git")
+        (self.repo / "README.md").write_text("x")
+        (self.repo / "CLEAN_ROOM.md").write_text("x")
+        git("add", "README.md", "CLEAN_ROOM.md")
+        self.git = git
+
+    def check(self, agent):
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("PI_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "LEDGE_AGENT_SESSION_ID")}
+        name = "someone-agent[bot]" if agent else "Human"
+        env.update({"GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": "x@example.com"})
+        return subprocess.run([sys.executable, str(self.repo / "tools" / "clean-room" / "lock.py"), "check-staged"],
+                              capture_output=True, text=True, env=env, cwd=self.repo)
+
+    def test_agent_commit_needs_an_override(self):
+        p = self.check(agent=True)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("CLEAN_ROOM.md", p.stderr)
+        self.write_anchor()
+        self.write_override(repo="guarapiche-labs/ledge-rs")
+        self.assertEqual(self.check(agent=True).returncode, 0)
+
+    def test_human_and_unprotected_commits_pass(self):
+        self.assertEqual(self.check(agent=False).returncode, 0)
+        self.git("rm", "-q", "--cached", "CLEAN_ROOM.md")
+        self.assertEqual(self.check(agent=True).returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

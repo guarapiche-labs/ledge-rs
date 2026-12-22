@@ -20,3 +20,4 @@ The **Sources** section is required. It is how ledge-rs shows that its behavior 
 | [0012](0012-audit-log.md) | Audit log: who moved which ref (events, sinks, hash-chained batches) | Implemented (#177, storage sink #182) |
 | [0013](0013-cli-login.md) | `ledge login`: OIDC device flow and token cache for the CLI | Draft, for review |
 | [0014](0014-request-limits.md) | Request limits: failed-authentication and per-principal rate limits, body sizes (#45) | Accepted |
+| [0015](0015-wall-lock.md) | The wall lock: agents can't change the clean-room wall without Gian's signed override (#236) | Draft, for review |

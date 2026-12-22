@@ -18,7 +18,7 @@ Read [CLEAN_ROOM.md](CLEAN_ROOM.md) before doing anything else. In short:
 - If a tool result is **redacted** by the wall, disregard it completely and tell the human.
 - If you realise you may have seen lakeFS source, **stop and tell the human** (see "If something gets through" in CLEAN_ROOM.md).
 - Check that the wall is active in your harness (see "Setting up your harness" in CLEAN_ROOM.md). If it is not, tell the human before you do any research.
-- Never weaken, bypass or disable `tools/clean-room/` or its adapters. Changes there need explicit human approval and must keep or add test cases.
+- Never weaken, bypass or disable `tools/clean-room/` or its adapters. Changes there need explicit human approval and must keep or add test cases. The wall's files are locked against agents (`tools/clean-room/lock.py`). An agent can only change them while Gian has unlocked the wall with his signing key (CLEAN_ROOM.md, "Changing the wall"). If a change is blocked by the wall lock, ask him; never try another route.
 
 ## Working agreements
 
