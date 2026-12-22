@@ -6,7 +6,7 @@ The steps that need the owner (Gian) when the repository is made public, collect
 
 - [ ] Legal review of the clean-room policy (#69).
 - [ ] Reserve the package names: PyPI `ledge-rs`; crates.io `ledge-rs-core`, `-tables`, `-client`, `-ui`, `-cli`, `-server` (#25).
-- [ ] Code-of-conduct contact: @gfvioli on GitHub, or a project email (CODE_OF_CONDUCT.md).
+- [x] Code-of-conduct contact: @gfvioli on GitHub (CODE_OF_CONDUCT.md; Gian, 2026-12-22).
 - [ ] Read through README.md, docs/quickstart.md and the per-package READMEs as a newcomer would.
 
 ## Right after (Settings → Code security)
