@@ -12,9 +12,10 @@ use clap::{Parser, ValueEnum};
 use ledge_rs_server::audit::{Audit, AuditConfig, IpNet, StorageConfig};
 use ledge_rs_server::identity::{AuthMode, Authenticator};
 use ledge_rs_server::integrity::Integrity;
+use ledge_rs_server::limits::{BodyLimits, Limits, LimitsConfig};
 use ledge_rs_server::oidc::{Oidc, OidcConfig};
 use ledge_rs_server::principals::PrincipalStore;
-use ledge_rs_server::{AppState, Catalog, observability, router_with_audit, ui};
+use ledge_rs_server::{AppState, Catalog, observability, router_with_limits, ui};
 
 /// Git-style version control for data lakes: the HTTP service.
 #[derive(Debug, Parser)]
@@ -138,6 +139,31 @@ struct Args {
     /// Log format.
     #[arg(long, env = "LEDGE_LOG_FORMAT", default_value = "text", value_parser = ["text", "json"])]
     log_format: String,
+    /// Requests per second per principal, per replica (0: no limit; design 0014).
+    /// Only with authentication on.
+    #[arg(long, env = "LEDGE_RATE_LIMIT_RPS", default_value_t = 200.0)]
+    rate_limit_rps: f64,
+    /// Requests a principal may make at once before the rate applies.
+    #[arg(long, env = "LEDGE_RATE_LIMIT_BURST", default_value_t = 1000)]
+    rate_limit_burst: u32,
+    /// Principals that are never rate-limited (comma-separated).
+    #[arg(
+        long = "rate-limit-exempt",
+        env = "LEDGE_RATE_LIMIT_EXEMPT",
+        value_delimiter = ','
+    )]
+    rate_limit_exempt: Vec<String>,
+    /// Failed authentications per minute per client IP before it is refused
+    /// without checking credentials (0: no limit). The client IP is read from
+    /// `X-Forwarded-For` only behind `LEDGE_AUDIT_TRUSTED_PROXIES`.
+    #[arg(long, env = "LEDGE_AUTH_FAILURES_PER_MINUTE", default_value_t = 30)]
+    auth_failures_per_minute: u32,
+    /// Largest JSON or form request body, in MiB.
+    #[arg(long, env = "LEDGE_MAX_JSON_BODY_MIB", default_value_t = 2)]
+    max_json_body_mib: u32,
+    /// Largest uploaded object, in MiB (0: unlimited).
+    #[arg(long, env = "LEDGE_MAX_OBJECT_MIB", default_value_t = 0)]
+    max_object_mib: u64,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -215,7 +241,21 @@ async fn auth_on(
         return Err("auth is on, but there is no OIDC issuer, no bootstrap admin and no service principal: nobody could ever log in".into());
     }
     tracing::info!(oidc_issuers = ?args.oidc_issuers, admins = ?args.admins, "authentication enabled");
-    let mut auth = Authenticator::new(principals, oidc, args.admins.iter().cloned().collect());
+    let limits = Limits::new(LimitsConfig {
+        per_second: args.rate_limit_rps,
+        burst: args.rate_limit_burst,
+        exempt: args.rate_limit_exempt.iter().cloned().collect(),
+        auth_failures_per_minute: args.auth_failures_per_minute,
+        trusted_proxies: args.audit_trusted_proxies.clone(),
+    });
+    tracing::info!(
+        rate_limit_rps = args.rate_limit_rps,
+        rate_limit_burst = args.rate_limit_burst,
+        auth_failures_per_minute = args.auth_failures_per_minute,
+        "request limits (per replica; 0 is off)"
+    );
+    let mut auth = Authenticator::new(principals, oidc, args.admins.iter().cloned().collect())
+        .with_limits(limits);
     if let Some(what) = auth.access.reseal(args.integrity_adopt_unsealed).await? {
         tracing::warn!("integrity: role bindings {what}");
     }
@@ -385,7 +425,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let listener = tokio::net::TcpListener::bind(args.listen).await?;
     tracing::info!(listen = %args.listen, metrics = %args.metrics_listen, storage = %args.storage, "ledge-server {} started", ledge_rs_core::VERSION);
-    let mut app = router_with_audit(state.clone(), audit.clone());
+    let mib = |n: u64, what: &str| {
+        n.checked_mul(1 << 20)
+            .ok_or_else(|| format!("{what}: {n} MiB is too large"))
+    };
+    let body_limits = BodyLimits {
+        json: usize::try_from(mib(
+            u64::from(args.max_json_body_mib),
+            "LEDGE_MAX_JSON_BODY_MIB",
+        )?)?,
+        object: match args.max_object_mib {
+            0 => None,
+            n => Some(mib(n, "LEDGE_MAX_OBJECT_MIB")?),
+        },
+    };
+    let mut app = router_with_limits(state.clone(), audit.clone(), body_limits);
     if args.ui {
         if args.session_key.is_none() && matches!(state.auth, AuthMode::Enforced(_)) {
             tracing::warn!(

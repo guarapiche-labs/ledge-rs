@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
@@ -29,6 +29,7 @@ use utoipa::{IntoParams, ToSchema};
 use crate::access::{Binding, Role, Subject};
 use crate::error::{ApiError, ApiResult};
 use crate::identity::{AuthMode, Principal, authenticate};
+use crate::limits::{BodyLimits, too_large};
 use ledge_rs_core::Catalog;
 
 /// Shared state of all handlers.
@@ -49,6 +50,15 @@ pub fn router(state: Arc<AppState>) -> Router {
 
 /// Like [`router`], configured with an explicit [`crate::audit::Audit`] sink.
 pub fn router_with_audit(state: Arc<AppState>, audit: Arc<crate::audit::Audit>) -> Router {
+    router_with_limits(state, audit, BodyLimits::default())
+}
+
+/// Like [`router_with_audit`], with explicit body sizes (design 0014).
+pub fn router_with_limits(
+    state: Arc<AppState>,
+    audit: Arc<crate::audit::Audit>,
+    body: BodyLimits,
+) -> Router {
     let api = Router::new()
         .route("/whoami", get(whoami))
         .route("/signing-keys", get(signing_keys))
@@ -109,7 +119,10 @@ pub fn router_with_audit(state: Arc<AppState>, audit: Arc<crate::audit::Audit>) 
         .route("/repos/{repo}/fsck", post(fsck))
         .route_layer(middleware::from_fn_with_state(state.clone(), authenticate))
         // Public, like the probes: the API description (#19).
-        .route("/openapi.json", get(openapi_json));
+        .route("/openapi.json", get(openapi_json))
+        .layer(DefaultBodyLimit::max(body.json))
+        .layer(Extension(body))
+        .layer(middleware::from_fn_with_state(body, problem_for_too_large));
 
     Router::new()
         .nest("/api/v1", api)
@@ -248,6 +261,73 @@ fn body_stream(
     body: Body,
 ) -> impl futures::Stream<Item = std::io::Result<bytes::Bytes>> + Unpin + Send {
     body.into_data_stream().map_err(std::io::Error::other)
+}
+
+/// An object body under the size limit (design 0014). A declared
+/// `Content-Length` over the limit is refused before reading; otherwise the
+/// stream fails once it passes the limit, which aborts the upload, and the
+/// returned flag tells the handler to answer `413`.
+fn object_body(
+    body: Body,
+    headers: &HeaderMap,
+    limits: BodyLimits,
+) -> ApiResult<(
+    impl futures::Stream<Item = std::io::Result<bytes::Bytes>> + Unpin + Send,
+    Arc<std::sync::atomic::AtomicBool>,
+)> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let max = limits.object.unwrap_or(u64::MAX);
+    let declared = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    if declared.is_some_and(|n| n > max) {
+        return Err(too_large("object", max));
+    }
+    let over = Arc::new(AtomicBool::new(false));
+    let flag = over.clone();
+    let mut seen = 0u64;
+    let stream = body_stream(body).and_then(move |chunk| {
+        seen += chunk.len() as u64;
+        let res = if seen > max {
+            flag.store(true, Ordering::Relaxed);
+            Err(std::io::Error::other("the object is over the size limit"))
+        } else {
+            Ok(chunk)
+        };
+        futures::future::ready(res)
+    });
+    Ok((stream, over))
+}
+
+/// After an upload: `413` if the body passed the limit, else its result.
+fn upload_result<T>(
+    res: Result<T, Error>,
+    over: &std::sync::atomic::AtomicBool,
+    limits: BodyLimits,
+) -> ApiResult<T> {
+    if over.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(too_large("object", limits.object.unwrap_or(u64::MAX)));
+    }
+    Ok(res?)
+}
+
+/// axum answers an oversized JSON or form body with a plain-text `413`;
+/// make it a problem document like every other error.
+async fn problem_for_too_large(
+    State(limits): State<BodyLimits>,
+    req: Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let resp = next.run(req).await;
+    let problem = resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|v| v.as_bytes().starts_with(b"application/problem+json"));
+    if resp.status() == StatusCode::PAYLOAD_TOO_LARGE && !problem {
+        return too_large("request body", limits.json as u64).into_response();
+    }
+    resp
 }
 
 /// A missing object (as opposed to a missing repository, branch or ref).
@@ -1029,14 +1109,17 @@ pub(crate) async fn put_object(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path((repo, branch, path)): Path<(String, String, String)>,
+    Extension(limits): Extension<BodyLimits>,
     headers: HeaderMap,
     body: Body,
 ) -> ApiResult<Response> {
     need_on_branch(&s, &p, &repo, &branch).await?;
     let r = repo_as(&s, &repo, &p, None).await?;
-    let e = r
-        .put_stream(&branch, &path, body_stream(body), &object_options(&headers))
-        .await?;
+    let (stream, over) = object_body(body, &headers, limits)?;
+    let res = r
+        .put_stream(&branch, &path, stream, &object_options(&headers))
+        .await;
+    let e = upload_result(res, &over, limits)?;
     Ok(created(json!({"path": path, "entry": e})))
 }
 
@@ -1340,14 +1423,15 @@ pub(crate) async fn upload(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path(repo): Path<String>,
+    Extension(limits): Extension<BodyLimits>,
     headers: HeaderMap,
     body: Body,
 ) -> ApiResult<Response> {
     need(&s, &p, &repo, Role::Writer).await?;
     let r = s.catalog.get(&repo).await?;
-    let e = r
-        .upload_stream(body_stream(body), &object_options(&headers))
-        .await?;
+    let (stream, over) = object_body(body, &headers, limits)?;
+    let res = r.upload_stream(stream, &object_options(&headers)).await;
+    let e = upload_result(res, &over, limits)?;
     Ok(created(json!({"entry": e})))
 }
 

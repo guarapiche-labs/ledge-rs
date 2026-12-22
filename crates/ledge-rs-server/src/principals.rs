@@ -99,6 +99,27 @@ fn new_secret() -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(random(30))
 }
 
+/// Concurrent Argon2 runs per process. Each one holds about 19 MiB (the
+/// `argon2` default), and Tokio's blocking pool would otherwise run up to
+/// 512 at once (design 0014).
+static ARGON2_SLOTS: std::sync::LazyLock<tokio::sync::Semaphore> = std::sync::LazyLock::new(|| {
+    let cpus = std::thread::available_parallelism().map_or(2, std::num::NonZeroUsize::get);
+    tokio::sync::Semaphore::new(cpus.max(2))
+});
+
+/// Run `f` (an Argon2 hash or check) on a blocking thread, at most
+/// [`ARGON2_SLOTS`] at a time.
+async fn argon2<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, Error> {
+    let waiting = metrics::gauge!("ledge_auth_verifications_waiting");
+    waiting.increment(1.0);
+    let permit = ARGON2_SLOTS.acquire().await;
+    waiting.decrement(1.0);
+    let _permit = permit.map_err(|e| corrupt("argon2", e))?;
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| corrupt("argon2", e))
+}
+
 fn hash_secret(secret: &str) -> Result<String, Error> {
     Argon2::default()
         .hash_password(secret.as_bytes())
@@ -373,12 +394,11 @@ impl PrincipalStore {
     async fn add_key(&self, name: &str, id: &str, secret: &str) -> Result<(), Error> {
         validate_key_id(id)?;
         self.get(name).await?;
-        let secret_hash = tokio::task::spawn_blocking({
+        let secret_hash = argon2({
             let s = secret.to_owned();
             move || hash_secret(&s)
         })
-        .await
-        .map_err(|e| corrupt("argon2", e))??;
+        .await??;
         // The index is create-only, so a key id can never belong to two principals.
         let index = KeyIndex {
             principal: name.to_owned(),
@@ -432,7 +452,8 @@ impl PrincipalStore {
         self.store.delete(&Self::key_index(id)).await
     }
 
-    /// The principal owning `id` if `secret` matches. Argon2 runs on a blocking thread.
+    /// The principal owning `id` if `secret` matches. Argon2 runs on a
+    /// blocking thread, a few at a time (see [`ARGON2_SLOTS`]).
     pub async fn verify(&self, id: &str, secret: &str) -> Result<Option<ServicePrincipal>, Error> {
         if validate_key_id(id).is_err() {
             return Ok(None);
@@ -453,9 +474,7 @@ impl PrincipalStore {
             return Ok(None);
         };
         let secret = secret.to_owned();
-        let ok = tokio::task::spawn_blocking(move || verify_secret(&secret, &hash))
-            .await
-            .map_err(|e| corrupt("argon2", e))?;
+        let ok = argon2(move || verify_secret(&secret, &hash)).await?;
         Ok(ok.then_some(p))
     }
 

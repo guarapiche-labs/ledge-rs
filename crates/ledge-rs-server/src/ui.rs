@@ -17,7 +17,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
-use axum::{Form, Router};
+use axum::{Extension, Form, Router};
 use base64::Engine;
 use ledge_rs_core::Repo;
 use ledge_rs_ui::{RepoSource, Viewer};
@@ -312,6 +312,13 @@ async fn require_session(State(s): State<Sessions>, mut req: Request, next: Next
         None => None,
     };
     if let Some(principal) = principal {
+        // A session counts toward its principal's rate limit (design 0014).
+        if let AuthMode::Enforced(a) = &s.state.auth
+            && let Some(l) = a.limits()
+            && let Err(e) = l.check_principal(&principal.name)
+        {
+            return e.into_response();
+        }
         let who = principal.clone();
         req.extensions_mut().insert(Viewer {
             name: principal.name.clone(),
@@ -398,11 +405,21 @@ struct LoginForm {
     next: Option<String>,
 }
 
-async fn login(State(s): State<Sessions>, Form(f): Form<LoginForm>) -> Response {
+async fn login(
+    State(s): State<Sessions>,
+    peer: Option<Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    headers: HeaderMap,
+    Form(f): Form<LoginForm>,
+) -> Response {
     let next = safe_next(f.next.as_deref());
     let AuthMode::Enforced(auth) = &s.state.auth else {
         return Redirect::to(&next).into_response();
     };
+    // The same failed-authentication limit as the API (design 0014).
+    let ip = auth.limits().map_or_else(String::new, |l| {
+        let xff = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok());
+        l.client_ip(peer.map(|Extension(c)| c.0.ip()), xff)
+    });
     let header = if f.token.trim().is_empty() {
         format!(
             "Basic {}",
@@ -415,7 +432,7 @@ async fn login(State(s): State<Sessions>, Form(f): Form<LoginForm>) -> Response 
     } else {
         format!("Bearer {}", f.token.trim())
     };
-    match auth.authenticate(Some(&header)).await {
+    match auth.authenticate_from(Some(&header), &ip).await {
         Ok(mut p) => {
             tracing::info!(principal = %p.name, "ui sign-in");
             p.groups = s.bound_groups(&p).await;
@@ -426,6 +443,17 @@ async fn login(State(s): State<Sessions>, Form(f): Form<LoginForm>) -> Response 
             )
                 .into_response();
             resp.extensions_mut().insert(p);
+            resp
+        }
+        Err(e) if e.status == StatusCode::TOO_MANY_REQUESTS => {
+            let mut resp = (
+                StatusCode::TOO_MANY_REQUESTS,
+                login_page(&next, Some("Too many failed sign-ins. Try again later.")),
+            )
+                .into_response();
+            if let Some(secs) = e.retry_after {
+                resp.headers_mut().insert(header::RETRY_AFTER, secs.into());
+            }
             resp
         }
         Err(_) => (

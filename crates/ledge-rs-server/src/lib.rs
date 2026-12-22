@@ -11,11 +11,12 @@ pub mod audit;
 pub mod error;
 pub mod identity;
 pub mod integrity;
+pub mod limits;
 pub mod observability;
 pub mod oidc;
 pub mod openapi;
 pub mod principals;
 pub mod ui;
 
-pub use api::{AppState, router, router_with_audit};
+pub use api::{AppState, router, router_with_audit, router_with_limits};
 pub use ledge_rs_core::Catalog;
