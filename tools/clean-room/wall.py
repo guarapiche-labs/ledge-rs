@@ -312,6 +312,36 @@ RULES: tuple[Rule, ...] = (
         _r(r"Licensor:\s+Treeverse|Licensed\s+Work:\s+lakeFS"),
         "Business Source License header of the lakeFS licensed work",
     ),
+    Rule(
+        "go-module-root",
+        "content",
+        # A quoted import of the module root, or its go.mod `module` line.
+        _r(rf"\"github\.com/{_REPO}(/v\d+)?\"|(^|\n)\s*module\s+github\.com/{_REPO}\b"),
+        "lakeFS Go module root import or go.mod line (indicates lakeFS source text)",
+    ),
+    Rule(
+        "go-package-graveler",
+        "content",
+        # Graveler is the name the public architecture docs give lakeFS's versioning engine.
+        _r(r"(^|\n)\s*package\s+graveler\b"),
+        "Go package clause of lakeFS's versioning engine",
+    ),
+    Rule(
+        "treeverse-copyright",
+        "content",
+        _r(r"\bcopyright\s+(\(c\)\s*|\u00a9\s*)?(\d{4}(\s*[-,]\s*\d{4})*,?\s+)?treeverse\b"),
+        "Treeverse copyright header (indicates lakeFS source text)",
+    ),
+    Rule(
+        "lakefs-openapi-document",
+        "content",
+        # The info block of the spec, or the header OpenAPI Generator writes into SDK files.
+        _r(
+            r"\btitle[\"']?\s*:\s*[\"']?lakeFS\s+API\b"
+            r"|\blakeFS\s+API\b[\s\S]{0,600}?(The\s+version\s+of\s+the\s+OpenAPI\s+document|Generated\s+by:?\s+OpenAPI\s+Generator)"
+        ),
+        "lakeFS OpenAPI document or SDK code generated from it",
+    ),
 )
 
 ACCESS_RULES = tuple(r for r in RULES if r.kind == "access")
@@ -342,7 +372,7 @@ def _token_at(text: str, start: int) -> str:
 
 
 # Every rule needs one of these in the text to match (test_wall checks this).
-_NAMES = re.compile(r"lakefs|treeverse|swagger|repositories/\d", re.IGNORECASE)
+_NAMES = re.compile(r"lakefs|treeverse|swagger|graveler|repositories/\d", re.IGNORECASE)
 
 
 def _normalized(text: str) -> str:
@@ -424,7 +454,17 @@ def cmd_check_tool(payload: dict) -> int:
 
 
 def cmd_check_text(text: str, where: str = "text") -> int:
+    """Tool output: only content rules (a page may mention a URL it doesn't fetch)."""
     hits = find(text, CONTENT_RULES)
+    if hits:
+        print(explain(hits, where), file=sys.stderr)
+        return 2
+    return 0
+
+
+def cmd_check_prompt(text: str, where: str = "user prompt") -> int:
+    """A human's message: every rule, so a pasted source link is refused like a fetch."""
+    hits = find(text, RULES)
     if hits:
         print(explain(hits, where), file=sys.stderr)
         return 2
@@ -437,7 +477,7 @@ def cmd_claude_hook(payload: dict) -> int:
     if event == "PreToolUse":
         return cmd_check_tool({"tool": payload.get("tool_name"), "input": payload.get("tool_input", {})})
     if event == "UserPromptSubmit":
-        return cmd_check_text(payload.get("prompt", ""), "user prompt")
+        return cmd_check_prompt(payload.get("prompt", ""))
     if event == "PostToolUse":
         code = cmd_check_text(_flatten(payload.get("tool_response", "")), "tool output")
         if code:
@@ -474,7 +514,7 @@ def antigravity_decide(payload: dict) -> dict:
         hits = find(_flatten([payload.get("result", ""), payload.get("error", "")]), CONTENT_RULES)
     elif event == "PreInvocation":
         where = "user prompt"
-        hits = find(payload.get("lastUserInput", ""), CONTENT_RULES)
+        hits = find(payload.get("lastUserInput", ""), RULES)
     return _antigravity_block(event, explain(hits, where)) if hits else {}
 
 
@@ -520,7 +560,8 @@ def cmd_scan(root: Path, staged: bool) -> int:
 
 USAGE = """usage: wall.py <command>
   check-tool     stdin: {"tool": ..., "input": {...}}
-  check-text     stdin: raw text
+  check-text     stdin: raw text (tool output; content rules only)
+  check-prompt   stdin: raw text (a user's message; all rules)
   claude-hook    stdin: Claude Code hook JSON
   antigravity-hook  stdin: Antigravity hook JSON (always exits 0; decision on stdout)
   scan [--staged]  scan git-tracked (or staged) files under the repo root
@@ -537,6 +578,8 @@ def main(argv: list[str]) -> int:
             return cmd_check_tool(json.load(sys.stdin))
         if cmd == "check-text":
             return cmd_check_text(sys.stdin.read())
+        if cmd == "check-prompt":
+            return cmd_check_prompt(sys.stdin.read())
         if cmd == "claude-hook":
             return cmd_claude_hook(json.load(sys.stdin))
         if cmd == "antigravity-hook":
