@@ -25,7 +25,6 @@ const MAX_DIFFED_FILES: usize = 50;
 /// Rows shown per table preview or row diff.
 const ROWS: usize = 200;
 /// Rows a query returns (file view and SQL Studio).
-#[cfg(feature = "sql")]
 const RESULT_ROWS: usize = 1000;
 /// Entries per directory, in the tree column and per page of the Files table.
 const DIR_PAGE: usize = 200;
@@ -431,9 +430,11 @@ fn query_box(action: &str, hidden: &[(&str, &str)], query: &str, hint: &Html) ->
     html! {
         form.query method="get" action=(action) {
             @for (k, v) in hidden { input type="hidden" name=(k) value=(v); }
-            textarea name="q" spellcheck="false" aria-label="SQL query" { (query) }
+            // Tall enough for the query (no JavaScript to grow it).
+            textarea name="q" spellcheck="false" aria-label="SQL query"
+                rows=(query.lines().count().clamp(3, 20) + 1) { (query) }
             div.qbar {
-                span.muted { (hint) }
+                span.muted.hint { (hint) }
                 span.spacer {}
                 button.primary type="submit" { "Run" }
             }
@@ -1696,6 +1697,8 @@ pub(crate) struct SqlQuery {
     q: String,
 }
 
+/// SQL Studio: free-form read-only queries over every tabular file at a ref.
+/// The tables, with their columns, are listed on the left (design 0003).
 pub(crate) async fn sql(
     State(ui): St,
     who: Who,
@@ -1706,11 +1709,11 @@ pub(crate) async fn sql(
     let reference = q.reference.unwrap_or_else(|| r.default_branch().to_owned());
     let (tables, catalog_truncated) =
         discover_tables(r.as_ref(), &reference, MAX_SQL_TABLES, MAX_SQL_SCANNED).await?;
-    let mut name_counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut name_counts: HashMap<&str, usize> = HashMap::new();
     for (t, ..) in &tables {
         *name_counts.entry(t.as_str()).or_default() += 1;
     }
-    let query_for = |t: &str, p: &str| {
+    let starter = |t: &str, p: &str| {
         if name_counts.get(t).copied().unwrap_or(0) > 1 {
             sql::exact_path_query(p)
         } else {
@@ -1720,105 +1723,209 @@ pub(crate) async fn sql(
     let query = if q.q.trim().is_empty() {
         tables
             .first()
-            .map_or_else(String::new, |(t, p, _)| query_for(t, p))
+            .map_or_else(String::new, |(t, p, _)| starter(t, p))
     } else {
         q.q.clone()
     };
     let (result, queried_paths) =
         run_sql(r.as_ref(), &reference, &tables, catalog_truncated, &query).await;
+    let columns = all_columns(r.as_ref(), &reference, &tables).await;
     let branches = r.branches().await?;
     let tags: Vec<String> = r.tags().await?.into_iter().map(|(t, _)| t).collect();
-    let refs: Vec<&String> = branches.iter().chain(&tags).collect();
-    let mut changes = HashMap::new();
+    let mut changes = Vec::new();
     for p in &queried_paths {
         let v = file_versions(r.as_ref(), &reference, p, LAST_CHANGE_DEPTH).await?;
-        changes.insert(p.clone(), v.last());
+        changes.push((p, v.last()));
     }
     let collisions = name_counts.values().filter(|&&c| c > 1).count();
-    let tables_panel = sql_tables_panel(
-        &ui,
-        &name,
-        &reference,
-        &tables,
-        &name_counts,
-        &changes,
-        catalog_truncated,
-        collisions,
-    );
-    let body = html! {
-        h1 { "SQL" }
-        p.sub { "read-only queries over the tabular files at " b.mono { (reference) } " (CSV, TSV, Parquet, JSON lines)" }
-        form method="get" action=(ui.repo_url(&name, "/sql")) {
-            div.bar.panel style="padding:12px 18px;display:flex;gap:10px;align-items:center" {
-                label for="ref" { "Ref" }
-                input id="ref" name="ref" list="refs" value=(reference) title="branch, tag, commit id or expression such as main~3";
-                datalist id="refs" { @for b in &refs { option value=(b) {} } }
-                span.muted { "branch, tag, commit or " code { "main~3" } }
-                span.spacer {}
-                button.primary type="submit" { "Run" }
-            }
-            textarea name="q" spellcheck="false" { (query) }
-        }
-        div style="height:14px" {}
-        (result_panel(result.as_ref()))
-        (tables_panel)
+    let catalog = Catalog {
+        ui: &ui,
+        name: &name,
+        reference: &reference,
+        tables: &tables,
+        name_counts: &name_counts,
+        columns: &columns,
+        open: &queried_paths,
     };
-    Ok(Page::new(&ui, &who, Nav::Sql, format!("{name}: SQL"))
-        .in_repo(&name, Some(&reference))
-        .with_refs(&branches, &tags)
-        .here(format!("/sql?q={}", enc(&q.q)))
-        .render(&body)
-        .await)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn sql_tables_panel(
-    ui: &Ui,
-    name: &str,
-    reference: &str,
-    tables: &[(String, String, Entry)],
-    name_counts: &std::collections::HashMap<&str, usize>,
-    changes: &HashMap<String, LastChange>,
-    catalog_truncated: bool,
-    collisions: usize,
-) -> Html {
-    html! {
-        div.panel {
-            div.head {
-                span.title { "Tables" }
-                span { (tables.len()) @if catalog_truncated { "+" } }
-            }
-            @if collisions > 0 {
-                div.empty {
-                    "Some paths share a sanitized table name; quote the exact file path in SQL (e.g. "
-                    code { "\"dir/file.parquet\"" } ")."
+    let hint = html! {
+        label for="ref" { "at" }
+        input.ref id="ref" name="ref" list="refs" value=(reference) title="branch, tag, commit id or expression such as main~3";
+        datalist id="refs" { @for b in branches.iter().chain(&tags) { option value=(b) {} } }
+        "read-only · " (RESULT_ROWS) " rows max"
+    };
+    let body = html! {
+        div.split {
+            aside.side.panel {
+                div.head {
+                    span.title { "Tables" } span { (tables.len()) @if catalog_truncated { "+" } }
                 }
-            }
-            @if tables.is_empty() { div.empty { "No CSV, TSV, Parquet or JSON-lines files at this ref." } } @else {
-                table.grid {
-                    thead { tr { th { "Table" } th.x { "File" } th.num { "Size" } th { "Written" } th { "Last commit" } } }
-                    tbody { @for (t, p, e) in tables {
-                        @let collided = name_counts.get(t.as_str()).copied().unwrap_or(0) > 1;
-                        @let q = if collided { sql::exact_path_query(p) } else { format!("SELECT * FROM {t} LIMIT 20") };
-                        tr {
-                            td.mono {
-                                a href=(ui.sql_url(name, reference, &q)) {
-                                    @if collided { (sql::quoted_ident(p)) } @else { (t) }
-                                }
-                            }
-                            td.mono.muted { a href=(ui.blob_url(name, reference, p)) { (p) } }
-                            td.num { (size(e.size)) }
-                            td.mono.muted { (ago(e.mtime_ms)) }
-                            td { @if let Some(l) = changes.get(p) { (last_change_html(ui, name, l)) } @else {
-                                a.muted href=(ui.repo_url(name, &format!("/history?ref={}&path={}", enc(reference), enc(p)))) { "history" }
-                            } }
-                        }
-                    } }
+                (catalog.nav())
+                @if collisions > 0 {
+                    div.note { "Some paths share a table name; those are listed by path. Quote the path in SQL, e.g. " code { "\"dir/file.csv\"" } "." }
                 }
                 @if catalog_truncated {
-                    div.empty {
-                        "Showing the first " (tables.len()) " discovered tables. Query any file directly by quoting its path, e.g. "
-                        code { "SELECT * FROM \"path/to/file.parquet\" LIMIT 20" } "."
+                    div.note { "Showing the first " (tables.len()) " tables found. Quote any file's path to query it, e.g. " code { "\"path/to/file.parquet\"" } "." }
+                }
+                @if tables.len() > SCHEMA_TABLES {
+                    div.note { "Columns are shown for the first " (SCHEMA_TABLES) " tables." }
+                }
+            }
+            div {
+                div.headline {
+                    h1 { "SQL Studio" }
+                    span.meta { "read-only queries over the CSV, TSV, Parquet and JSON-lines files at " b.mono { (reference) } }
+                }
+                (query_box(&ui.repo_url(&name, "/sql"), &[], &query, &hint))
+                (result_panel(result.as_ref()))
+                @if !changes.is_empty() {
+                    div.panel {
+                        div.head { span.title { "Files in this query" } }
+                        table.grid { tbody { @for (p, l) in &changes {
+                            tr {
+                                td.mono { a href=(ui.blob_url(&name, &reference, p)) { (p) } }
+                                td.x { (last_change_html(&ui, &name, l)) }
+                                td { a.btn href=(ui.history_url(&name, &reference, p, None)) { "History" } }
+                            }
+                        } } }
+                    }
+                }
+            }
+        }
+    };
+    Ok(
+        Page::new(&ui, &who, Nav::Sql, format!("{name}: SQL Studio"))
+            .in_repo(&name, Some(&reference))
+            .with_refs(&branches, &tags)
+            .here(format!("/sql?q={}", enc(&q.q)))
+            .render(&body)
+            .await,
+    )
+}
+
+/// Columns are shown for at most this many tables in SQL Studio; each
+/// costs one or two ranged reads.
+const SCHEMA_TABLES: usize = 100;
+/// Bytes read from the start of a CSV or JSON file (or the end of a Parquet
+/// file) to find its columns.
+#[cfg(feature = "sql")]
+const PEEK_BYTES: u64 = 64 * 1024;
+/// The largest Parquet footer read for its columns.
+#[cfg(feature = "sql")]
+const MAX_FOOTER: u64 = 4 * 1024 * 1024;
+
+/// The columns of one tabular file, from its first (CSV, JSON) or last
+/// (Parquet) bytes. `None` if they can't be read: the list is a convenience,
+/// and the query itself reports real errors.
+#[cfg(feature = "sql")]
+async fn table_columns(
+    repo: &dyn Repo,
+    reference: &str,
+    path: &str,
+    size: u64,
+) -> Option<Vec<(String, String)>> {
+    use ledge_rs_core::ByteRange;
+    let format = sql::format_of(path)?;
+    if size == 0 {
+        return None;
+    }
+    let range = match format {
+        ledge_rs_tables::Format::Parquet => ByteRange::Suffix(PEEK_BYTES),
+        _ => ByteRange::Bounded {
+            start: 0,
+            end: PEEK_BYTES.min(size),
+        },
+    };
+    let bytes = repo.get_range(reference, path, range).await.ok()??;
+    match sql::peek_columns(format, &bytes, size).ok()? {
+        sql::Peek::Columns(c) => Some(c),
+        sql::Peek::NeedTail(n) if n <= MAX_FOOTER => {
+            let bytes = repo
+                .get_range(reference, path, ByteRange::Suffix(n))
+                .await
+                .ok()??;
+            match sql::peek_columns(format, &bytes, size).ok()? {
+                sql::Peek::Columns(c) => Some(c),
+                sql::Peek::NeedTail(_) => None,
+            }
+        }
+        sql::Peek::NeedTail(_) => None,
+    }
+}
+
+/// The columns of the first [`SCHEMA_TABLES`] tables, eight at a time.
+#[cfg_attr(not(feature = "sql"), allow(clippy::unused_async))]
+async fn all_columns(
+    repo: &dyn Repo,
+    reference: &str,
+    tables: &[(String, String, Entry)],
+) -> HashMap<String, Vec<(String, String)>> {
+    #[cfg(feature = "sql")]
+    {
+        let mut out = HashMap::new();
+        let first: Vec<_> = tables.iter().take(SCHEMA_TABLES).collect();
+        for chunk in first.chunks(8) {
+            let got = futures::future::join_all(
+                chunk
+                    .iter()
+                    .map(|(_, p, e)| table_columns(repo, reference, p, e.size)),
+            )
+            .await;
+            for ((_, p, _), cols) in chunk.iter().zip(got) {
+                if let Some(cols) = cols {
+                    out.insert(p.clone(), cols);
+                }
+            }
+        }
+        out
+    }
+    #[cfg(not(feature = "sql"))]
+    {
+        let _ = (repo, reference, tables);
+        HashMap::new()
+    }
+}
+
+/// SQL Studio's table list: one `<details>` per table with its columns, the
+/// file it reads, and a starter query.
+struct Catalog<'a> {
+    ui: &'a Ui,
+    name: &'a str,
+    reference: &'a str,
+    tables: &'a [(String, String, Entry)],
+    name_counts: &'a HashMap<&'a str, usize>,
+    columns: &'a HashMap<String, Vec<(String, String)>>,
+    /// Paths the current query reads: their entries start open.
+    open: &'a [String],
+}
+
+impl Catalog<'_> {
+    fn nav(&self) -> Html {
+        let (ui, name, r) = (self.ui, self.name, self.reference);
+        html! {
+            @if self.tables.is_empty() {
+                div.empty { "No CSV, TSV, Parquet or JSON-lines files at this ref." }
+            }
+            nav.tree.catalog aria-label="Tables" {
+                @for (t, p, e) in self.tables {
+                    @let collided = self.name_counts.get(t.as_str()).copied().unwrap_or(0) > 1;
+                    @let label = if collided { sql::quoted_ident(p) } else { t.clone() };
+                    @let starter = if collided { sql::exact_path_query(p) } else { format!("SELECT * FROM {t} LIMIT 20") };
+                    details open[self.open.contains(p)] {
+                        summary.item title=(p) {
+                            span.ic { "⊞" } span.mono.tname { (label) } span.stat { (size(e.size)) }
+                        }
+                        div.cols {
+                            @match self.columns.get(p) {
+                                Some(cols) => {
+                                    @for (c, ty) in cols { span.col { (c) " " span.ty { (ty) } } }
+                                },
+                                None => span.faint { "columns not read" },
+                            }
+                            div.links {
+                                a href=(ui.blob_url(name, r, p)) title="Open the file" { (p) }
+                                " · " a href=(ui.sql_url(name, r, &starter)) { "query" }
+                            }
+                        }
                     }
                 }
             }
@@ -2123,6 +2230,32 @@ mod tests {
         .await;
         assert_eq!(status, 200);
         assert!(html.contains("class=\"notice error\""), "{html}");
+    }
+
+    /// #97 PR 4: SQL Studio is a split view. Every table at the ref is
+    /// listed with its columns; the tables the query reads start open.
+    #[cfg(feature = "sql")]
+    #[tokio::test]
+    async fn sql_studio_lists_tables_with_columns() {
+        let app = demo().await;
+        let q = enc("SELECT count(*) AS n FROM marts_daily_orders");
+        let (status, _, html) = get(&app, &format!("/r/lake/sql?ref=main&q={q}")).await;
+        assert_eq!(status, 200);
+        assert!(html.contains("<nav class=\"tree catalog\""));
+        assert!(
+            html.contains(
+                "<details open><summary class=\"item\" title=\"marts/daily/orders.csv\">"
+            ),
+            "{html}"
+        );
+        assert!(html.contains("<span class=\"col\">a <span class=\"ty\">i64</span></span>"));
+        assert!(html.contains("<td class=\"num\">1</td>"), "the count");
+        // the ref is part of the query form; the file read is listed with its last commit
+        assert!(html.contains("name=\"ref\" list=\"refs\" value=\"main\""));
+        assert!(html.contains("Files in this query"));
+        // a blank query starts on the first table
+        let (_, _, html) = get(&app, "/r/lake/sql?ref=main").await;
+        assert!(html.contains("SELECT * FROM marts_daily_orders LIMIT 20</textarea>"));
     }
 
     /// The versions walk: uncommitted changes, edits and the first commit.
