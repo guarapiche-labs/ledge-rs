@@ -8,18 +8,22 @@
 # once public, the site is https://guarapiche-labs.github.io/ledge-rs/.
 # The build is `mise run docs` (mise.toml): Zensical and mkdocstrings-python
 # are the `docs` dependency group of crates/ledge-rs-py, locked in uv.lock.
+# The site is versioned (#229): tools/docs/build_versions.py rebuilds dev/
+# from main and X.Y/ from each release tag, with latest/ and versions.json,
+# so a release tag also deploys.
 name: Docs
 
 on:
   push:
     branches: [main]
+    tags: ["v*"] # a release adds its version (paths don't filter tag pushes)
     paths: &paths
       - zensical.toml
       - "docs/**"
       - "crates/ledge-rs-py/python/**"
       - crates/ledge-rs-py/README.md # included as the Python quick start
       - crates/ledge-rs-client/README.md # included in the Rust page
-      - tools/docs/**
+      - tools/docs/** # the link check and the versioned build
       - crates/ledge-rs-py/pyproject.toml # the `docs` dependency group
       - crates/ledge-rs-py/uv.lock
       - mise.toml
@@ -42,22 +46,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the release tags, for their versions
       - uses: jdx/mise-action@v5.6.2
         with:
           install_args: uv
-      # tools/docs/check_links.py, then zensical build --strict --clean, with
-      # the locked `docs` group of crates/ledge-rs-py (mise.toml)
-      - name: Check links and build (strict)
-        run: mise run docs
+      # Every version: `mise run docs` (the link check, then zensical build
+      # --strict) in each release tag and in this checkout, assembled with
+      # versions.json into site-versions/.
+      - name: Check links and build every version (strict)
+        run: python3 tools/docs/build_versions.py --out site-versions
       - uses: actions/upload-pages-artifact@v5.0.1
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         with:
-          path: site
+          path: site-versions
 
   deploy:
     name: Deploy to GitHub Pages
     needs: build
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     permissions:
       pages: write

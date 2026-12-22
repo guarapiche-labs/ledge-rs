@@ -38,3 +38,7 @@ run = [
 description = "Preview the docs site at http://localhost:8000"
 depends = ["docs:env"]
 run = ".venv-docs/bin/zensical serve"
+
+[tasks."docs:versions"]
+description = "Build the versioned site (dev, each release, latest) into site-versions/, as CI deploys it"
+run = "python3 tools/docs/build_versions.py --out site-versions"
