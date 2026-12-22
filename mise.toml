@@ -16,3 +16,29 @@ kubeconform = "0.8.0"   # rendered chart vs Kubernetes schemas
 uv = "0.13.7"           # Python bindings, tests, one-off tools (uv run --with …)
 kind = "0.33.0"         # the end-to-end test's Kubernetes cluster (k8s.yml)
 kubectl = "1.37.1"      # the same
+
+# The docs site (#71). Its Python tools (Zensical, mkdocstrings-python) are
+# the `docs` dependency group of crates/ledge-rs-py/pyproject.toml, locked
+# with hashes in its uv.lock, and installed into .venv-docs/ (not the
+# bindings' .venv). CI runs the same tasks (.github/workflows/docs.yml).
+[tasks."docs:env"]
+description = "Install the docs tools (the locked `docs` group) into .venv-docs/"
+env = { UV_PROJECT_ENVIRONMENT = "{{config_root}}/.venv-docs" }
+run = "uv sync --project crates/ledge-rs-py --locked --only-group docs --no-install-project --python '>=3.11'"
+
+[tasks.docs]
+description = "Build the docs site into site/, strictly, as CI does"
+depends = ["docs:env"]
+run = [
+  "python3 tools/docs/check_links.py",
+  ".venv-docs/bin/zensical build --strict --clean",
+]
+
+[tasks."docs:serve"]
+description = "Preview the docs site at http://localhost:8000"
+depends = ["docs:env"]
+run = ".venv-docs/bin/zensical serve"
+
+[tasks."docs:versions"]
+description = "Build the versioned site (dev, each release, latest) into site-versions/, as CI deploys it"
+run = "python3 tools/docs/build_versions.py --out site-versions"

@@ -35,7 +35,7 @@ code, .mono { font-family: var(--mono); font-size: 12.5px; }
 /* Layout v1 (#97): one app bar with switchers, repository tabs, two widths. */
 .appbar { height: 48px; display: flex; align-items: center; gap: 10px; padding: 0 20px; background: var(--bg-surface-low); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 10; }
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 15px; margin-right: 6px; }
-.brand svg { width: 22px; height: 22px; }
+.brand img { width: auto; height: 22px; display: block; }
 .switch { position: relative; }
 .switch > summary { list-style: none; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 6px; background: var(--bg-highest); border: 1px solid var(--border); font-size: 13px; cursor: pointer; max-width: 300px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .switch > summary::-webkit-details-marker { display: none; }

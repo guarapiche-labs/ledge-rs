@@ -88,7 +88,7 @@ Design 0004's guarantees (only ledge can write its prefix; Object Lock on write-
 
 ### 9. Pre-implementation verification requirement
 
-Before writing the core import path, run a standalone verification script (analogous to `scripts/verify-conditional-writes.py` for ADR 0004) against RustFS and Azurite confirming `object_store::GetOptions { version: ... }` and version-ID extraction from `head` / `get` metadata (`DR-02` in [architecture-review-2026-12.md](../architecture-review-2026-12.md)).
+Before writing the core import path, run a standalone verification script (analogous to `scripts/verify-conditional-writes.py` for ADR 0004) against RustFS and Azurite confirming `object_store::GetOptions { version: ... }` and version-ID extraction from `head` / `get` metadata (`DR-02` in [architecture-review-2026-12.md](https://github.com/guarapiche-labs/ledge-rs/blob/main/docs/architecture-review-2026-12.md)).
 
 ## Alternatives considered
 

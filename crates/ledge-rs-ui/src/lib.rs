@@ -82,6 +82,7 @@ pub fn router(source: Arc<dyn RepoSource>, base: &str) -> Router {
     Router::new()
         .route("/", get(pages::home))
         .route("/style.css", get(stylesheet))
+        .route("/isotype.svg", get(|| async { svg(ISOTYPE_SVG) }))
         .route("/r/{repo}", get(pages::repo))
         .route("/r/{repo}/tree", get(pages::tree))
         .route("/r/{repo}/blob", get(pages::blob))
@@ -140,11 +141,22 @@ pub fn standalone_page(title: &str, stylesheet_href: &str, body: &Html) -> Html 
     }
 }
 
-/// Logo: two strata and a branch.
-// XSS-SAFETY: a constant SVG literal, no user input.
-pub(crate) const LOGO: Html = Html::from_already_escaped_const(
-    r##"<svg viewBox="0 0 32 32" fill="none" stroke-width="2.4" stroke-linecap="round"><path d="M4 22h24" stroke="#50e1f9"/><path d="M4 27h24" stroke="#46484b"/><path d="M9 17V5M9 11c0-3 3-5 7-5h7" stroke="#ff8f78"/><circle cx="23" cy="6" r="2.4" fill="#ff8f78" stroke="none"/></svg>"##,
-);
+/// The ledge-rs isotype, a copy of `docs/assets/brand/isotype.svg`: the app
+/// bar and the tab icon. A file, not inline markup: it carries its own
+/// `<style>` and ids.
+const ISOTYPE_SVG: &str = include_str!("assets/isotype.svg");
+
+fn svg(body: &'static str) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "image/svg+xml"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        body,
+    )
+        .into_response()
+}
 
 /// An error rendered as a page.
 #[derive(Debug)]

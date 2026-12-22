@@ -61,9 +61,10 @@ Read [CLEAN_ROOM.md](CLEAN_ROOM.md) before doing anything else. In short:
      cargo fmt --all && cargo clippy -j 4 --workspace --all-targets --all-features --locked -- -D warnings
      cargo test -j 4 --workspace --all-features --locked
      cargo deny check
-     python3 -m unittest discover -s tools/clean-room && python3 -m unittest discover -s tools/adr && python3 -m unittest discover -s tools/guardrails && python3 tools/clean-room/wall.py scan
+     python3 -m unittest discover -s tools/clean-room && python3 -m unittest discover -s tools/adr && python3 -m unittest discover -s tools/guardrails && python3 -m unittest discover -s tools/brand && python3 tools/clean-room/wall.py scan
      uv sync --project crates/ledge-rs-py --extra demo --extra fsspec && uv run --project crates/ledge-rs-py --no-sync pytest -q crates/ledge-rs-py/tests
      ```
+   - **Docs site (#71):** `mise run docs` (the link check and `zensical build --strict --clean`; `mise run docs:serve` to preview; `mise run docs:versions` builds the versioned site CI deploys: `dev/`, one `X.Y/` per release tag, `latest/`, `versions.json`). Its Python tools are the `docs` dependency group of `crates/ledge-rs-py/pyproject.toml`, locked with hashes in its `uv.lock`, and installed into `.venv-docs/`. Links from `docs/` to anything outside it, or to a page the site leaves out (`exclude_docs` in `zensical.toml`), must be absolute GitHub URLs. A changed Python doc comment in `crates/ledge-rs-py/src` needs `crates/ledge-rs-py/tools/sync_stub_docs.py` (a pytest checks the stub).
    - **API changes:** `LEDGE_UPDATE_OPENAPI=1 cargo test -p ledge-rs-server --test openapi` and validate `docs/api/openapi.json` with `openapi-spec-validator`.
    - **Workflows:** validate with `actionlint`, which runs `shellcheck` on every `run:` script (both from `mise.toml`). Don't turn it off with `-shellcheck=`: #216 found CI checks that could never fail that way.
    - **Helm chart / containers:** validate with `helm lint` + `kubeconform` (both from `mise.toml`, mirroring `.github/workflows/k8s.yml`'s `chart` job) and rootless `podman`.

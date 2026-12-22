@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-12-19, gfvioli; #157)
 - **Date:** 2026-12-19
-- **Issue:** [#154](https://github.com/guarapiche-labs/ledge-rs/issues/154); context: [design 0001](../design/0001-core-data-model.md), [December 2026 architectural review](../architecture-review-2026-12.md)
+- **Issue:** [#154](https://github.com/guarapiche-labs/ledge-rs/issues/154); context: [design 0001](../design/0001-core-data-model.md), [December 2026 architectural review](https://github.com/guarapiche-labs/ledge-rs/blob/main/docs/architecture-review-2026-12.md)
 
 ## Context
 

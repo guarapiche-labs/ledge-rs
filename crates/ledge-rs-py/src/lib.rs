@@ -1289,7 +1289,8 @@ fn tables_to_py(e: ledge_rs_tables::Error) -> PyErr {
 }
 
 #[cfg(feature = "tables")]
-/// The result of `Repository.diff_rows`.
+/// The result of `Repository.diff_rows`: rows only in the old version
+/// (`removed`) and only in the new one (`added`), as multisets.
 #[pyclass(module = "ledgers", frozen)]
 struct RowDiff {
     columns: Vec<String>,
@@ -1363,7 +1364,9 @@ impl Rows {
     }
     /// The rows as a list of dicts of native Python values: `datetime`
     /// objects for dates and timestamps, `bytes`, `decimal.Decimal`, nested
-    /// lists and dicts (#189; see the `rows` module for the full mapping).
+    /// lists and dicts. Timestamps with a time zone are aware datetimes in
+    /// UTC, `float` keeps NaN and infinity, and maps become lists of
+    /// `(key, value)` tuples.
     fn to_pylist<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         rows::to_pylist(py, &self.batch)
     }

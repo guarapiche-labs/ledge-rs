@@ -226,7 +226,7 @@ helm upgrade ledge … \
   | `LedgeFsckStale` | warning | No check for `fsckMaxAgeHours` (48 h); only with `fsck.enabled` |
 
   Set a threshold to `""` to drop that alert, and add your own rules with `extraRules`.
-- **Grafana dashboard:** a ConfigMap with the `grafana_dashboard: "1"` label, which the Grafana sidecar picks up. It has overview stats, traffic by route and status, latency quantiles and p99 by route, authorization denials, and fsck problems and age, with namespace and service variables. Without the Operator, import [`deploy/helm/ledge/dashboards/ledge.json`](../deploy/helm/ledge/dashboards/ledge.json) directly.
+- **Grafana dashboard:** a ConfigMap with the `grafana_dashboard: "1"` label, which the Grafana sidecar picks up. It has overview stats, traffic by route and status, latency quantiles and p99 by route, authorization denials, and fsck problems and age, with namespace and service variables. Without the Operator, import [`deploy/helm/ledge/dashboards/ledge.json`](https://github.com/guarapiche-labs/ledge-rs/blob/main/deploy/helm/ledge/dashboards/ledge.json) directly.
 
 The rules and the dashboard's queries are checked with `promtool`, and the chart CI validates the resources against the Operator's CRD schemas.
 

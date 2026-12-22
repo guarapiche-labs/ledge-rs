@@ -32,7 +32,7 @@ uv sync --project crates/ledge-rs-py --extra demo
 
 Check: `ledge --version` and `uv run --project crates/ledge-rs-py python -c "import ledgers; print(ledgers.__version__)"`.
 
-Dependencies are declared in [`crates/ledge-rs-py/pyproject.toml`](../crates/ledge-rs-py/pyproject.toml): the `demo` extra for the notebook and the `dev` group (maturin, pytest), locked in `uv.lock`.
+Dependencies are declared in [`crates/ledge-rs-py/pyproject.toml`](https://github.com/guarapiche-labs/ledge-rs/blob/main/crates/ledge-rs-py/pyproject.toml): the `demo` extra for the notebook and the `dev` group (maturin, pytest), locked in `uv.lock`.
 
 ## 2. The demo notebook
 
@@ -120,7 +120,7 @@ opts = {"location": "./demo-lake"}          # or "http://127.0.0.1:8080" with ac
 df = pd.read_csv("ledge://silver/main~1/customers.csv", storage_options=opts)   # any ref
 ```
 
-Writes go to a branch and stay uncommitted until `fsspec.filesystem("ledge", **opts).commit("ledge://silver/<branch>", "message")`. [examples/python/fsspec_example.py](../examples/python/fsspec_example.py) walks through a full run branch.
+Writes go to a branch and stay uncommitted until `fsspec.filesystem("ledge", **opts).commit("ledge://silver/<branch>", "message")`. [examples/python/fsspec_example.py](https://github.com/guarapiche-labs/ledge-rs/blob/main/examples/python/fsspec_example.py) walks through a full run branch.
 
 ## Troubleshooting
 

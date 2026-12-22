@@ -126,6 +126,12 @@ async fn sessions_gate_the_ui_when_auth_is_on() {
     assert_eq!(res.status(), StatusCode::OK);
     let res = c.get(format!("{base}/ui/style.css")).send().await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
+    let res = c
+        .get(format!("{base}/ui/isotype.svg"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
 
     let res = c
         .post(format!("{base}/ui/login"))

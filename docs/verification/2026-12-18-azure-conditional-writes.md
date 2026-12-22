@@ -4,7 +4,7 @@
 
 **Setup:**
 - Azurite 3.38.0 (MIT, `npx azurite@3.38.0 azurite-blob --skipApiVersionCheck`), the Azure Blob Storage emulator, on local disk.
-- Raw status codes: [`scripts/verify-conditional-writes-azure.py`](../../scripts/verify-conditional-writes-azure.py) (`azure-storage-blob`), the Azure counterpart of the S3 script.
+- Raw status codes: [`scripts/verify-conditional-writes-azure.py`](https://github.com/guarapiche-labs/ledge-rs/blob/main/scripts/verify-conditional-writes-azure.py) (`azure-storage-blob`), the Azure counterpart of the S3 script.
 - Through ledge: `crates/ledge-rs-core/tests/azure.rs`, the integration suite shared with S3 (`tests/common/mod.rs`). It covers `Store::put_if_absent` and `Store::put_if_match`, alone and with 16 concurrent writers, plus the branch-flow, merge-race, staging-race and 12 MiB multipart tests. The store comes from `location::parse("az://…")`, as in the server.
 - `object_store` 0.14.3 sends `If-None-Match: *` for `PutMode::Create` and `If-Match: <etag>` for `PutMode::Update` on Put Blob.
 

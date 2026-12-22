@@ -4,24 +4,37 @@ from typing import Literal, TypedDict, overload
 
 __version__: str
 
-class LedgeError(Exception): ...
-class NotFoundError(LedgeError, FileNotFoundError): ...
-class AlreadyExistsError(LedgeError, FileExistsError): ...
-class InvalidArgumentError(LedgeError, ValueError): ...
+class LedgeError(Exception):
+    """Base class for ledge errors."""
+class NotFoundError(LedgeError, FileNotFoundError):
+    """Repository, branch, ref or path not found. Also a FileNotFoundError."""
+class AlreadyExistsError(LedgeError, FileExistsError):
+    """Repository, branch or tag already exists. Also a FileExistsError."""
+class InvalidArgumentError(LedgeError, ValueError):
+    """Malformed name, path or ref. Also a ValueError."""
 class ConflictError(LedgeError):
-    """`args[1]` is the list of conflicting paths."""
-class ConcurrentUpdateError(LedgeError): ...
-class NoChangesError(LedgeError): ...
-class NothingToMergeError(LedgeError): ...
-class DirtyBranchError(LedgeError): ...
-class BranchProtectedError(LedgeError): ...
-class AuthenticationError(LedgeError): ...
-class PermissionDeniedError(LedgeError, PermissionError): ...
+    """Merge conflict; `args[1]` lists the paths."""
+class ConcurrentUpdateError(LedgeError):
+    """The branch moved concurrently; retry."""
+class NoChangesError(LedgeError):
+    """Nothing to commit."""
+class NothingToMergeError(LedgeError):
+    """The destination already contains the source."""
+class DirtyBranchError(LedgeError):
+    """Destination branch has uncommitted changes."""
+class BranchProtectedError(LedgeError):
+    """The branch is protected: it accepts only merges."""
+class AuthenticationError(LedgeError):
+    """The service rejected the credentials."""
+class PermissionDeniedError(LedgeError, PermissionError):
+    """The caller may not do this (admin only). Also a PermissionError."""
 
 ChangeKind = Literal["added", "removed", "changed"]
 Strategy = Literal["fail", "source-wins", "dest-wins"]
 
 class CommitInfo(TypedDict):
+    """One commit, as returned by `log` (also with `path=`, a file's history). `time_ms` is Unix milliseconds; `author` is set only when it differs from `committer`."""
+
     id: str
     message: str
     parents: list[str]
@@ -31,6 +44,8 @@ class CommitInfo(TypedDict):
     metadata: dict[str, str]
 
 class ObjectStat(TypedDict):
+    """An object's metadata, as returned by `stat`. `checksum` is the hex BLAKE3 of the bytes; `mtime` is when they were written (Unix ms)."""
+
     path: str
     size: int
     checksum: str
@@ -51,11 +66,15 @@ class ListEntry(TypedDict, total=False):
     metadata: dict[str, str]
 
 class FsckProblem(TypedDict):
+    """One problem found by `fsck`: what kind, and where."""
+
     kind: str
     key: str
     detail: str
 
 class FsckReport(TypedDict):
+    """The result of `fsck`: what was checked, and the problems found (empty when the repository is healthy)."""
+
     refs: int
     commits: int
     nodes: int
@@ -66,11 +85,15 @@ class FsckReport(TypedDict):
     problems: list[FsckProblem]
 
 class SignatureProblem(TypedDict):
+    """One commit that failed `verify_signatures`, and why."""
+
     commit: str
     kind: Literal["signature-invalid", "commit-unsigned"]
     detail: str
 
 class SignatureReport(TypedDict):
+    """The result of `verify_signatures`: how many commits were checked and signed, and the problems found (ADR 0009)."""
+
     commits: int
     signed: int
     verified: int
@@ -78,6 +101,8 @@ class SignatureReport(TypedDict):
     problems: list[SignatureProblem]
 
 class GcReport(TypedDict):
+    """The result of `gc`: what was found and deleted (nothing is deleted in a dry run)."""
+
     dry_run: bool
     roots: int
     commits: int
@@ -89,33 +114,45 @@ class GcReport(TypedDict):
     records_deleted: int
 
 class Rows:
-    """Rows of a table. Implements the Arrow PyCapsule interface, so
-    `polars.DataFrame(rows)`, `pyarrow.table(rows)` and DuckDB read it directly."""
+    """Rows of a table, exported through the Arrow `PyCapsule` interface: pass
+    it to `polars.DataFrame(...)`, `pyarrow.table(...)` or `DuckDB`, or call
+    `to_pylist()`."""
 
     @property
-    def columns(self) -> list[str]: ...
+    def columns(self) -> list[str]:
+        """Column names."""
     def __len__(self) -> int: ...
     def __bool__(self) -> bool: ...
     def __iter__(self) -> Iterator[dict[str, object]]: ...
     def to_pylist(self) -> list[dict[str, object]]:
-        """Native Python values: `datetime.date`/`datetime`/`time`/`timedelta`
-        (timestamps with a time zone as aware datetimes in UTC), `bytes`,
-        `decimal.Decimal`, `float` (NaN and inf kept), nested lists and dicts;
-        maps as lists of (key, value) tuples."""
+        """The rows as a list of dicts of native Python values: `datetime`
+        objects for dates and timestamps, `bytes`, `decimal.Decimal`, nested
+        lists and dicts. Timestamps with a time zone are aware datetimes in
+        UTC, `float` keeps NaN and infinity, and maps become lists of
+        `(key, value)` tuples."""
     def __arrow_c_stream__(self, requested_schema: object | None = None) -> object: ...
 
 class RowDiff:
-    """Rows only in the old version (`removed`) and only in the new one (`added`), as multisets."""
+    """The result of `Repository.diff_rows`: rows only in the old version
+    (`removed`) and only in the new one (`added`), as multisets."""
 
     @property
-    def columns(self) -> list[str]: ...
+    def columns(self) -> list[str]:
+        """Column names (both sides have the same columns)."""
     @property
-    def removed(self) -> Rows: ...
+    def removed(self) -> Rows:
+        """Rows only in the old version."""
     @property
-    def added(self) -> Rows: ...
+    def added(self) -> Rows:
+        """Rows only in the new version."""
     def __bool__(self) -> bool: ...
 
 class Repository:
+    """A ledge repository: Git-style branches, commits and merges over object storage.
+
+    Embedded (`in_memory`, `local`, `s3`, `azure`) or served by ledge-server (`connect`);
+    the methods are the same."""
+
     @staticmethod
     def local(
         path: str | os.PathLike[str],
@@ -124,7 +161,10 @@ class Repository:
         create: bool = False,
         default_branch: str = "main",
         committer: str = "ledgers",
-    ) -> Repository: ...
+    ) -> Repository:
+        """Open (or, with `create=True`, create) a repository in a local directory.
+
+        Safe for several processes on one host; not for network filesystems."""
     @staticmethod
     def connect(
         url: str,
@@ -136,9 +176,18 @@ class Repository:
         secret: str | None = None,
         create: bool = False,
         default_branch: str = "main",
-    ) -> Repository: ...
+    ) -> Repository:
+        """Connect to repository `repo` on a ledge-server at `url`.
+
+        Credentials: `token` (OIDC bearer), `token_file` (re-read per request,
+        e.g. a Kubernetes projected service-account token), or
+        `access_key_id` + `secret` (service principal). Without arguments they
+        come from `LEDGE_TOKEN`, `LEDGE_TOKEN_FILE` or
+        `LEDGE_ACCESS_KEY_ID` + `LEDGE_SECRET_ACCESS_KEY`. The committer is the
+        authenticated identity."""
     @staticmethod
-    def in_memory(default_branch: str = "main", committer: str = "ledgers") -> Repository: ...
+    def in_memory(default_branch: str = "main", committer: str = "ledgers") -> Repository:
+        """A new, empty repository held in memory (for tests and experiments)."""
     @staticmethod
     def s3(
         bucket: str,
@@ -152,7 +201,10 @@ class Repository:
         allow_http: bool = False,
         default_branch: str = "main",
         committer: str = "ledgers",
-    ) -> Repository: ...
+    ) -> Repository:
+        """Open (or, with `create=True`, create) a repository in an S3 bucket under `prefix`.
+
+        Unset arguments fall back to the standard `AWS_*` environment variables."""
     @staticmethod
     def azure(
         container: str,
@@ -164,16 +216,32 @@ class Repository:
         use_emulator: bool = False,
         default_branch: str = "main",
         committer: str = "ledgers",
-    ) -> Repository: ...
+    ) -> Repository:
+        """Open (or, with `create=True`, create) a repository in an Azure Blob
+        Storage / ADLS Gen2 container under `prefix`.
+
+        Unset arguments fall back to the standard `AZURE_*` environment
+        variables: `AZURE_STORAGE_ACCOUNT_NAME`, and workload identity
+        (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_FEDERATED_TOKEN_FILE`),
+        a client secret, a SAS, a key, or managed identity.
+        `use_emulator=True` targets Azurite."""
     @property
-    def default_branch(self) -> str: ...
-    def branches(self) -> list[str]: ...
-    def create_branch(self, name: str, source: str | None = None) -> str: ...
-    def delete_branch(self, name: str) -> None: ...
-    def create_tag(self, name: str, reference: str) -> str: ...
-    def tags(self) -> dict[str, str]: ...
-    def delete_tag(self, name: str) -> None: ...
-    def resolve(self, reference: str) -> str: ...
+    def default_branch(self) -> str:
+        """Name of the default branch."""
+    def branches(self) -> list[str]:
+        """Branch names, sorted."""
+    def create_branch(self, name: str, source: str | None = None) -> str:
+        """Create `name` at the commit `source` points to. Returns that commit id."""
+    def delete_branch(self, name: str) -> None:
+        """Delete a branch and its uncommitted changes."""
+    def create_tag(self, name: str, reference: str) -> str:
+        """Tag the commit `reference` points to."""
+    def tags(self) -> dict[str, str]:
+        """Tags as `{name: commit_id}`."""
+    def delete_tag(self, name: str) -> None:
+        """Delete a tag."""
+    def resolve(self, reference: str) -> str:
+        """Commit id a ref expression resolves to (`main`, `v1`, `main~2`, `abc123`…)."""
     def put(
         self,
         branch: str,
@@ -182,23 +250,46 @@ class Repository:
         *,
         content_type: str | None = None,
         metadata: dict[str, str] | None = None,
-    ) -> None: ...
-    def stat(self, reference: str, path: str) -> ObjectStat | None: ...
-    def reset(self, branch: str, *, prefix: str | None = None, path: str | None = None) -> None: ...
-    def reset_hard(self, branch: str, to: str) -> str: ...
-    def revert(self, branch: str, reference: str, parent: int | None = None, *, author: str | None = None) -> str: ...
-    def protected_branches(self) -> list[str]: ...
-    def set_protected_branches(self, patterns: list[str]) -> None: ...
+    ) -> None:
+        """Write `data` to `path` on `branch` (uncommitted until `commit`)."""
+    def stat(self, reference: str, path: str) -> ObjectStat | None:
+        """Metadata of `path` on `reference` as a dict, or `None`."""
+    def reset(self, branch: str, *, prefix: str | None = None, path: str | None = None) -> None:
+        """Discard uncommitted changes on `branch`: all, those under `prefix`, or one `path`."""
+    def reset_hard(self, branch: str, to: str) -> str:
+        """Point `branch` at `to` and discard its uncommitted changes (git `reset --hard`)."""
+    def revert(self, branch: str, reference: str, parent: int | None = None, *, author: str | None = None) -> str:
+        """New commit on `branch` undoing `reference` (git `revert`; `parent` is git's `-m`)."""
+    def protected_branches(self) -> list[str]:
+        """Protected-branch patterns (they accept only merges)."""
+    def set_protected_branches(self, patterns: list[str]) -> None:
+        """Replace the protected-branch patterns (`*` and `?` globs)."""
     @overload
     def delete(self, branch: str, path: str, *, recursive: Literal[False] = False) -> None: ...
     @overload
     def delete(self, branch: str, path: str, *, recursive: Literal[True]) -> int: ...
+    # The general signature after the overloads documents the method (the
+    # docs site's Griffe skips overloads without one); type checkers use the
+    # overloads above for calls.
+    def delete(self, branch: str, path: str, *, recursive: bool = False) -> int | None:
+        """Delete `path` on `branch` (uncommitted until `commit`). With
+        `recursive=True`, delete every path under the directory `path` and
+        return how many (0 if none)."""
     def copy(
         self, branch: str, src: str, dst: str, *, source_ref: str | None = None, recursive: bool = False
-    ) -> int: ...
-    def move(self, branch: str, src: str, dst: str, *, recursive: bool = False) -> int: ...
+    ) -> int:
+        """Copy `src` to `dst` on `branch` without copying bytes (uncommitted).
+        `source_ref` reads the source elsewhere (e.g. `"main~3"`);
+        `recursive` copies a directory. Returns how many paths were copied."""
+    def move(self, branch: str, src: str, dst: str, *, recursive: bool = False) -> int:
+        """Move (rename) `src` to `dst` on `branch` without copying bytes
+        (uncommitted). Returns how many paths moved."""
     def get(self, reference: str, path: str, start: int | None = None, end: int | None = None) -> bytes | None:
-        """`get(ref, path)[start:end]`, fetching only that range; a negative `start` alone counts from the end."""
+        """Bytes at `path` on `reference` (a branch includes uncommitted changes), or `None`.
+
+        With `start` and/or `end`, only that part is fetched: the result is
+        `get(reference, path)[start:end]` without downloading the rest. A
+        negative `start` (without `end`) counts from the end of the object."""
     @overload
     def list(
         self, reference: str, prefix: str = "", *, recursive: bool = True, detail: Literal[False] = False
@@ -207,9 +298,18 @@ class Repository:
     def list(
         self, reference: str, prefix: str = "", *, recursive: bool = True, detail: Literal[True]
     ) -> list[ListEntry]: ...
+    def list(
+        self, reference: str, prefix: str = "", *, recursive: bool = True, detail: bool = False
+    ) -> list[str] | list[ListEntry]:
+        """Paths under `prefix` on `reference`, sorted. With `recursive=False`,
+        only the directory `prefix`: its files and its sub-directories (which
+        end in `/`). With `detail=True`, dicts instead of paths: `path`,
+        `type` (`"file"` or `"directory"`) and, for files, `size`,
+        `checksum`, `content_type`, `mtime_ms` and `metadata`."""
     def commit(
         self, branch: str, message: str, metadata: dict[str, str] | None = None, *, author: str | None = None
-    ) -> str: ...
+    ) -> str:
+        """Commit uncommitted changes on `branch`. Returns the commit id."""
     def commit_files(
         self,
         branch: str,
@@ -218,25 +318,52 @@ class Repository:
         metadata: dict[str, str] | None = None,
         *,
         author: str | None = None,
-    ) -> str: ...
+    ) -> str:
+        """Upload `files` and commit them to `branch` in one atomic step,
+        bypassing staging. A value of `None` deletes the path. Returns the commit id."""
     def merge(
         self, source: str, dest: str, strategy: Strategy = "fail", message: str = "", *, author: str | None = None
-    ) -> str: ...
-    def diff(self, left: str, right: str) -> list[tuple[str, ChangeKind]]: ...
-    def diff_rows(self, left: str, right: str, path: str) -> RowDiff: ...
-    def uncommitted(self, branch: str) -> list[tuple[str, ChangeKind]]: ...
-    def log(self, reference: str, limit: int = 100, *, path: str | None = None) -> list[CommitInfo]: ...
-    def gc(self, *, grace_seconds: float = 86400.0, dry_run: bool = True) -> GcReport: ...
-    def fsck(self, *, verify_data: Literal["none", "all"] = "none", sample: float | None = None) -> FsckReport: ...
-    def verify_signatures(self, reference: str | None = None) -> SignatureReport: ...
+    ) -> str:
+        """Merge `source` into branch `dest`. `strategy`: 'fail', 'source-wins' or 'dest-wins'."""
+    def diff(self, left: str, right: str) -> list[tuple[str, ChangeKind]]:
+        """Committed differences between two refs: list of `(path, 'added'|'removed'|'changed')`."""
+    def diff_rows(self, left: str, right: str, path: str) -> RowDiff:
+        """Row-level diff of a tabular file (CSV, TSV, Parquet, JSON lines)
+        between the commits `left` and `right` point at: the rows only in
+        `left` (`removed`) and only in `right` (`added`), as multisets."""
+    def uncommitted(self, branch: str) -> list[tuple[str, ChangeKind]]:
+        """Uncommitted changes on `branch`: list of `(path, kind)`."""
+    def log(self, reference: str, limit: int = 100, *, path: str | None = None) -> list[CommitInfo]:
+        """First-parent history: list of dicts with `id`, `message`, `parents`, `committer`, `author`, `time_ms`, `metadata`.
+        With `path`, only the commits that changed it (a file, and the directory
+        `path/`; with a trailing `/`, only the directory)."""
+    def gc(self, *, grace_seconds: float = 86400.0, dry_run: bool = True) -> GcReport:
+        """Delete unreferenced data objects and staging tokens older than
+        `grace_seconds`. A dry run (the default) only reports. Returns a dict report."""
+    def fsck(self, *, verify_data: Literal["none", "all"] = "none", sample: float | None = None) -> FsckReport:
+        """Check integrity: refs, commits, tree nodes, uncommitted records and
+        data (read-only). `verify_data="all"` also re-hashes every data
+        object; `sample=0.01` re-hashes a random 1%. Returns a dict report;
+        `report["problems"]` is empty when all is well."""
+    def verify_signatures(self, reference: str | None = None) -> SignatureReport:
+        """Check the commit signatures in the history of `reference` (ADR 0009)
+        against the keys the server (or this repository) trusts. Returns a
+        dict report; `report["problems"]` is empty when all is well."""
 
 class Catalog:
-    """Many repositories under one storage root, or on one ledge-server."""
+    """Many repositories under one storage root (`<root>/repos/<name>/`), or on
+    one ledge-server. Use one repository per layer or domain, e.g. `bronze`,
+    `silver` and `gold`.
+
+    The embedded layout is the one ledge-server uses, so
+    `ledge-server --storage <dir>` can serve a catalog created here."""
 
     @staticmethod
-    def in_memory(*, committer: str = "ledgers") -> Catalog: ...
+    def in_memory(*, committer: str = "ledgers") -> Catalog:
+        """A new, empty catalog held in memory (for tests and experiments)."""
     @staticmethod
-    def local(path: str | os.PathLike[str], *, committer: str = "ledgers") -> Catalog: ...
+    def local(path: str | os.PathLike[str], *, committer: str = "ledgers") -> Catalog:
+        """A catalog in a local directory (created if missing)."""
     @staticmethod
     def s3(
         bucket: str,
@@ -248,7 +375,10 @@ class Catalog:
         secret_access_key: str | None = None,
         allow_http: bool = False,
         committer: str = "ledgers",
-    ) -> Catalog: ...
+    ) -> Catalog:
+        """A catalog in an S3 bucket under `prefix`.
+
+        Unset arguments fall back to the standard `AWS_*` environment variables."""
     @staticmethod
     def azure(
         container: str,
@@ -258,7 +388,11 @@ class Catalog:
         access_key: str | None = None,
         use_emulator: bool = False,
         committer: str = "ledgers",
-    ) -> Catalog: ...
+    ) -> Catalog:
+        """A catalog in an Azure Blob Storage / ADLS Gen2 container under `prefix`.
+
+        Unset arguments fall back to the standard `AZURE_*` environment
+        variables (see `Repository.azure`)."""
     @staticmethod
     def connect(
         url: str,
@@ -267,11 +401,17 @@ class Catalog:
         token_file: str | os.PathLike[str] | None = None,
         access_key_id: str | None = None,
         secret: str | None = None,
-    ) -> Catalog: ...
-    def repos(self) -> list[str]: ...
-    def create_repo(self, name: str, *, default_branch: str = "main") -> Repository: ...
-    def repo(self, name: str) -> Repository: ...
-    def delete_repo(self, name: str) -> None: ...
+    ) -> Catalog:
+        """The repositories on the ledge-server at `url` (credentials as in
+        `Repository.connect`)."""
+    def repos(self) -> list[str]:
+        """Repository names, sorted."""
+    def create_repo(self, name: str, *, default_branch: str = "main") -> Repository:
+        """Create repository `name` ([a-z0-9-], 3-63 chars)."""
+    def repo(self, name: str) -> Repository:
+        """Open repository `name`."""
+    def delete_repo(self, name: str) -> None:
+        """Delete repository `name` and all its data. Irreversible."""
     def __contains__(self, name: str) -> bool: ...
     def __len__(self) -> int: ...
     def __iter__(self) -> Iterator[str]: ...

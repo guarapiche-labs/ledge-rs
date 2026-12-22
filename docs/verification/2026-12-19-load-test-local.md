@@ -6,7 +6,7 @@ First numbers for #63, from a laptop-class desktop. They show **where the limits
 
 - **Machine:** Intel i7-4790K (4 cores, 8 threads), 14 GB RAM, Ubuntu; SSD and HDD disks.
 - **ledge-server:** release build of `main` plus #134 (TCP_NODELAY), one replica, `--auth none` (no per-request authentication cost).
-- **Load generator:** [`crates/ledge-rs-client/examples/loadtest.rs`](../../crates/ledge-rs-client/examples/loadtest.rs), the same HTTP client the CLI and Python use, with N concurrent clients for 15 s per row and 4 KiB objects:
+- **Load generator:** [`crates/ledge-rs-client/examples/loadtest.rs`](https://github.com/guarapiche-labs/ledge-rs/blob/main/crates/ledge-rs-client/examples/loadtest.rs), the same HTTP client the CLI and Python use, with N concurrent clients for 15 s per row and 4 KiB objects:
   ```sh
   cargo run --release -p ledge-rs-client --example loadtest -- http://127.0.0.1:8080 15 1 8 32 64
   ```

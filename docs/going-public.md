@@ -16,6 +16,7 @@ The steps that need the owner (Gian) when the repository is made public, collect
 - [x] **Dependabot security updates:** already on (version updates are configured in `.github/dependabot.yml`).
 - [x] **Code scanning:** `.github/workflows/codeql.yml` runs while private (Code Security licence). Review open alerts under *Security → Code scanning* before going public.
 - [ ] Branch protection on `main` still requires the CI checks, signed commits and a review.
+- [ ] **Docs site (#71, #229):** Pages already runs privately (*Settings → Pages*: source *GitHub Actions*, visibility *Private*, set while private). Release tags deploy too, so *Settings → Environments → github-pages → Deployment branches and tags* must allow the tag pattern `v*` as well as `main`. When the repository turns public, Pages becomes public: check that <https://guarapiche-labs.github.io/ledge-rs/> redirects to `latest/` and that the version selector lists the versions.
 
 ## First release (v0.1.0)
 

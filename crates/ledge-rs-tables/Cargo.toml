@@ -6,6 +6,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 authors.workspace = true
 keywords.workspace = true
 categories.workspace = true
@@ -13,6 +14,13 @@ categories.workspace = true
 # arrow and parquet must stay on the versions DataFusion (ledge-rs-ui's `sql`
 # feature) uses, so the workspace builds one Arrow and the UI can hand these
 # record batches to DataFusion.
+
+# docs.rs builds the API reference with every feature (e.g. the S3 and Azure
+# backends), not only the default ones.
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [dependencies]
 arrow = { version = "60", default-features = false, features = ["csv", "json"] }
 bytes = "1"
