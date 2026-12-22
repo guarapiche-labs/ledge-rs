@@ -276,6 +276,24 @@ ledge's access control only covers requests that go through ledge. **Lock the bu
 
 **Backups:** all state is objects in the bucket; [backup-restore.md](backup-restore.md) has the copy order and the restore runbooks.
 
+## Request limits
+
+`ledge-server` limits requests per replica, in memory ([design 0014](design/0014-request-limits.md)). The limits apply only with authentication on, and `0` turns any of them off:
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `LEDGE_RATE_LIMIT_RPS`, `LEDGE_RATE_LIMIT_BURST` | 200, 1000 | Requests per second per principal, after a burst. Past the limit: `429` with `Retry-After`. |
+| `LEDGE_RATE_LIMIT_EXEMPT` | none | Principals that are never limited (e.g. a bulk importer). |
+| `LEDGE_AUTH_FAILURES_PER_MINUTE` | 30 | Failed authentications per minute per client IP. Past the limit, the address gets `429` **before** its credentials are checked, so bogus keys can't make the server run Argon2 or read storage. |
+| `LEDGE_MAX_JSON_BODY_MIB` | 2 | Largest JSON or form body (`413`). |
+| `LEDGE_MAX_OBJECT_MIB` | 0 (unlimited) | Largest uploaded object (`413`; nothing is staged). |
+
+Things to know:
+- **Limits are per replica.** With N replicas behind a load balancer, a principal gets up to N times the rate. There is no shared state.
+- **Behind an ingress, set `LEDGE_AUDIT_TRUSTED_PROXIES`** to the ingress addresses. Otherwise every request seems to come from the ingress, and one client's failed logins refuse everybody's. The audit log uses the same setting for the client IP.
+- **Concurrent key checks are capped** at the number of CPUs (at least 2) whatever the settings, so Argon2's memory (about 19 MiB per check) stays bounded. `ledge_auth_verifications_waiting` shows the queue.
+- **Metrics:** `ledge_http_rate_limited_total{limit="principal"|"auth_failures"}` and `ledge_http_body_too_large_total{kind}`. A limited principal or address is logged once a minute.
+
 ## How this is tested
 Every push to `main`, and every PR that changes packaging, runs `deploy/e2e/run.sh` on a kind cluster (`.github/workflows/k8s.yml`). A PR that changes only the chart, the e2e harness or workflows tests against `main`'s published image instead of rebuilding it:
 1. **Storage:** RustFS runs as the S3 store, and the chart installs with 2 replicas and auth on.

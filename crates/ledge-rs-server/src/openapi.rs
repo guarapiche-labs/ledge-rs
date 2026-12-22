@@ -37,6 +37,8 @@ pub enum ErrorKind {
     BadRequestBody,
     ConcurrentUpdate,
     RangeNotSatisfiable,
+    PayloadTooLarge,
+    RateLimited,
     StorageError,
 }
 
@@ -479,9 +481,19 @@ impl Modify for ErrorResponses {
                 "`already-exists`, `merge-conflict` (with `paths`), `dirty-branch`, `no-changes` or `nothing-to-merge`",
             ),
             (
+                "413",
+                "PayloadTooLarge",
+                "`payload-too-large`: the JSON body or the object is over the server's limit (design 0014)",
+            ),
+            (
                 "422",
                 "InvalidArgument",
                 "`invalid-argument`: malformed name, path, ref or field",
+            ),
+            (
+                "429",
+                "RateLimited",
+                "`rate-limited`: too many requests by this principal, or too many failed authentications from this address; retry after `Retry-After` seconds (design 0014)",
             ),
             (
                 "502",
@@ -508,7 +520,7 @@ impl Modify for ErrorResponses {
                 let Some(op) = op else { continue };
                 for (code, name, _) in common {
                     // reads don't send bodies or conflict
-                    if is_get && (code == "400" || code == "409") {
+                    if is_get && (code == "400" || code == "409" || code == "413") {
                         continue;
                     }
                     op.responses

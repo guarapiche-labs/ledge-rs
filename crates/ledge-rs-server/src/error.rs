@@ -16,6 +16,8 @@ pub struct ApiError {
     pub detail: String,
     /// Conflicting paths, for merge conflicts.
     pub paths: Option<Vec<String>>,
+    /// `Retry-After` in seconds (rate limits; 503 defaults to 1).
+    pub retry_after: Option<u64>,
 }
 
 impl ApiError {
@@ -26,6 +28,7 @@ impl ApiError {
             kind,
             detail: detail.into(),
             paths: None,
+            retry_after: None,
         }
     }
 
@@ -75,6 +78,7 @@ impl From<Error> for ApiError {
             kind,
             detail,
             paths,
+            retry_after: None,
         }
     }
 }
@@ -100,8 +104,12 @@ impl IntoResponse for ApiError {
             HeaderValue::from_static("application/problem+json"),
         );
         match self.status {
-            StatusCode::SERVICE_UNAVAILABLE => {
-                h.insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+            StatusCode::SERVICE_UNAVAILABLE | StatusCode::TOO_MANY_REQUESTS => {
+                let secs = self.retry_after.unwrap_or(1).to_string();
+                h.insert(
+                    header::RETRY_AFTER,
+                    HeaderValue::from_str(&secs).expect("digits are a valid header value"),
+                );
             }
             StatusCode::UNAUTHORIZED => {
                 h.insert(

@@ -7,13 +7,17 @@
 //!   for 60 s (keyed by a hash of the secret), so Argon2 does not run on
 //!   every request; revoking a key purges this pod's cache immediately and
 //!   other pods' within 60 s.
+//!
+//! With [`Limits`] configured (design 0014), a client that has failed to
+//! authenticate too often is refused before any credential is checked, and
+//! each principal is rate-limited.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use axum::extract::{Request, State};
-use axum::http::header;
+use axum::extract::{ConnectInfo, Request, State};
+use axum::http::{StatusCode, header};
 use axum::middleware::Next;
 use axum::response::Response;
 use base64::Engine;
@@ -21,6 +25,7 @@ use base64::Engine;
 use crate::access::Access;
 use crate::api::AppState;
 use crate::error::ApiError;
+use crate::limits::Limits;
 use crate::oidc::Oidc;
 use crate::principals::PrincipalStore;
 
@@ -70,6 +75,7 @@ pub struct Authenticator {
     /// Role bindings (ADR 0008).
     pub access: Access,
     cache: Mutex<KeyCache>,
+    limits: Option<Arc<Limits>>,
 }
 
 impl Authenticator {
@@ -82,7 +88,51 @@ impl Authenticator {
             oidc,
             admins,
             cache: Mutex::default(),
+            limits: None,
         }
+    }
+
+    /// Enforce request limits (design 0014). Without this, there are none.
+    #[must_use]
+    pub fn with_limits(mut self, limits: Limits) -> Self {
+        self.limits = Some(Arc::new(limits));
+        self
+    }
+
+    /// The request limits, if any.
+    #[must_use]
+    pub fn limits(&self) -> Option<&Limits> {
+        self.limits.as_deref()
+    }
+
+    /// [`Authenticator::authenticate`] for a request from client `ip`, under
+    /// the limits: a client with too many recent failures is refused before
+    /// its credentials are checked (no storage read, no Argon2), failures
+    /// are counted, and the principal is rate-limited.
+    pub async fn authenticate_from(
+        &self,
+        authorization: Option<&str>,
+        ip: &str,
+    ) -> Result<Principal, ApiError> {
+        let Some(limits) = self.limits() else {
+            return self.authenticate(authorization).await;
+        };
+        // Requests without credentials are cheap (no lookup), so they are
+        // neither refused nor counted here.
+        if authorization.is_some() {
+            limits.check_failures(ip)?;
+        }
+        let p = match self.authenticate(authorization).await {
+            Ok(p) => p,
+            Err(e) => {
+                if authorization.is_some() && e.status == StatusCode::UNAUTHORIZED {
+                    limits.record_failure(ip);
+                }
+                return Err(e);
+            }
+        };
+        limits.check_principal(&p.name)?;
+        Ok(p)
     }
 
     fn cache(&self) -> std::sync::MutexGuard<'_, KeyCache> {
@@ -187,7 +237,11 @@ pub async fn authenticate(
                 .headers()
                 .get(header::AUTHORIZATION)
                 .and_then(|v| v.to_str().ok());
-            a.authenticate(h).await?
+            let ip = match a.limits() {
+                Some(l) => client_ip(l, &req),
+                None => String::new(),
+            };
+            a.authenticate_from(h, &ip).await?
         }
     };
     tracing::Span::current().record("principal", principal.name.as_str());
@@ -202,6 +256,20 @@ pub async fn authenticate(
     // for the audit middleware outside this one (design 0012)
     resp.extensions_mut().insert(principal);
     Ok(resp)
+}
+
+/// The client IP of `req` (see [`Limits::client_ip`]).
+#[must_use]
+pub fn client_ip(limits: &Limits, req: &Request) -> String {
+    let peer = req
+        .extensions()
+        .get::<ConnectInfo<std::net::SocketAddr>>()
+        .map(|c| c.0.ip());
+    let xff = req
+        .headers()
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok());
+    limits.client_ip(peer, xff)
 }
 
 /// Reject non-admins.
