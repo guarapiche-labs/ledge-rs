@@ -31,17 +31,40 @@ jobs:
           manifest-file: .release-please-manifest.json
       # release-please bumps the versions in Cargo.toml but not Cargo.lock;
       # CI builds with --locked, so refresh the workspace's own entries.
+      - name: Check out the release PR
+        if: ${{ steps.rp.outputs.pr }}
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ fromJSON(steps.rp.outputs.pr).headBranchName }}
+          persist-credentials: false
+      # The commit is created through GraphQL createCommitOnBranch, not
+      # `git push`: GitHub signs it (Verified), which main's
+      # required_signatures needs, and the DCO sign-off goes in the body
+      # (#213, as in adr-accept.yml). The base64 Cargo.lock (~170 KB) is
+      # over the 128 KiB limit for one argument, so jq reads it from a file.
       - name: Refresh Cargo.lock on the release PR
         if: ${{ steps.rp.outputs.pr }}
         env:
+          GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ fromJSON(steps.rp.outputs.pr).headBranchName }}
+          SIGNOFF: "github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
         run: |
-          git clone --depth 1 --branch "$BRANCH" "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" rp
-          cd rp
           cargo update --workspace
-          if ! git diff --quiet Cargo.lock; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git commit -s -m "chore: refresh Cargo.lock for the release" Cargo.lock
-            git push origin "HEAD:$BRANCH"
+          if git diff --quiet Cargo.lock; then
+            echo "Cargo.lock is up to date"
+            exit 0
           fi
+          base64 -w0 Cargo.lock > "$RUNNER_TEMP/lock.b64"
+          jq -n \
+            --arg repo "$GITHUB_REPOSITORY" --arg branch "$BRANCH" \
+            --arg head "$(git rev-parse HEAD)" --arg body "Signed-off-by: $SIGNOFF" \
+            --rawfile contents "$RUNNER_TEMP/lock.b64" \
+            '{query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid url } } }",
+              variables: {input: {
+                branch: {repositoryNameWithOwner: $repo, branchName: $branch},
+                expectedHeadOid: $head,
+                message: {headline: "chore: refresh Cargo.lock for the release", body: $body},
+                fileChanges: {additions: [{path: "Cargo.lock", contents: $contents}]}}}}' \
+            > "$RUNNER_TEMP/commit.json"
+          gh api graphql --input "$RUNNER_TEMP/commit.json" \
+            --jq '.data.createCommitOnBranch.commit.url'
