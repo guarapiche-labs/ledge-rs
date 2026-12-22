@@ -4,6 +4,7 @@
     isotype.svg    the mark alone
     logotype.svg   the wordmark alone
     imagotype.svg  the mark and the wordmark
+    isotype_squared.svg  the mark in a square frame (the Helm chart icon)
   The mark and the wordmark are identical in every file that has them, between
   the begin/end comments; tools/brand/test_brand.py checks it. To change
   the mark, change it in all of them (crates/ledge-rs-ui/src/assets/

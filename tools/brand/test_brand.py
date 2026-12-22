@@ -1,7 +1,8 @@
 """The brand files stay consistent (#71).
 
 docs/assets/brand/ holds the isotype (the mark), the logotype (the wordmark)
-and the imagotype (both). The mark and the wordmark are written once per file between
+and the imagotype (both); isotype_squared is the isotype in a square frame.
+The mark and the wordmark are written once per file between
 `<!-- mark…:begin -->`/`end` and `<!-- wordmark:begin -->`/`end` comments;
 these tests check every file has the same text there, so a change to the
 mark (say, the node radius) can't reach only some of them.
@@ -34,7 +35,7 @@ class Brand(unittest.TestCase):
                 self.assertEqual(doc.documentElement.tagName, "svg")
 
     def test_the_mark_is_the_same_everywhere(self):
-        files = [BRAND / "isotype.svg", BRAND / "imagotype.svg"]
+        files = [BRAND / "isotype.svg", BRAND / "imagotype.svg", BRAND / "isotype_squared.svg"]
         for name in ("mark:defs", "mark"):
             want = block(files[0], name)
             for f in files[1:]:
