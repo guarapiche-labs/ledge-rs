@@ -15,7 +15,7 @@ The steps that need the owner (Gian) when the repository is made public, collect
 
 ## Right after
 
-- [ ] **Private vulnerability reporting** (*Settings → Code security*): on (SECURITY.md links to it, and CLEAN_ROOM.md sends clean-room breach reports there; it only applies to public repositories).
+- [ ] **Private vulnerability reporting** (*Settings →* sidebar section *Security and quality* *→ Advanced Security → Private vulnerability reporting → Enable*; the row only appears once the repository is public): on (SECURITY.md links to it, and CLEAN_ROOM.md sends clean-room breach reports there; it only applies to public repositories).
 - [x] **Secret scanning** and **push protection:** already on (Secret Protection licence).
 - [x] **Dependabot security updates:** already on (version updates are configured in `.github/dependabot.yml`).
 - [x] **Code scanning:** `.github/workflows/codeql.yml` runs while private (Code Security licence). Open alerts are reviewed before going public (above).
