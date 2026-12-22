@@ -1,6 +1,6 @@
 # Request limits: rate limiting and body sizes
 
-- **Status:** Accepted (Gian, 2026-12-22); not implemented yet
+- **Status:** Accepted (Gian, 2026-12-22); server part in #222, client retry and chart values to follow
 - **Date:** 2026-12-22
 - **Crates:** `ledge-rs-server` (limits), `ledge-rs-client` and `ledge-rs-py` (retry on 429), Helm chart (values)
 - **Issue:** #45 (pulled into v0.1 by Gian, 2026-12-22)
@@ -10,9 +10,10 @@
 `ledge-server` has no limit on how often a client may call it, and only an implicit limit on request bodies. For a "memory- and DoS-hardened" v0.1, three gaps matter, in this order:
 
 1. **Bad credentials are expensive, and no account is needed to send them.**
-   - A service-principal key is checked with Argon2id (`principals::verify_secret`), which costs about 19 MiB of memory and tens of milliseconds of CPU.
-   - Successful checks are cached for 60 s (`identity.rs`), but **failed checks are not**. Every request with a made-up `Basic` credential runs Argon2 again.
-   - So a few hundred concurrent requests with bogus keys can exhaust a pod's memory and CPU, and the attacker needs no account.
+   - Successful checks are cached for 60 s (`identity.rs`), but **failed checks are not**.
+   - An unknown key id costs one object-storage read.
+   - A known key id with a wrong secret runs Argon2id (`principals::verify_secret`): about 19 MiB of memory (the `argon2` default `m_cost`) and tens of milliseconds of CPU.
+   - Argon2 runs on Tokio's blocking pool, which allows up to 512 threads, so concurrent bad requests can reach about 9.7 GiB.
    - `POST /ui/login` has the same cost.
 2. **One principal can monopolise a replica.** A runaway pipeline (a retry loop, an `fsspec` reader without caching) shares each pod with every other user.
 3. **Body sizes are implicit.**
@@ -23,10 +24,10 @@
 
 ### 1. Failed-authentication limit (per client IP, before Argon2)
 
-- **Client IP:** taken from the peer address, or from `X-Forwarded-For` when the peer is a trusted proxy. This reuses `audit.rs`'s existing resolver and `LEDGE_AUDIT_TRUSTED_PROXIES`, renamed or aliased to `LEDGE_TRUSTED_PROXIES`.
+- **Client IP:** taken from the peer address, or from `X-Forwarded-For` when the peer is a trusted proxy. This reuses `audit.rs`'s existing resolver and its setting, `LEDGE_AUDIT_TRUSTED_PROXIES`, which now feeds both the audit log and the limits. *(Implementation: the name is kept; no alias.)*
 - **Charging:** each **failed** authentication charges the client IP's bucket. Successful ones are free, so a busy, correctly configured pipeline is never affected.
 - **Refusing:** when an IP's bucket is empty, requests from it that carry credentials get `429` **before** any Argon2 work, until the bucket refills. This applies to the API and to `POST /ui/login`. Requests without credentials are already cheap (`401` with no hashing).
-- **Concurrency cap:** independently, a semaphore limits concurrent Argon2 verifications per pod to the number of CPUs, minimum 2. Waiting requests queue, with the request timeout as the upper bound. This caps memory at about 19 MiB × CPUs, whatever the traffic.
+- **Concurrency cap:** independently, a process-wide semaphore limits concurrent Argon2 runs (verifications and key creation) to the number of CPUs, minimum 2. Waiting requests queue. This caps memory at about 19 MiB × CPUs, whatever the traffic.
 - **Default:** 30 failures per minute per IP, burst 30.
 
 ### 2. Per-principal rate limit (after authentication)
