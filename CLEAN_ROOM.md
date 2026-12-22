@@ -78,6 +78,14 @@ Each harness only loads project hooks after you trust the workspace. Check that 
 
 Antigravity needs **App v2.38.0+ or CLI v1.5.22+**. Older versions do not send tool output to `PostToolUse`, so output redaction silently does nothing. All three harnesses load `AGENTS.md` (Claude Code through `CLAUDE.md`).
 
+### Evidence
+
+If ledge-rs is ever challenged, we need to show that the wall was active when each change was written. Agent session transcripts are kept privately by the maintainer. The wall adds three things that tie them to the code:
+
+- **A verdict log.** Every decision of the engine in an agent harness (each tool call, tool result and prompt) is appended to a log outside the repository: `~/.local/state/ledge-rs/clean-room/verdicts.jsonl` (or under `$XDG_STATE_HOME`; `LEDGE_CLEAN_ROOM_LOG` overrides the path). An entry holds the time, adapter, event, session ID, tool, the SHA-256 of what was checked (never the text itself), the verdict, the matching rule IDs, and the git blob hash of `wall.py`. Each entry carries the hash of the one before it, so `python3 tools/clean-room/wall.py verify-log` detects any rewritten or deleted entry. Writing the log never changes a verdict. The log stays private, like the transcripts.
+- **A canary.** At the start of every agent session, the agent runs `echo wall-canary:HHMM` with the current time in place of `HHMM`. A dedicated rule blocks it. The logged block shows that the harness hooks were live in that session. If the call is *not* blocked, the wall is off: stop and fix the harness first.
+- **Commit trailers.** In an agent session, `.githooks/prepare-commit-msg` adds `Agent-Session-ID:` (from `PI_SESSION_ID` or `CLAUDE_CODE_SESSION_ID`; set `LEDGE_AGENT_SESSION_ID` by hand for Antigravity) and `Clean-Room-Log-Head:`, the hash of the newest log entry. The pushed commit then fixes the state of the log at that moment, so even the newest entries can't be rewritten unnoticed later.
+
 ### Known limits
 
 The wall is a seatbelt, not a vault:
