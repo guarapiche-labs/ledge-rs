@@ -1,6 +1,6 @@
 # Request limits: rate limiting and body sizes
 
-- **Status:** Draft, for review (no code yet)
+- **Status:** Accepted (Gian, 2026-12-22); not implemented yet
 - **Date:** 2026-12-22
 - **Crates:** `ledge-rs-server` (limits), `ledge-rs-client` and `ledge-rs-py` (retry on 429), Helm chart (values)
 - **Issue:** #45 (pulled into v0.1 by Gian, 2026-12-22)
@@ -96,12 +96,12 @@ Every new value goes into `values.yaml` and `values.schema.json` (AGENTS.md 8).
 - **Caching failed verifications.** This would make repeated *identical* bad keys cheap, but an attacker varies the key. The per-IP failure limit and the semaphore address the real cost.
 - **Cluster-wide limits.** They need shared state (see above). Rejected for v0.1.
 
-## Open questions for Gian
+## Decisions (Gian, 2026-12-22)
 
-1. **Defaults:** limits on by default when authentication is on, at the numbers above (200 rps and burst 1,000 per principal per replica; 30 failed authentications per minute per IP)? Or ship off and document?
-2. **Maximum object size:** keep unlimited by default?
-3. **Client retry on `429`:** in the same wave (proposed), or later?
-4. **`governor` or in-house GCRA?** The proposal is in-house.
+1. **Limits are on by default** when authentication is on, at the numbers above: 200 requests/s and burst 1,000 per principal per replica, and 30 failed authentications per minute per IP. Every limit is configurable, and `0` turns it off (see *Configuration*).
+2. **The maximum object size stays unlimited** by default (`LEDGE_MAX_OBJECT_MIB=0`).
+3. **Client retry on `429` ships in the same wave** (`ledge-rs-client`, and so the CLI and Python).
+4. **An in-house GCRA, not `governor`,** as long as it stays small. The algorithm is about 40 lines. The bounded key map and its sweep add some more, and the server PR reports the real size.
 
 ## Sources
 
