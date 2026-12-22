@@ -35,7 +35,7 @@ Adopt the rules in [CLEAN_ROOM.md](https://github.com/guarapiche-labs/ledge-rs/b
 - Antigravity treats failing hooks as "allow", so its adapter returns explicit deny decisions instead of relying on exit codes (see CLEAN_ROOM.md).
 - The wall only recognises known routes. Known limits are listed in CLEAN_ROOM.md.
 
-## Amendment (2026-12-22, Proposed): no lakeFS releases, and a wider wall
+## Amendment (2026-12-22, gfvioli; #237): no lakeFS releases, and a wider wall
 
 **Context.** A first external review of the policy and of `wall.py` (#69; kept private) found access-rule bypasses: registry-prefixed and Enterprise container images, GitHub `.diff`/`.patch` URLs, GraphQL, API media types, forks and sibling repositories, wrappers that install the Treeverse client SDK, generated reference docs, and percent-encoded or line-split commands. It also found false positives on plain citations of the upstream repository.
 
