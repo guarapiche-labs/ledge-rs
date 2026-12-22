@@ -1246,7 +1246,7 @@ impl Repository {
 
     /// Entry, resolved range and a stream of the bytes `range` of `path` on
     /// `reference`, or `None` if there is no such object. A range outside
-    /// the object is [`Error::RangeNotSatisfiable`] (see [`ByteRange::resolve`]).
+    /// the object is [`Error::RangeNotSatisfiable`] (see [`ByteRange::resolve`](crate::ByteRange::resolve)).
     pub async fn read_range(
         &self,
         reference: &str,

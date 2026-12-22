@@ -145,6 +145,13 @@ jobs:
             --blobHost 127.0.0.1 --blobPort 10000 --location /tmp/azurite > /tmp/azurite.log 2>&1 &
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --all-features --locked
+      # The API reference as docs.rs builds it (all features, --cfg docsrs),
+      # with warnings as errors: broken intra-doc links, private items in
+      # public docs, bad code blocks. ledge-rs-py is not on docs.rs.
+      - name: Rustdoc (warnings are errors)
+        env:
+          RUSTDOCFLAGS: --cfg docsrs -D warnings
+        run: cargo doc --workspace --exclude ledge-rs-py --no-deps --all-features --locked
       # The lean CLI (no web UI, no row diffs: no DataFusion, Arrow, axum; #150)
       - name: Lean CLI (--no-default-features)
         run: |
