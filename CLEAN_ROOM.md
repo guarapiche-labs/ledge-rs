@@ -103,7 +103,7 @@ So the rules above bind every contributor, human or AI, whether or not a tool is
 
 The wall's own files are **locked** against agents: `tools/clean-room/`, `tools/guardrails/`, `.pi/`, `.claude/`, `.agents/`, `.githooks/`, this file and `.github/CODEOWNERS`. A separate engine, `tools/clean-room/lock.py`, enforces this in two layers ([design 0015](docs/design/0015-wall-lock.md)):
 - **Tool calls:** every harness blocks agent writes to those paths. This is a seatbelt: shell indirection can get past it.
-- **Commits:** the pre-commit hook refuses an agent commit that changes them.
+- **Commits:** the git hooks refuse an agent commit that changes them. `pre-commit` covers plain commits, `prepare-commit-msg` covers `cherry-pick`, `rebase` and `merge`, and `pre-applypatch` covers `am`.
 
 Humans edit these files as usual.
 

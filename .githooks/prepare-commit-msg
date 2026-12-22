@@ -1,11 +1,17 @@
 #!/bin/sh
-# Agent-Session-ID trailer: links a commit to the agent session that wrote it,
-# so it can be matched with that session's clean-room verdict log and transcript
-# (CLEAN_ROOM.md, "Evidence"). Commits made outside an agent session get none.
+# 1. Wall lock: cherry-pick, rebase and merge don't run pre-commit, but they do
+#    run this hook, so an agent commit that changes the wall needs Gian's signed
+#    override here too (CLEAN_ROOM.md, "Changing the wall"). A non-zero exit aborts.
+# 2. Agent-Session-ID trailer: links a commit to the agent session that wrote it,
+#    so it can be matched with that session's clean-room verdict log and transcript
+#    (CLEAN_ROOM.md, "Evidence"). Commits made outside an agent session get none.
 set -eu
 
 msg_file="$1"
 source="${2:-}"
+root="$(cd "$(dirname "$0")/.." && pwd)"
+
+python3 "$root/tools/clean-room/lock.py" check-staged
 
 case "$source" in
   merge|squash) exit 0 ;;
@@ -18,7 +24,6 @@ id="${PI_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${LEDGE_AGENT_SESSION_ID:-}}}"
 set -- --trailer "Agent-Session-ID: $id"
 # Anchor the verdict log: the newest entry's hash, pushed with the commit,
 # shows later that no entry up to it was rewritten. Best effort.
-root="$(cd "$(dirname "$0")/.." && pwd)"
 head="$(python3 "$root/tools/clean-room/wall.py" log-head 2>/dev/null || true)"
 [ -z "$head" ] || set -- "$@" --trailer "Clean-Room-Log-Head: $head"
 

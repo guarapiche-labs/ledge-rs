@@ -88,6 +88,7 @@ class ToolCalls(Sandbox):
         ("write", {"path": ".github/CODEOWNERS", "content": "x"}),
         ("Write", {"file_path": str(REPO / ".agents" / "hooks.json"), "content": "{}"}),
         ("MultiEdit", {"file_path": "tools/guardrails/workflow.py", "edits": []}),
+        ("bash", {"command": "bash -c 'cp /tmp/x tools/clean-room/wall.py'"}),
     ]
     ALLOW = [
         ("bash", {"command": "cp tools/clean-room/wall.py /tmp/w.py"}),
@@ -100,6 +101,10 @@ class ToolCalls(Sandbox):
         ("read", {"path": "tools/clean-room/wall.py"}),
         ("edit", {"path": "README.md", "edits": [{"oldText": "a", "newText": "see tools/clean-room/"}]}),
         ("write", {"path": "docs/design/0015-wall-lock.md", "content": "x"}),
+        # #244: the unlock command in prose is not running it
+        ("bash", {"command": "cat > /tmp/i.md <<'X'\nGian runs `lock.py unlock` at his terminal.\nX"}),
+        ("bash", {"command": "gh issue comment 1 --body 'needs python3 tools/clean-room/lock.py unlock'"}),
+        ("bash", {"command": "echo python3 tools/clean-room/lock.py unlock"}),
     ]
 
     def test_blocks_writes_to_the_wall(self):
@@ -121,6 +126,9 @@ class ToolCalls(Sandbox):
             ("write", {"path": str(state), "content": "{}"}, lock.RULE_STATE),
             ("bash", {"command": f"cp key.pub {anchor}"}, lock.RULE_STATE),
             ("bash", {"command": "python3 tools/clean-room/lock.py unlock --for 8h --reason x"}, lock.RULE_HUMAN_ONLY),
+            ("bash", {"command": "./tools/clean-room/lock.py unlock --reason x"}, lock.RULE_HUMAN_ONLY),
+            ("bash", {"command": "cd /tmp && uv run python3 ~/r/tools/clean-room/lock.py unlock"}, lock.RULE_HUMAN_ONLY),
+            ("bash", {"command": "bash -c 'python3 tools/clean-room/lock.py unlock --reason x'"}, lock.RULE_HUMAN_ONLY),
         ]:
             with self.subTest(args=args):
                 blocking, _ = lock.decide(lock.tool_hits(tool, args, REPO))
@@ -313,6 +321,98 @@ class StagedCommits(Sandbox):
         self.assertEqual(self.check(agent=False).returncode, 0)
         self.git("rm", "-q", "--cached", "CLEAN_ROOM.md")
         self.assertEqual(self.check(agent=True).returncode, 0)
+
+
+class GitOperations(Sandbox):
+    """#244: cherry-pick, rebase, merge and am skip pre-commit; the lock must still see them.
+
+    A scratch repository with this repository's real hooks and engines. Git config is
+    isolated (no global config, no signing), and commits are made as a human or as a
+    `[bot]` committer through the environment.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.tmp / "repo"
+        shutil.copytree(REPO / ".githooks", self.repo / ".githooks")
+        (self.repo / "tools" / "clean-room").mkdir(parents=True)
+        for f in ("lock.py", "wall.py"):
+            shutil.copy(REPO / "tools" / "clean-room" / f, self.repo / "tools" / "clean-room" / f)
+        base = {k: v for k, v in os.environ.items()
+                if k not in ("PI_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "LEDGE_AGENT_SESSION_ID")}
+        base.update({"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "LEDGE_CLEAN_ROOM_LOG": "off",
+                     "GIT_AUTHOR_NAME": "Human", "GIT_AUTHOR_EMAIL": "h@example.com", "GIT_EDITOR": "true"})
+        self.human = {**base, "GIT_COMMITTER_NAME": "Human", "GIT_COMMITTER_EMAIL": "h@example.com"}
+        self.agent = {**base, "GIT_COMMITTER_NAME": "some-agent[bot]", "GIT_COMMITTER_EMAIL": "bot@example.com"}
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "core.hooksPath", ".githooks")
+        self.git("config", "commit.gpgsign", "false")
+        self.git("remote", "add", "origin", "https://github.com/guarapiche-labs/ledge-rs.git")
+        self.commit({"README.md": "a\n", "CLEAN_ROOM.md": "policy\n"}, "test: base")
+        self.git("checkout", "-q", "-b", "wall")
+        self.commit({"CLEAN_ROOM.md": "weaker policy\n"}, "test: change the wall")
+        self.git("checkout", "-q", "-b", "docs", "main")
+        self.commit({"docs.md": "x\n"}, "test: unprotected change")
+        self.git("checkout", "-q", "main")
+        self.commit({"README.md": "b\n"}, "test: main moves on")
+
+    def git(self, *args, env=None, check=True):
+        p = subprocess.run(["git", *args], cwd=self.repo, env=env or self.human, capture_output=True, text=True)
+        if check:
+            self.assertEqual(p.returncode, 0, p.stderr)
+        return p
+
+    def commit(self, files, message):
+        for name, text in files.items():
+            (self.repo / name).write_text(text)
+        self.git("add", *files)
+        self.git("commit", "-q", "-s", "-m", message)
+
+    def head(self):
+        return self.git("rev-parse", "HEAD").stdout.strip()
+
+    def assertRefused(self, p, before):
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("wall lock", p.stderr)
+        self.assertEqual(self.head(), before)
+
+    def test_cherry_pick(self):
+        before = self.head()
+        self.assertRefused(self.git("cherry-pick", "wall", env=self.agent, check=False), before)
+        self.git("cherry-pick", "--abort")
+        self.git("cherry-pick", "docs", env=self.agent)  # unprotected: fine
+        self.git("cherry-pick", "wall")  # a human: fine
+
+    def test_cherry_pick_with_override(self):
+        self.write_anchor()
+        self.write_override(repo="guarapiche-labs/ledge-rs")
+        self.git("cherry-pick", "wall", env=self.agent)
+        self.assertEqual((self.repo / "CLEAN_ROOM.md").read_text(), "weaker policy\n")
+
+    def test_rebase(self):
+        self.git("checkout", "-q", "wall")
+        before = self.head()
+        p = self.git("rebase", "main", env=self.agent, check=False)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("wall lock", p.stderr)
+        self.git("rebase", "--abort")  # a stopped rebase sits on `main`; the branch itself is untouched
+        self.assertEqual(self.head(), before)
+        self.write_anchor()
+        self.write_override(repo="guarapiche-labs/ledge-rs")
+        self.git("rebase", "main", env=self.agent)
+
+    def test_merge(self):
+        before = self.head()
+        self.assertRefused(self.git("merge", "--no-ff", "-m", "test: merge", "wall", env=self.agent, check=False),
+                           before)
+        self.git("merge", "--abort")
+
+    def test_am(self):
+        patch = self.tmp / "patches"
+        self.git("format-patch", "-q", "-1", "wall", "-o", str(patch))
+        before = self.head()
+        self.assertRefused(self.git("am", "-q", *map(str, patch.iterdir()), env=self.agent, check=False), before)
+        self.git("am", "--abort")
 
 
 class Wiring(Sandbox):
