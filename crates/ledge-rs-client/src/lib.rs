@@ -26,8 +26,10 @@ pub enum Credentials {
     None,
     /// An OIDC bearer token.
     Bearer(String),
-    /// A file holding a bearer token, re-read on every request (Kubernetes
-    /// projected service-account tokens are rotated in place).
+    /// A file holding a bearer token. It is read at most once a minute, and
+    /// again when the server answers `401`, so a token rotated in place (a
+    /// Kubernetes projected service-account token) is picked up without an
+    /// error (#220).
     BearerFile(PathBuf),
     /// A service principal's access key.
     AccessKey {
@@ -60,15 +62,12 @@ impl Credentials {
         }
     }
 
-    fn header(&self) -> Result<Option<String>> {
-        Ok(match self {
-            Self::None => None,
+    /// The `Authorization` header of credentials that don't come from a file
+    /// (a file's token is read by [`TokenFile`]).
+    fn fixed_header(&self) -> Option<String> {
+        match self {
+            Self::None | Self::BearerFile(_) => None,
             Self::Bearer(t) => Some(format!("Bearer {t}")),
-            Self::BearerFile(p) => {
-                let t = std::fs::read_to_string(p)
-                    .map_err(|e| Error::Unauthenticated(format!("{}: {e}", p.display())))?;
-                Some(format!("Bearer {}", t.trim()))
-            }
             Self::AccessKey {
                 access_key_id,
                 secret,
@@ -77,7 +76,47 @@ impl Credentials {
                 base64::engine::general_purpose::STANDARD
                     .encode(format!("{access_key_id}:{secret}"))
             )),
-        })
+        }
+    }
+}
+
+/// How long a token read from a file is used before the file is read again
+/// (#220). Projected service-account tokens rotate about hourly; a rotation
+/// inside this window is caught by the `401` it causes.
+const TOKEN_FILE_TTL: Duration = Duration::from_secs(60);
+
+/// The header for [`Credentials::BearerFile`], read with `tokio::fs` and
+/// cached for a TTL. Clones of a [`Client`] share it.
+#[derive(Debug)]
+struct TokenFile {
+    ttl: Duration,
+    cached: tokio::sync::Mutex<Option<(String, std::time::Instant)>>,
+}
+
+impl TokenFile {
+    fn new(ttl: Duration) -> Self {
+        Self {
+            ttl,
+            cached: tokio::sync::Mutex::new(None),
+        }
+    }
+
+    /// The header from `path`: the cached one within the TTL, unless
+    /// `reread`. One task reads at a time; the others then use its result.
+    async fn header(&self, path: &std::path::Path, reread: bool) -> Result<String> {
+        let mut cached = self.cached.lock().await;
+        if !reread
+            && let Some((h, at)) = &*cached
+            && at.elapsed() < self.ttl
+        {
+            return Ok(h.clone());
+        }
+        let t = tokio::fs::read_to_string(path)
+            .await
+            .map_err(|e| Error::Unauthenticated(format!("{}: {e}", path.display())))?;
+        let h = format!("Bearer {}", t.trim());
+        *cached = Some((h.clone(), std::time::Instant::now()));
+        Ok(h)
     }
 }
 
@@ -87,6 +126,7 @@ pub struct Client {
     http: reqwest::Client,
     base: Url,
     creds: Arc<Credentials>,
+    token_file: Arc<TokenFile>,
 }
 
 fn transport(e: &reqwest::Error) -> Error {
@@ -326,7 +366,17 @@ impl Client {
             http,
             base,
             creds: Arc::new(creds),
+            token_file: Arc::new(TokenFile::new(TOKEN_FILE_TTL)),
         })
+    }
+
+    /// The `Authorization` header to send, if any. A token file is read again
+    /// only past its TTL, or if `reread` (after a `401`).
+    async fn auth_header(&self, reread: bool) -> Result<Option<String>> {
+        match &*self.creds {
+            Credentials::BearerFile(path) => Ok(Some(self.token_file.header(path, reread).await?)),
+            creds => Ok(creds.fixed_header()),
+        }
     }
 
     /// `<base>/api/v1/<segments…>`; each segment is percent-encoded on its own.
@@ -342,30 +392,46 @@ impl Client {
         u
     }
 
-    /// Send `req` with credentials. A `429` means the server did not run the
-    /// request (design 0014), so it is sent again after `Retry-After`, up to
-    /// [`RATE_LIMIT_RETRIES`] times, if it can be replayed (a streamed body
-    /// can't; that `429` is returned to the caller).
+    /// Send `req` with credentials. If the request can be replayed (a
+    /// streamed body can't; its response is returned as is):
+    /// - a `429` means the server did not run the request (design 0014), so
+    ///   it is sent again after `Retry-After`, up to [`RATE_LIMIT_RETRIES`]
+    ///   times;
+    /// - a `401` with a token file re-reads the file, and sends the request
+    ///   once more if the token changed (#220). An unchanged token is not
+    ///   retried: that would only count as another failed authentication.
     async fn execute(&self, mut req: RequestBuilder) -> Result<Response> {
-        if let Some(h) = self.creds.header()? {
-            req = req.header("authorization", h);
-        }
         let mut attempt = 0;
+        let mut reauthenticated = false;
         loop {
-            let again = if attempt < RATE_LIMIT_RETRIES {
-                req.try_clone()
-            } else {
-                None
+            let auth = self.auth_header(false).await?;
+            let again = req.try_clone();
+            let this = match &auth {
+                Some(h) => req.header("authorization", h),
+                None => req,
             };
-            let resp = req.send().await.map_err(|e| transport(&e))?;
-            match again {
-                Some(next) if resp.status() == StatusCode::TOO_MANY_REQUESTS => {
+            let resp = this.send().await.map_err(|e| transport(&e))?;
+            let Some(next) = again else {
+                return Ok(resp);
+            };
+            match resp.status() {
+                StatusCode::TOO_MANY_REQUESTS if attempt < RATE_LIMIT_RETRIES => {
                     tokio::time::sleep(retry_after(&resp, attempt)).await;
-                    req = next;
                     attempt += 1;
+                }
+                StatusCode::UNAUTHORIZED
+                    if !reauthenticated && matches!(*self.creds, Credentials::BearerFile(_)) =>
+                {
+                    reauthenticated = true;
+                    // The next try uses the token cached by this re-read.
+                    match self.auth_header(true).await {
+                        Ok(fresh) if fresh != auth => {}
+                        _ => return Ok(resp),
+                    }
                 }
                 _ => return Ok(resp),
             }
+            req = next;
         }
     }
 
@@ -1171,6 +1237,30 @@ impl Repo for RemoteRepository {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #220: the cached token is used within the TTL, the file is read again
+    /// after it, or at once when asked to (after a `401`).
+    #[tokio::test]
+    async fn a_token_file_is_cached_for_its_ttl() {
+        let dir = std::env::temp_dir().join(format!("ledge-token-ttl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("token");
+        let cache = TokenFile::new(Duration::from_millis(200));
+        std::fs::write(&file, "a\n").unwrap();
+        assert_eq!(cache.header(&file, false).await.unwrap(), "Bearer a");
+        std::fs::write(&file, "b").unwrap();
+        assert_eq!(cache.header(&file, false).await.unwrap(), "Bearer a");
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert_eq!(cache.header(&file, false).await.unwrap(), "Bearer b");
+        std::fs::write(&file, "c").unwrap();
+        assert_eq!(cache.header(&file, true).await.unwrap(), "Bearer c");
+        assert_eq!(cache.header(&file, false).await.unwrap(), "Bearer c");
+        std::fs::remove_file(&file).unwrap();
+        assert!(matches!(
+            cache.header(&file, true).await,
+            Err(Error::Unauthenticated(_))
+        ));
+    }
 
     #[test]
     fn invalid_round_trips_the_core_message() {
