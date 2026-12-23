@@ -1,6 +1,6 @@
 # Collected commits: no branch from a commit whose data GC deleted
 
-- **Status:** Draft, for review (#262)
+- **Status:** Implemented (#262)
 - **Date:** 2026-12-23
 - **Crates:** `ledge-rs-core` (GC, ref writes, errors); `ledge-rs-server`, `ledge-rs-client`, `ledge-rs-py`, `ledge-rs-cli` (the new error)
 
@@ -43,22 +43,26 @@ A dry run computes and reports the condemned commits without writing markers.
 
 ### Ref writes: check, write, re-check
 
-Every operation that points a ref at a commit that a caller named (rather than one it just created) follows the same protocol. That covers `create_branch`, `create_tag`, `reset_hard`, and the **source** of `merge`:
+Every operation that points a ref at a commit that a caller named (rather than one it just created) follows the same protocol. That covers `create_branch`, `create_tag`, `reset_hard`, the **source** of `merge`, and `revert` (the reverted commit and its parent, whose entries the undo copies):
 
-1. **Check** the marker. If it exists, fail with the new error (below).
-2. **Write** the ref (create, or compare-and-swap) as today. For `merge`, write the merge commit and move `dest`.
-3. **Re-check** the marker. If it exists now, a GC run retired the commit between steps 1 and 2:
+1. **Check** the marker, only when the commit came from a commit ID or an ID prefix. A branch or tag name resolves to a reachable commit, which can't be retired at that moment. If the marker exists, fail with the new error (below).
+2. **Write** the ref (create, or compare-and-swap) as today. For `merge` and `revert`, write the new commit and move the branch.
+3. **Re-check** the marker, **always**. Even a branch name can be deleted, and a whole GC delete phase can run, between resolving the name and writing the ref. If the marker exists now, back out:
    - **`create_branch` / `create_tag`:** delete the ref just created (only if it still points where we put it), and fail.
-   - **`reset_hard`:** compare-and-swap the branch back to its previous state, if nobody moved it since; otherwise leave it and fail. A GC run that saw our ref keeps the data, because it re-marks from the refs before deleting (GC step 5).
-   - **`merge`:** compare-and-swap `dest` back to its previous head, under the same condition, and fail.
+   - **`reset_hard`:** compare-and-swap the branch back to its previous commit, if nobody moved it since, with a **fresh** staging token. The uncommitted changes the reset discarded stay discarded; their old token may already count as dead for GC. Then fail.
+   - **`merge` / `revert`:** compare-and-swap the branch back to its previous state, under the same condition, and fail.
+
+   The audit event is emitted only after the re-check passes, so a backed-out operation leaves no audit entry.
 
 **Why it's safe.** GC writes the marker (step 4) *before* re-reading the refs (step 5), and deletes only after that (step 6). A writer writes its ref (step 2) *before* re-checking the marker (step 3). For any interleaving, either GC's re-read sees the ref, and the data is kept (and the writer may still back out because of the marker, which is safe), or the writer's re-check sees the marker and backs out. A ref can therefore never stay on a commit whose data was deleted.
 
-**Cost.** One `HEAD` before and one after, only when the commit comes from a commit ID or expression rather than from a branch or tag name. A branch or tag name resolves to a reachable commit, which is never retired. `main~3` is an ancestor of a reachable commit, so it's reachable too. Bare IDs and ID prefixes are what need the check.
+**The one narrow window.** If another writer moves the same branch between our write and our re-check (milliseconds), the back-out's compare-and-swap fails, and the branch is left as the other writer made it. The operation still fails with the new error, and `ledge fsck` reports any `data-missing`. For this to happen, a whole GC delete phase must fall between resolving the commit and writing the ref, *and* another writer must move the same branch within milliseconds of that write.
+
+**Cost.** One `HEAD` after every such write, and one before when the commit came from an ID. `main~3` is an ancestor of a reachable commit, so it counts as named.
 
 ### Reads at a retired commit
 
-`get`, `list` and `diff` at a retired commit's ID fail with the same error when they hit a missing data object, instead of a bare `not-found`. They check the marker only on a miss, so the normal path costs nothing.
+The data reads (`get`, `read_stream`, `read_range`, and so `get_range`) at a retired commit fail with the same error when the data object is missing, instead of a bare `not-found`. They check the marker only on a miss, so the normal path costs nothing. `list`, `stat` and `diff` read only tree nodes, which GC never deletes, so they still work at a retired commit.
 
 ### Error
 
@@ -66,7 +70,7 @@ A new error, **`commit-collected`**: "the commit was garbage-collected: some of 
 - **HTTP:** **410 Gone**, with an entry in `docs/errors.md` and the OpenAPI document.
 - **Rust:** `Error::CommitCollected(CommitId)`.
 - **Python:** `CommitCollectedError`, a subclass of `NotFoundError` so existing `except NotFoundError` code keeps working.
-- **CLI:** a distinct exit code.
+- **CLI:** exit code 8. Exit code 7 is already taken: an integrity check (`fsck`, `verify`) found problems.
 
 ### Compatibility
 
