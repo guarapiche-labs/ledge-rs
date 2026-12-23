@@ -39,9 +39,9 @@ If two `commit` calls on one branch overlap, the later one can publish the earli
 
 ### Garbage collection and old commit IDs
 
-Garbage collection (`ledge gc`, `Repository.gc`) deletes data that no branch or tag can reach, once it's older than the grace period (24 h by default). It keeps the commits themselves. Until [#262](https://github.com/guarapiche-labs/ledge-rs/issues/262) is fixed, creating a branch or tag from such a commit, or resetting to it, succeeds, but files whose data was deleted can't be read. Merging that branch spreads the problem to its destination.
+Garbage collection (`ledge gc`, `Repository.gc`) deletes data that no branch or tag can reach, once it's older than the grace period (24 h by default). **A deleted branch, or any commit no longer on a branch, stays recoverable by its commit ID as long as GC hasn't deleted any of its data. Once GC deletes any of it, the commit is retired and gone completely** ([design 0016](design/0016-collected-commits.md)). Creating a branch or tag from it, resetting to it, merging it or reverting it fails with [`commit-collected`](errors.md#commit-collected) (HTTP 410), and so does reading its files. There are no half-built branches.
 
-**What to do:** don't create branches from, or reset to, commit IDs that are no longer reachable from any branch or tag once GC has run. `ledge fsck` reports missing data. After the fix, ledge-rs refuses such commits: a deleted branch stays recoverable until GC deletes any of its data, and then it's gone completely.
+**The limit:** the grace period counts from when data was *uploaded*, not from when a branch was *deleted*. A branch deleted today whose files are older than the grace period can be retired by the next GC run. Recover deleted branches before GC runs, or run GC less often. A recovery window for deleted branches is planned ([#279](https://github.com/guarapiche-labs/ledge-rs/issues/279)).
 
 ### A busy branch has a throughput limit
 

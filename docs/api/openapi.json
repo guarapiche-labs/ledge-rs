@@ -43,6 +43,9 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
+          },
           "422": {
             "$ref": "#/components/responses/InvalidArgument"
           },
@@ -99,6 +102,9 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
+          },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
@@ -153,6 +159,9 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -250,6 +259,9 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
+          },
           "422": {
             "$ref": "#/components/responses/InvalidArgument"
           },
@@ -294,6 +306,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
           },
           "422": {
             "$ref": "#/components/responses/InvalidArgument"
@@ -351,6 +366,9 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
+          },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
@@ -407,6 +425,9 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
+          },
           "422": {
             "$ref": "#/components/responses/InvalidArgument"
           },
@@ -456,6 +477,9 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -518,6 +542,9 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -583,6 +610,9 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
+          },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
@@ -630,6 +660,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
           },
           "422": {
             "$ref": "#/components/responses/InvalidArgument"
@@ -687,6 +720,9 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
+          },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
@@ -743,6 +779,9 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
+          },
           "422": {
             "$ref": "#/components/responses/InvalidArgument"
           },
@@ -792,6 +831,9 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -851,6 +893,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
           },
           "422": {
             "$ref": "#/components/responses/InvalidArgument"
@@ -919,6 +964,9 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
+          },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
@@ -984,6 +1032,9 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
+          },
           "422": {
             "$ref": "#/components/responses/InvalidArgument"
           },
@@ -1042,6 +1093,9 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -1124,6 +1178,9 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
+          },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
@@ -1204,6 +1261,9 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -1286,6 +1346,9 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
+          },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
@@ -1367,6 +1430,9 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
+          },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
@@ -1446,6 +1512,9 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -1567,6 +1636,9 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
+          },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
@@ -1637,6 +1709,9 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -1719,6 +1794,9 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
+          },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
@@ -1800,6 +1878,9 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
+          },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
@@ -1868,6 +1949,9 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
+          },
           "422": {
             "$ref": "#/components/responses/InvalidArgument"
           },
@@ -1929,6 +2013,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
           },
           "422": {
             "$ref": "#/components/responses/InvalidArgument"
@@ -1994,6 +2081,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
           },
           "422": {
             "$ref": "#/components/responses/InvalidArgument"
@@ -2063,6 +2153,9 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -2136,6 +2229,9 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
+          },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
@@ -2200,6 +2296,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
           },
           "422": {
             "$ref": "#/components/responses/InvalidArgument"
@@ -2290,6 +2389,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
           },
           "422": {
             "$ref": "#/components/responses/InvalidArgument"
@@ -2406,6 +2508,9 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
+          },
           "416": {
             "description": "The range starts at or past the end of the object (`range-not-satisfiable`; `Content-Range: bytes */<size>`)",
             "content": {
@@ -2486,6 +2591,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
           },
           "422": {
             "$ref": "#/components/responses/InvalidArgument"
@@ -2583,6 +2691,9 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
+          },
           "422": {
             "$ref": "#/components/responses/InvalidArgument"
           },
@@ -2645,6 +2756,9 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
+          },
           "422": {
             "$ref": "#/components/responses/InvalidArgument"
           },
@@ -2697,6 +2811,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
           },
           "422": {
             "$ref": "#/components/responses/InvalidArgument"
@@ -2765,6 +2882,9 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
+          },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
@@ -2823,6 +2943,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
           },
           "422": {
             "$ref": "#/components/responses/InvalidArgument"
@@ -2891,6 +3014,9 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
+          },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
@@ -2954,6 +3080,9 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -3057,6 +3186,9 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
+          },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
@@ -3102,6 +3234,9 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
+          },
           "422": {
             "$ref": "#/components/responses/InvalidArgument"
           },
@@ -3143,6 +3278,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
           },
           "422": {
             "$ref": "#/components/responses/InvalidArgument"
@@ -3728,12 +3866,19 @@
           "tokens_deleted",
           "records_deleted",
           "leaves_scanned",
-          "rescans"
+          "rescans",
+          "commits_retired"
         ],
         "properties": {
           "commits": {
             "type": "integer",
             "format": "int64",
+            "minimum": 0
+          },
+          "commits_retired": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unreachable commits retired because they lost data in this run (design 0016).",
             "minimum": 0
           },
           "data_bytes_deleted": {
@@ -4391,6 +4536,16 @@
     "responses": {
       "BadRequest": {
         "description": "`bad-request-body`: the request body stream failed",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "CommitCollected": {
+        "description": "`commit-collected`: the commit was garbage-collected; some of its data was deleted, so it can't be read in full or used for a branch, tag, reset or merge (design 0016)",
         "content": {
           "application/problem+json": {
             "schema": {
