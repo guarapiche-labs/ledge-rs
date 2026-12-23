@@ -32,14 +32,25 @@ jobs:
           toolchain: stable
       - name: Package and verify every crate (dependency order)
         run: cargo publish --workspace --exclude ledge-rs-py --locked --dry-run
-      - id: auth
+      # Only crates whose version isn't on crates.io yet (#297): a re-run after
+      # a partial or manual publish then passes. A crate never published at all
+      # fails here with the first-publish steps (docs/releasing.md), since
+      # trusted publishing can't be configured before a crate exists.
+      - id: plan
         if: env.PUBLISH == 'true'
+        name: Crates still to publish
+        run: python3 tools/release/crates_to_publish.py >> "$GITHUB_OUTPUT"
+      - id: auth
+        if: env.PUBLISH == 'true' && steps.plan.outputs.publish != ''
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
       - name: Publish
-        if: env.PUBLISH == 'true'
+        if: env.PUBLISH == 'true' && steps.plan.outputs.publish != ''
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-        run: cargo publish --workspace --exclude ledge-rs-py --locked
+          EXCLUDE: ${{ steps.plan.outputs.exclude }}
+        run: |
+          read -ra published <<< "$EXCLUDE"
+          cargo publish --workspace --exclude ledge-rs-py "${published[@]}" --locked
 
   wheels:
     name: wheel ${{ matrix.target }}

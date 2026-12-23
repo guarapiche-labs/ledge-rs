@@ -8,11 +8,11 @@ Releases are cut by [release-please](https://github.com/googleapis/release-pleas
 2. **Tag.** Merging that PR makes release-please tag `vX.Y.Z` and create the GitHub release.
 3. **Artifacts.** The tag runs:
    - `.github/workflows/release.yml`:
-     - **crates.io:** `ledge-rs-core`, `-tables`, `-client`, `-ui`, `-cli` and `-server`, packaged, verified and published in dependency order (`cargo publish --workspace`);
+     - **crates.io:** `ledge-rs-core`, `-tables`, `-client`, `-ui`, `-cli` and `-server`, packaged, verified and published in dependency order (`cargo publish --workspace`). Only crates whose version isn't on crates.io yet are published (`tools/release/crates_to_publish.py`, #297), so the job can be re-run after a partial or manual publish;
      - **PyPI:** `ledge-rs-py` as abi3 wheels for Linux x86_64 and aarch64 (manylinux 2.28), macOS arm64 and x86_64, and Windows x64, plus the sdist;
    - `.github/workflows/k8s.yml`: the multi-arch image `ghcr.io/guarapiche-labs/ledge-rs:X.Y.Z` (with SBOM and provenance), the chart `oci://ghcr.io/guarapiche-labs/charts/ledge`, and Artifact Hub's repository metadata ([`deploy/helm/artifacthub-repo.yml`](https://github.com/guarapiche-labs/ledge-rs/blob/main/deploy/helm/artifacthub-repo.yml), the verified-publisher ID) under the chart's tag `artifacthub.io`.
 
-Both registries use **trusted publishing**: GitHub's OIDC token, with no API token stored in the repository.
+Both registries use **trusted publishing**: GitHub's OIDC token, with no API token stored in the repository. The one exception is the very first crates.io publish (below).
 
 The first release is **v0.1.0**. `release-please-config.json` pins it with `"release-as": "0.1.0"`; **remove that line once v0.1.0 is out**, after which versions follow the commits (`feat` bumps the patch and a breaking change bumps the minor version while below 1.0).
 
@@ -25,7 +25,25 @@ The first release is **v0.1.0**. `release-please-config.json` pins it with `"rel
 These need the owner's accounts and can't be done by automation:
 
 1. **Reserve the names** (#25). crates.io: `ledge-rs-core`, `ledge-rs-tables`, `ledge-rs-client`, `ledge-rs-ui`, `ledge-rs-cli`, `ledge-rs-server`. PyPI: `ledge-rs-py`. (PyPI refuses `ledge-rs`: its typosquatting check treats it as the same name as the existing project `ledgers`. PyPI claims a name only on the first upload, so the pending publisher below doesn't reserve it.)
-2. **crates.io trusted publishing.** It can only be configured for a crate that exists, so the very first publish of each crate uses an API token, from the owner's machine or as a short-lived repository secret. Then, for each crate, go to *Settings → Trusted Publishing* and add repository `guarapiche-labs/ledge-rs`, workflow `release.yml`. Delete the token afterwards.
+2. **crates.io trusted publishing.** It can only be configured for a crate that exists, so v0.1.0 is published by hand: see [First publish to crates.io](#first-publish-to-cratesio).
 3. **PyPI trusted publishing.** Add a *pending publisher* for project `ledge-rs-py` with owner `guarapiche-labs`, repository `ledge-rs`, workflow `release.yml` and environment `pypi`. In GitHub, create the environment `pypi` (*Settings → Environments*), optionally with required reviewers.
 4. **Let Actions open the release PR.** *Settings → Actions → General → Workflow permissions →* tick **Allow GitHub Actions to create and approve pull requests**. If it's greyed out, enable it first at the organisation level (*Organisation settings → Actions → General*). Without it, release-please creates its branch but fails with "GitHub Actions is not permitted to create or approve pull requests" (#257). An approval from Actions doesn't count for `main`: the ruleset requires a code owner's review, which is Gian's.
 5. **Release PRs and CI.** PRs opened with the default `GITHUB_TOKEN` don't trigger other workflows, so CI doesn't run on the release PR by itself, and neither does the `Cargo.lock` refresh commit. `main`'s ruleset requires the CI and CodeQL checks, so the release PR can't merge until they've run. Either close and reopen it to run CI (do it after the `Cargo.lock` commit has landed), or give release-please a GitHub App token (`token:` input) so that its PRs trigger CI.
+
+## First publish to crates.io
+
+Decided by Gian on 2026-12-23 (#297): v0.1.0 goes to crates.io by hand, once, from the release tag. Every later release uses trusted publishing only, and no API token is kept.
+
+1. **Merge the release PR.** release-please tags `v0.1.0` and the tag runs `release.yml`. Its `crates.io` job **fails on purpose** at "Crates still to publish": no crate exists yet, so trusted publishing can't be configured. The other jobs carry on (the wheels, then PyPI, which waits for your approval of the `pypi` environment).
+2. **Create a short-lived token** on crates.io (*Account Settings → API Tokens*): scope `publish-new` (plus `publish-update`), an expiry of one day, and the crate pattern `ledge-rs-*`.
+3. **Publish from the tag**, on a clean checkout:
+   ```sh
+   git fetch --tags && git checkout v0.1.0
+   cargo login            # paste the token
+   cargo publish --workspace --exclude ledge-rs-py --locked
+   cargo logout
+   ```
+   Cargo publishes the six crates in dependency order and waits for each to appear in the index. If it stops halfway, run the same command again with `--exclude` for each crate already published.
+4. **Add the trusted publisher to each crate** (`ledge-rs-core`, `-tables`, `-client`, `-ui`, `-cli`, `-server`): *crate → Settings → Trusted Publishing →* repository owner `guarapiche-labs`, repository `ledge-rs`, workflow `release.yml`, no environment.
+5. **Revoke the token** on crates.io.
+6. **Re-run the failed `crates.io` job** (*Actions → the tag's release run → Re-run failed jobs*). It finds every crate already published and finishes without publishing anything. From then on, the job publishes each release through trusted publishing.

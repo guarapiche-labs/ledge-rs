@@ -95,6 +95,9 @@ jobs:
       - name: Workflows (actionlint, with shellcheck)
         if: steps.changes.outputs.code == 'true'
         run: actionlint
+      - name: Shell scripts (shellcheck)
+        if: steps.changes.outputs.code == 'true'
+        run: shellcheck deploy/helm/push-chart.sh deploy/e2e/run.sh
 
   build:
     # One job, so the workspace and its dependencies (DataFusion) compile once.
