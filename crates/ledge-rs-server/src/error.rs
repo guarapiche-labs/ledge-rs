@@ -67,6 +67,7 @@ impl From<Error> for ApiError {
             Error::RangeNotSatisfiable { .. } => {
                 (StatusCode::RANGE_NOT_SATISFIABLE, "range-not-satisfiable")
             }
+            Error::CommitCollected(_) => (StatusCode::GONE, "commit-collected"),
             _ => (StatusCode::BAD_GATEWAY, "storage-error"),
         };
         let paths = match e {
