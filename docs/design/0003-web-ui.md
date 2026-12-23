@@ -36,12 +36,19 @@ Requirements from the project owner: as much Rust as possible, and a look inspir
 - Tabular files (by extension: `.csv`, `.tsv`, `.parquet`, `.json`/`.jsonl`/`.ndjson`) get a **row diff**: rows only in base (`−`) and only in head (`+`), as *multisets*, computed by `ledge-rs-tables` on Arrow's row format ([design 0009](0009-row-diffs.md); it was a numbered-duplicates `EXCEPT` in DataFusion until #101). If the columns differ, the diff falls back to text.
 - Other text gets a unified diff (`similar`, 3 lines of context, hunk headers, line numbers).
 - Binary files show the size change.
-- Limits: full diffs for the first 50 files, 200 rows per side, files up to 256 MiB.
+- Limits (#282; the 32 MiB limit decided by Gian, 2026-12-23). A page of diffs costs a few seconds of CPU and a few MB of HTML at most, whatever the files:
+  - full diffs for the first 50 files, 200 rows per side;
+  - a table is diffed only if its two versions are at most **32 MiB** together (the UI is for quick checks, and Parquet decodes to several times its size); larger tables point to `ledge diff --rows` and Python's `diff_rows`, which keep a 256 MiB limit on the caller's own machine;
+  - text up to 2 MiB per side. Larger files are summarised from their sizes and never read;
+  - each text diff is computed once, and approximates after 2 s; a page stops diffing after 10 s;
+  - at most 2,000 lines per text diff and 10,000 per page are rendered, then a note says the diff was truncated;
+  - diffs run on blocking threads, as many at once as the process has CPUs (at least 2), so they never hold up other requests.
+- The file view previews the first 64 KiB of a file that isn't a table.
 
 **SQL.** Apache DataFusion (Apache-2.0), behind the default cargo feature `sql`.
 - Tabular files at the ref become tables named after their path (`sales/2024/q1.parquet` → `sales_2024_q1`). Only the tables a query mentions are loaded, from the ref, into memory (`MemTable`).
 - **Read-only:** the statement is parsed first and must be a single `SELECT`/`WITH`/`EXPLAIN`. DataFusion's `SQLOptions` also disallow DDL, DML (including `COPY … TO`, which could write to the server's filesystem) and statements.
-- **Bounded:** 512 MiB memory pool, 256 MiB of input per query, 1,000 result rows.
+- **Bounded:** 512 MiB memory pool, 32 MiB of input per query (#282), 1,000 result rows, and at most half as many queries at once as the process has CPUs (at least 1).
 
 **"Last committed".** An entry's `mtime` is when the bytes were written, which can be before the commit. The commit that last changed a path is found by walking first-parent history and comparing the entry identity at each commit (one `stat` per commit, at most 50 for the blob and SQL pages and 200 for the history page). A per-path index would make this O(1); that is a follow-up if it shows up in latency.
 
