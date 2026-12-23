@@ -866,3 +866,35 @@ async fn oidc_failed_warm_up_does_not_delay_the_first_refresh() {
         "warm-up, then one refresh for the first token"
     );
 }
+
+/// #283: `validate_cached` (used for clients over their failure limit) never
+/// asks the issuer. A token whose key isn't known yet is `None`, not an
+/// error; once keys are fetched, valid tokens pass and bad ones fail.
+#[tokio::test]
+async fn oidc_validate_cached_never_fetches() {
+    let (issuer, discovery, jwks) = start_counting_issuer(false).await;
+    let oidc = counting_oidc(&issuer);
+    let valid = token(
+        &issuer,
+        json!({"email": "a@example.com"}),
+        Algorithm::RS256,
+        "k1",
+    );
+    assert_eq!(oidc.validate_cached(&valid).await, Ok(None));
+    assert_eq!(discovery.load(Ordering::SeqCst), 0, "no fetch");
+
+    oidc.validate(&valid).await.unwrap();
+    assert_eq!(jwks.load(Ordering::SeqCst), 1);
+    let id = oidc.validate_cached(&valid).await.unwrap().unwrap();
+    assert_eq!(id.name, "a@example.com");
+    let other_kid = token(&issuer, json!({}), Algorithm::RS256, "k2");
+    assert_eq!(oidc.validate_cached(&other_kid).await, Ok(None));
+    let wrong_aud = token(
+        &issuer,
+        json!({"aud": "someone-else"}),
+        Algorithm::RS256,
+        "k1",
+    );
+    assert!(oidc.validate_cached(&wrong_aud).await.is_err());
+    assert_eq!(jwks.load(Ordering::SeqCst), 1, "still one fetch");
+}
