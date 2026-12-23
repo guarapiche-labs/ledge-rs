@@ -2481,7 +2481,7 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
 name = "ledge-rs-cli"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "assert_cmd",
  "async-trait",
@@ -2502,7 +2502,7 @@ dependencies = [
 
 [[package]]
 name = "ledge-rs-client"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -2521,7 +2521,7 @@ dependencies = [
 
 [[package]]
 name = "ledge-rs-core"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "async-trait",
  "base64",
@@ -2543,7 +2543,7 @@ dependencies = [
 
 [[package]]
 name = "ledge-rs-py"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "arrow",
  "bytes",
@@ -2558,7 +2558,7 @@ dependencies = [
 
 [[package]]
 name = "ledge-rs-server"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "argon2",
  "async-trait",
@@ -2590,7 +2590,7 @@ dependencies = [
 
 [[package]]
 name = "ledge-rs-tables"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "arrow",
  "bytes",
@@ -2604,7 +2604,7 @@ dependencies = [
 
 [[package]]
 name = "ledge-rs-ui"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",

@@ -1,24 +1,33 @@
 apiVersion: v2
 name: ledge
-description: ledge-rs — git-style version control for data lakes (stateless HTTP service over object storage)
+description: >-
+  ledge-rs — git-style version control for data lakes (stateless HTTP service
+  over object storage)
 type: application
-version: 0.0.1
-appVersion: "0.0.1"
+version: 0.1.0
+appVersion: 0.1.0
 home: https://github.com/guarapiche-labs/ledge-rs
-icon: https://raw.githubusercontent.com/guarapiche-labs/ledge-rs/main/docs/assets/brand/isotype_squared.svg
+icon: >-
+  https://raw.githubusercontent.com/guarapiche-labs/ledge-rs/main/docs/assets/brand/isotype_squared.svg
 sources:
   - https://github.com/guarapiche-labs/ledge-rs
-keywords: [data-lake, version-control, git, s3, azure, object-storage, lakefs-compatible]
+keywords:
+  - data-lake
+  - version-control
+  - git
+  - s3
+  - azure
+  - object-storage
+  - lakefs-compatible
 maintainers:
   - name: Gian Violi
     url: https://github.com/gfvioli
 annotations:
   licenses: MIT OR Apache-2.0
-  # Artifact Hub (https://artifacthub.io/docs/topics/annotations/helm/)
   artifacthub.io/license: MIT OR Apache-2.0
   artifacthub.io/category: storage
-  artifacthub.io/prerelease: "true"
-  artifacthub.io/operator: "false"
+  artifacthub.io/prerelease: 'true'
+  artifacthub.io/operator: 'false'
   artifacthub.io/links: |
     - name: Deploying ledge on Kubernetes
       url: https://github.com/guarapiche-labs/ledge-rs/blob/main/docs/deploying.md
