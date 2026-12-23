@@ -86,11 +86,14 @@ jobs:
         with:
           working-directory: crates/ledge-rs-py
           command: sdist
-          args: --out dist
+          # Outside the source tree: maturin puts the package directory's files
+          # in the sdist, so an output directory inside it included the
+          # archive being written, which grew until the disk was full.
+          args: --out ${{ runner.temp }}/sdist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sdist
-          path: crates/ledge-rs-py/dist/*.tar.gz
+          path: ${{ runner.temp }}/sdist/*.tar.gz
 
   pypi:
     name: PyPI

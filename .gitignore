@@ -5,7 +5,7 @@ __pycache__/
 *.py[cod]
 *.so
 *.pyd
-/dist
+dist/
 .pytest_cache/
 .DS_Store
 demo-lake/
