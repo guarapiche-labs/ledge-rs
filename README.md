@@ -133,10 +133,11 @@ uv run pytest tests       # uv sync again after changing Rust code: it rebuilds 
 
 The milestones are on [GitHub](https://github.com/guarapiche-labs/ledge-rs/milestones), and the current state is in [docs/status.md](docs/status.md).
 
-1. **v0.1, the first public release:** a frozen storage format, a memory- and DoS-hardened stateless service, a tamper-evident audit log (in the logs and in the lake), a read-only web UI, and the Rust, Python and CLI clients.
-2. **v0.2, real-world data:** scale (hot-branch merges, streaming listings, compaction and GC of metadata), governance (Object Lock, history-rewrite detection in `fsck`, pull requests and writes in the UI), ranged Parquet reads, and zero-copy import of existing data.
-3. **v0.3, ecosystem:** a minimal S3 gateway (so delta-rs, Polars and DuckDB can write to a branch), async Python, Dagster and rivers integrations.
-4. **v0.4 and later, compatibility:** a fixed subset of the lakeFS REST API, built from the public docs and checked with third-party clients; Delta and Iceberg awareness; pre-merge hooks.
+1. **v0.1, the first public release:** a frozen storage format, a memory- and DoS-hardened stateless service, a tamper-evident audit log (in the logs and in the lake), a read-only web UI, and the Rust, Python and CLI clients. Before the tag: a fix for branches created from garbage-collected commits, and a documented page of consistency guarantees and limits.
+2. **v0.2, real-world data:** safer concurrency (an expected-head check for `commit_changes`, idempotency keys for safe retries, visible combined commits), incremental garbage collection with checkpoints, a merge queue for busy branches, and **Delta tables on branches from delta-rs** (`deltalake-ledge`). Also governance (Object Lock, pull requests and writes in the UI), presigned and ranged reads, and zero-copy import.
+3. **v0.3, ecosystem and catalogs:** ledge-server as a table catalog and commit coordinator. That means an **Iceberg REST catalog** and **Delta catalog-managed commits** (the Unity Catalog API), so engines such as Spark, Trino, DuckDB and delta-rs commit to branches without a ledge-specific client. Also an S3 gateway, async Python, and Dagster and rivers integrations.
+4. **v0.4, scale:** beyond optimistic concurrency on the object store. A **transactional metadata store** (a database mode beside today's zero-dependency mode), **incremental commit records** with periodic checkpoints (storage format 2), and published load tests.
+5. **v0.5 and later, compatibility and UX:** a fixed subset of the lakeFS REST API, built from the public docs and checked with third-party clients; table-level diff and time travel; pre-merge hooks; advanced merge features.
 
 The original scope note is [docs/scope.md](docs/scope.md).
 
