@@ -475,6 +475,9 @@ fn exit_code(e: &Error) -> u8 {
         Error::DestinationDirty(_) => 4,
         Error::NoChanges(_) | Error::NothingToMerge(_) => 5,
         Error::BranchProtected(_) => 6,
+        // 7: an integrity check found problems (fsck, verify, audit verify).
+        // 8: the commit was garbage-collected (design 0016).
+        Error::CommitCollected(_) => 8,
         _ => 1,
     }
 }
@@ -1424,6 +1427,7 @@ async fn run(cli: Cli) -> Result<(), Failure> {
                         "live_data": rep.live_data, "data_deleted": rep.data_deleted,
                         "data_bytes_deleted": rep.data_bytes_deleted, "data_kept_young": rep.data_kept_young,
                         "tokens_deleted": rep.tokens_deleted, "records_deleted": rep.records_deleted,
+                        "commits_retired": rep.commits_retired,
                     })
                 );
             } else {
@@ -1433,7 +1437,7 @@ async fn run(cli: Cli) -> Result<(), Failure> {
                     "deleted"
                 };
                 println!(
-                    "{} commits reachable from {} refs; {} live objects.\n{verb} {} data objects ({} bytes) and {} staging tokens ({} records); kept {} unreferenced objects younger than the grace period.{}",
+                    "{} commits reachable from {} refs; {} live objects.\n{verb} {} data objects ({} bytes) and {} staging tokens ({} records); kept {} unreferenced objects younger than the grace period.\n{} unreachable commits {} (they lose data, so they can no longer be used).{}",
                     rep.commits,
                     rep.roots,
                     rep.live_data,
@@ -1442,6 +1446,12 @@ async fn run(cli: Cli) -> Result<(), Failure> {
                     rep.tokens_deleted,
                     rep.records_deleted,
                     rep.data_kept_young,
+                    rep.commits_retired,
+                    if rep.dry_run {
+                        "would be retired"
+                    } else {
+                        "retired"
+                    },
                     if rep.dry_run {
                         "\nDry run: pass --delete to delete."
                     } else {

@@ -203,6 +203,19 @@ async fn problem(resp: Response) -> Error {
         "invalid-argument" => invalid(&detail),
         "unauthenticated" => Error::Unauthenticated(inner("unauthenticated: ", "")),
         "forbidden" => Error::Forbidden(inner("forbidden: ", "")),
+        "commit-collected" => match inner(
+            "commit ",
+            " was garbage-collected: some of its data was deleted",
+        )
+        .parse()
+        {
+            Ok(id) => Error::CommitCollected(id),
+            Err(_) => Error::Remote {
+                status: status.as_u16(),
+                kind,
+                detail,
+            },
+        },
         _ => Error::Remote {
             status: status.as_u16(),
             kind,
@@ -1229,6 +1242,7 @@ impl Repo for RemoteRepository {
             tokens_deleted: n("tokens_deleted"),
             records_deleted: n("records_deleted"),
             rescans: n("rescans"),
+            commits_retired: n("commits_retired"),
             dry_run: v["dry_run"].as_bool().unwrap_or(true),
         })
     }

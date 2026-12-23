@@ -18,9 +18,14 @@ use axum::http::StatusCode;
 
 use crate::error::ApiError;
 
-/// Keys tracked per limiter; past this, keys whose limit has fully
-/// recovered are dropped, then the one closest to recovering.
+/// Keys tracked per limiter. When the map is full, keys whose limit has fully
+/// recovered are swept (at most once per [`SWEEP_EVERY`]), and if it is
+/// still full, an arbitrary key is dropped: no insert scans the whole map
+/// under the lock more than once a second (#283).
 const MAX_KEYS: usize = 100_000;
+
+/// How often a full map may be swept for recovered keys.
+const SWEEP_EVERY: Duration = Duration::from_secs(1);
 
 /// A rate: `per_second` on average, up to `burst` at once.
 #[derive(Clone, Copy, Debug)]
@@ -68,7 +73,38 @@ impl Gcra {
 #[derive(Debug)]
 pub struct Keyed {
     gcra: Gcra,
-    tats: Mutex<HashMap<String, Instant>>,
+    tats: Mutex<Tats>,
+}
+
+/// The theoretical arrival time of each key, and when the map was last swept.
+#[derive(Debug, Default)]
+struct Tats {
+    map: HashMap<String, Instant>,
+    last_sweep: Option<Instant>,
+    /// Sweeps so far (for tests).
+    sweeps: u64,
+}
+
+impl Tats {
+    fn insert(&mut self, key: &str, tat: Instant, now: Instant) {
+        if self.map.len() >= MAX_KEYS && !self.map.contains_key(key) {
+            // A key whose TAT has passed is as good as absent.
+            if self
+                .last_sweep
+                .is_none_or(|t| now.saturating_duration_since(t) >= SWEEP_EVERY)
+            {
+                self.map.retain(|_, t| *t > now);
+                self.last_sweep = Some(now);
+                self.sweeps += 1;
+            }
+            if self.map.len() >= MAX_KEYS
+                && let Some(k) = self.map.keys().next().cloned()
+            {
+                self.map.remove(&k);
+            }
+        }
+        self.map.insert(key.to_owned(), tat);
+    }
 }
 
 impl Keyed {
@@ -81,7 +117,7 @@ impl Keyed {
         }
     }
 
-    fn tats(&self) -> std::sync::MutexGuard<'_, HashMap<String, Instant>> {
+    fn tats(&self) -> std::sync::MutexGuard<'_, Tats> {
         self.tats
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -90,37 +126,43 @@ impl Keyed {
     /// Admit and charge one request for `key`, or say how long to wait.
     pub fn check(&self, key: &str, now: Instant) -> Result<(), Duration> {
         let mut tats = self.tats();
-        let tat = self.gcra.admit(tats.get(key).copied(), now)?;
-        insert(&mut tats, key, tat, now);
+        let tat = self.gcra.admit(tats.map.get(key).copied(), now)?;
+        tats.insert(key, tat, now);
         Ok(())
     }
 
     /// Whether `key` may make one more request, without charging it.
     pub fn peek(&self, key: &str, now: Instant) -> Result<(), Duration> {
         self.gcra
-            .admit(self.tats().get(key).copied(), now)
+            .admit(self.tats().map.get(key).copied(), now)
             .map(|_| ())
     }
 
     /// Charge `key` for one request, admitted or not (failed authentications).
     pub fn charge(&self, key: &str, now: Instant) {
         let mut tats = self.tats();
-        let tat = tats.get(key).copied().map_or(now, |t| t.max(now)) + self.gcra.interval;
-        insert(&mut tats, key, tat, now);
+        let tat = tats.map.get(key).copied().map_or(now, |t| t.max(now)) + self.gcra.interval;
+        tats.insert(key, tat, now);
     }
 }
 
-fn insert(tats: &mut HashMap<String, Instant>, key: &str, tat: Instant, now: Instant) {
-    if tats.len() >= MAX_KEYS && !tats.contains_key(key) {
-        // A key whose TAT has passed is as good as absent.
-        tats.retain(|_, t| *t > now);
-        if tats.len() >= MAX_KEYS
-            && let Some(k) = tats.iter().min_by_key(|(_, t)| **t).map(|(k, _)| k.clone())
-        {
-            tats.remove(&k);
+/// The key failed authentications are counted under: the address, or for
+/// IPv6 its /64, the block one host or subscriber usually gets, so rotating
+/// addresses inside it doesn't reset the count (#283). IPv4-mapped IPv6
+/// addresses count as their IPv4 address.
+#[must_use]
+pub fn failure_key(ip: &str) -> String {
+    match ip.parse::<IpAddr>() {
+        Ok(IpAddr::V6(v6)) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return v4.to_string();
+            }
+            let s = v6.segments();
+            let net = std::net::Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0);
+            format!("{net}/64")
         }
+        _ => ip.to_owned(),
     }
-    tats.insert(key.to_owned(), tat);
 }
 
 /// Rate-limit settings (server flags; design 0014).
@@ -171,25 +213,41 @@ impl Limits {
             .unwrap_or_else(|| "unknown".into())
     }
 
+    /// How long a client at `ip` must wait because it has failed to
+    /// authenticate too often lately, or `None` if it hasn't. Only a check:
+    /// [`Limits::refuse_failures`] makes the refusal.
+    #[must_use]
+    pub fn failure_wait(&self, ip: &str) -> Option<Duration> {
+        self.failures
+            .as_ref()?
+            .peek(&failure_key(ip), Instant::now())
+            .err()
+    }
+
+    /// The `429` for a client at `ip` that must wait `wait` (counted in the
+    /// metrics and logged once a minute).
+    #[must_use]
+    pub fn refuse_failures(&self, ip: &str, wait: Duration) -> ApiError {
+        self.limited(
+            "auth_failures",
+            &failure_key(ip),
+            wait,
+            "too many failed authentications from this address",
+        )
+    }
+
     /// Refuse a client that has failed to authenticate too often lately.
     pub fn check_failures(&self, ip: &str) -> Result<(), ApiError> {
-        let Some(f) = &self.failures else {
-            return Ok(());
-        };
-        f.peek(ip, Instant::now()).map_err(|wait| {
-            self.limited(
-                "auth_failures",
-                ip,
-                wait,
-                "too many failed authentications from this address",
-            )
-        })
+        match self.failure_wait(ip) {
+            Some(wait) => Err(self.refuse_failures(ip, wait)),
+            None => Ok(()),
+        }
     }
 
     /// Count a failed authentication from `ip`.
     pub fn record_failure(&self, ip: &str) {
         if let Some(f) = &self.failures {
-            f.charge(ip, Instant::now());
+            f.charge(&failure_key(ip), Instant::now());
         }
     }
 
@@ -322,7 +380,38 @@ mod tests {
         for i in 0..MAX_KEYS + 10 {
             g.check(&i.to_string(), t0).unwrap();
         }
-        assert_eq!(g.tats().len(), MAX_KEYS);
+        assert_eq!(g.tats().map.len(), MAX_KEYS);
+    }
+
+    /// #283: a full map of keys that haven't recovered is swept at most once
+    /// per interval, not on every new key.
+    #[test]
+    fn a_full_map_is_not_scanned_on_every_insert() {
+        let g = Keyed::new(Gcra::new(1.0, 1).unwrap());
+        let t0 = Instant::now();
+        for i in 0..MAX_KEYS + 1_000 {
+            g.check(&i.to_string(), t0).unwrap();
+        }
+        assert_eq!(g.tats().map.len(), MAX_KEYS);
+        assert_eq!(
+            g.tats().sweeps,
+            1,
+            "one sweep for 1,000 inserts into a full map"
+        );
+        // after the interval, a full map is swept again, and recovered keys go
+        let later = t0 + SWEEP_EVERY + Duration::from_secs(1);
+        g.check("new", later).unwrap();
+        assert_eq!(g.tats().sweeps, 2);
+        assert_eq!(g.tats().map.len(), 1, "every older key had recovered");
+    }
+
+    #[test]
+    fn ipv6_failures_are_keyed_by_their_64() {
+        assert_eq!(failure_key("203.0.113.7"), "203.0.113.7");
+        assert_eq!(failure_key("2001:db8:1:2:3:4:5:6"), "2001:db8:1:2::/64");
+        assert_eq!(failure_key("2001:db8:1:2::9"), "2001:db8:1:2::/64");
+        assert_eq!(failure_key("::ffff:198.51.100.9"), "198.51.100.9");
+        assert_eq!(failure_key("unknown"), "unknown");
     }
 
     #[test]

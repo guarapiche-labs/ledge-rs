@@ -284,13 +284,13 @@ ledge's access control only covers requests that go through ledge. **Lock the bu
 | --- | --- | --- |
 | `LEDGE_RATE_LIMIT_RPS`, `LEDGE_RATE_LIMIT_BURST` | 200, 1000 | Requests per second per principal, after a burst. Past the limit: `429` with `Retry-After`. |
 | `LEDGE_RATE_LIMIT_EXEMPT` | none | Principals that are never limited (e.g. a bulk importer). |
-| `LEDGE_AUTH_FAILURES_PER_MINUTE` | 30 | Failed authentications per minute per client IP. Past the limit, the address gets `429` **before** its credentials are checked, so bogus keys can't make the server run Argon2 or read storage. |
+| `LEDGE_AUTH_FAILURES_PER_MINUTE` | 30 | Failed authentications per minute per client IP (per /64 for IPv6). Past the limit, the address only gets the cheap checks: keys verified in the last minute, and tokens signed by keys already fetched. Anything else gets `429` **before** it is checked, so bogus keys can't make the server run Argon2, read storage or call the issuer. |
 | `LEDGE_MAX_JSON_BODY_MIB` | 2 | Largest JSON or form body (`413`). |
 | `LEDGE_MAX_OBJECT_MIB` | 0 (unlimited) | Largest uploaded object (`413`; nothing is staged). |
 
 Things to know:
 - **Limits are per replica.** With N replicas behind a load balancer, a principal gets up to N times the rate. There is no shared state.
-- **Behind an ingress, set `LEDGE_AUDIT_TRUSTED_PROXIES`** to the ingress addresses. Otherwise every request seems to come from the ingress, and one client's failed logins refuse everybody's. The audit log uses the same setting for the client IP.
+- **Behind an ingress, set `LEDGE_AUDIT_TRUSTED_PROXIES`** (`audit.trustedProxies`) to the ingress addresses; the chart warns at install when it's missing. Otherwise every request seems to come from the ingress, and one client's failed logins count against everybody: past the limit, only keys and tokens checked in the last minute still work. The audit log uses the same setting for the client IP.
 - **Concurrent key checks are capped** at the number of CPUs (at least 2) whatever the settings, so Argon2's memory (about 19 MiB per check) stays bounded. `ledge_auth_verifications_waiting` shows the queue.
 - **Metrics:** `ledge_http_rate_limited_total{limit="principal"|"auth_failures"}` and `ledge_http_body_too_large_total{kind}`. A limited principal or address is logged once a minute.
 

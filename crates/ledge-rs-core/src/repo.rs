@@ -236,6 +236,15 @@ fn commit_key(id: &CommitId) -> String {
     format!("_ledge/commits/{}/{hex}", &hex[..2])
 }
 
+/// Prefix of the markers of retired commits (design 0016).
+pub(crate) const RETIRED_PREFIX: &str = "_ledge/gc/retired";
+
+/// Marker of a retired commit: GC deleted (some of) its data (design 0016).
+pub(crate) fn retired_key(id: &CommitId) -> String {
+    let hex = id.to_string();
+    format!("{RETIRED_PREFIX}/{}/{hex}", &hex[..2])
+}
+
 /// Minimum length of an abbreviated commit id (as in git).
 const MIN_PREFIX: usize = 4;
 
@@ -724,10 +733,43 @@ impl Repository {
     /// Create branch `name` pointing at the commit `from` resolves to.
     /// Zero-copy: only a ref is written. Uncommitted changes on `from` are not carried over.
     pub async fn create_branch(&self, name: &str, from: &str) -> Result<CommitId> {
-        let commit = self.resolve(from).await?;
+        let (commit, named) = self.resolve_named(from).await?;
+        if !named {
+            self.ensure_not_retired(commit).await?;
+        }
         self.create_branch_at(name, commit).await?;
+        // Re-check after writing: GC may have retired the commit meanwhile
+        // (design 0016). If so, back out; GC kept the data if it saw our ref.
+        if self.is_retired(commit).await? {
+            if let Some((s, _)) = self.read_branch(name).await?
+                && s.commit == commit
+                && s.seq == 0
+            {
+                self.inner.store.delete(&branch_key(name)).await?;
+            }
+            return Err(Error::CommitCollected(commit));
+        }
         self.emit(format!("branch:{name}"), "create", None, Some(commit), None);
         Ok(commit)
+    }
+
+    /// Move `name` back from `moved` to `back`'s commit, if nobody moved it
+    /// since (design 0016). Returns whether it was moved back.
+    async fn undo_branch_move(
+        &self,
+        name: &str,
+        moved: &BranchState,
+        back: BranchState,
+    ) -> Result<bool> {
+        let Some((current, version)) = self.read_branch(name).await? else {
+            return Ok(false);
+        };
+        if current != *moved {
+            return Ok(false);
+        }
+        let mut back = back;
+        back.seq = moved.seq + 1;
+        Ok(self.cas_branch(name, &back, &version).await?.is_some())
     }
 
     /// Delete a branch. Its uncommitted changes are discarded.
@@ -858,25 +900,44 @@ impl Repository {
     /// Create tag `name` at the commit `reference` resolves to.
     pub async fn create_tag(&self, name: &str, reference: &str) -> Result<CommitId> {
         validate_name("tag name", name)?;
-        let commit = self.resolve(reference).await?;
-        if self
+        let (commit, named) = self.resolve_named(reference).await?;
+        if !named {
+            self.ensure_not_retired(commit).await?;
+        }
+        let key = tag_key(name);
+        if !self
             .inner
             .store
-            .put_if_absent(&tag_key(name), to_json(&TagState { commit }))
+            .put_if_absent(&key, to_json(&TagState { commit }))
             .await?
         {
-            self.emit(format!("tag:{name}"), "create", None, Some(commit), None);
-            Ok(commit)
-        } else {
-            Err(Error::AlreadyExists(format!("tag {name}")))
+            return Err(Error::AlreadyExists(format!("tag {name}")));
         }
+        // Re-check after writing, as for branches (design 0016).
+        if self.is_retired(commit).await? {
+            if let Some((b, _)) = self.inner.store.get(&key).await?
+                && from_json::<TagState>(&b, &key)?.commit == commit
+            {
+                self.inner.store.delete(&key).await?;
+            }
+            return Err(Error::CommitCollected(commit));
+        }
+        self.emit(format!("tag:{name}"), "create", None, Some(commit), None);
+        Ok(commit)
     }
 
     async fn resolve_full(&self, reference: &str) -> Result<Resolved> {
+        Ok(self.resolve_named_full(reference).await?.0)
+    }
+
+    /// Like [`Self::resolve_full`], plus whether `reference` starts from a
+    /// branch or tag name. Such a commit (or an ancestor of it) is reachable,
+    /// so GC can't have retired it when it was resolved (design 0016).
+    async fn resolve_named_full(&self, reference: &str) -> Result<(Resolved, bool)> {
         let (base, ops) = parse_ref_expr(reference)?;
-        let resolved = self.resolve_base(base).await?;
+        let (resolved, named) = self.resolve_base(base).await?;
         if ops.is_empty() {
-            return Ok(resolved);
+            return Ok((resolved, named));
         }
         let mut id = match resolved {
             Resolved::Branch(s) => s.commit,
@@ -904,24 +965,60 @@ impl Repository {
                     .ok_or_else(missing)?;
             }
         }
-        Ok(Resolved::Commit(id))
+        Ok((Resolved::Commit(id), named))
+    }
+
+    /// The commit `reference` resolves to, and whether it starts from a
+    /// branch or tag name (see [`Self::resolve_named_full`]).
+    async fn resolve_named(&self, reference: &str) -> Result<(CommitId, bool)> {
+        let (resolved, named) = self.resolve_named_full(reference).await?;
+        let id = match resolved {
+            Resolved::Branch(s) => s.commit,
+            Resolved::Commit(c) => c,
+        };
+        Ok((id, named))
+    }
+
+    /// Whether GC retired `id`: it deleted some of its data (design 0016).
+    pub(crate) async fn is_retired(&self, id: CommitId) -> Result<bool> {
+        self.inner.store.exists(&retired_key(&id)).await
+    }
+
+    /// Refuse a retired commit as the target of a ref (design 0016).
+    async fn ensure_not_retired(&self, id: CommitId) -> Result<()> {
+        if self.is_retired(id).await? {
+            return Err(Error::CommitCollected(id));
+        }
+        Ok(())
+    }
+
+    /// The error for a data object that is gone: `commit-collected` if the
+    /// commit `reference` resolves to was retired, otherwise `not-found`.
+    async fn missing_data(&self, reference: &str, path: &str, address: &str) -> Error {
+        if let Ok(id) = self.resolve(reference).await
+            && matches!(self.is_retired(id).await, Ok(true))
+        {
+            return Error::CommitCollected(id);
+        }
+        Error::NotFound(format!("data for {path} at {address}"))
     }
 
     /// Branch, then tag, then full commit id, then unique commit-id prefix.
-    async fn resolve_base(&self, base: &str) -> Result<Resolved> {
+    /// The flag is `true` for a branch or tag name.
+    async fn resolve_base(&self, base: &str) -> Result<(Resolved, bool)> {
         if validate_name("ref", base).is_ok() {
             if let Some((s, _)) = self.read_branch(base).await? {
-                return Ok(Resolved::Branch(s));
+                return Ok((Resolved::Branch(s), true));
             }
             let key = tag_key(base);
             if let Some((b, _)) = self.inner.store.get(&key).await? {
                 let t: TagState = from_json(&b, &key)?;
-                return Ok(Resolved::Commit(t.commit));
+                return Ok((Resolved::Commit(t.commit), true));
             }
         }
         if let Ok(id) = base.parse::<CommitId>() {
             self.commit_info(id).await?;
-            return Ok(Resolved::Commit(id));
+            return Ok((Resolved::Commit(id), false));
         }
         let prefix = base.to_ascii_lowercase();
         if prefix.len() >= MIN_PREFIX
@@ -939,7 +1036,7 @@ impl Repository {
                 .filter(|name| name.starts_with(&prefix))
                 .collect();
             match matches.as_slice() {
-                [one] => return Ok(Resolved::Commit(one.parse()?)),
+                [one] => return Ok((Resolved::Commit(one.parse()?), false)),
                 [] => {}
                 _ => return Err(Error::invalid("ref (ambiguous commit prefix)", base)),
             }
@@ -1217,12 +1314,9 @@ impl Repository {
         let Some(entry) = self.stat(reference, path).await? else {
             return Ok(None);
         };
-        let (b, _) = self
-            .inner
-            .store
-            .get(&entry.address)
-            .await?
-            .ok_or_else(|| Error::NotFound(format!("data for {path} at {}", entry.address)))?;
+        let Some((b, _)) = self.inner.store.get(&entry.address).await? else {
+            return Err(self.missing_data(reference, path, &entry.address).await);
+        };
         Ok(Some(b))
     }
 
@@ -1235,12 +1329,9 @@ impl Repository {
         let Some(entry) = self.stat(reference, path).await? else {
             return Ok(None);
         };
-        let (_, stream) = self
-            .inner
-            .store
-            .get_stream(&entry.address)
-            .await?
-            .ok_or_else(|| Error::NotFound(format!("data for {path} at {}", entry.address)))?;
+        let Some((_, stream)) = self.inner.store.get_stream(&entry.address).await? else {
+            return Err(self.missing_data(reference, path, &entry.address).await);
+        };
         Ok(Some((entry, stream)))
     }
 
@@ -1263,12 +1354,14 @@ impl Repository {
             return Ok(None);
         };
         let r = range.resolve(entry.size)?;
-        let stream = self
+        let Some(stream) = self
             .inner
             .store
             .get_range_stream(&entry.address, r.clone())
             .await?
-            .ok_or_else(|| Error::NotFound(format!("data for {path} at {}", entry.address)))?;
+        else {
+            return Err(self.missing_data(reference, path, &entry.address).await);
+        };
         Ok(Some((entry, r, stream)))
     }
 
@@ -1497,7 +1590,10 @@ impl Repository {
     /// uncommitted changes (git `reset --hard`). Returns that commit.
     pub async fn reset_hard(&self, branch: &str, to: &str) -> Result<CommitId> {
         self.ensure_unprotected(branch).await?;
-        let target = self.resolve(to).await?;
+        let (target, named) = self.resolve_named(to).await?;
+        if !named {
+            self.ensure_not_retired(target).await?;
+        }
         for _ in 0..MAX_ATTEMPTS {
             let (s, v) = self.branch(branch).await?;
             let next = BranchState {
@@ -1507,6 +1603,19 @@ impl Repository {
                 seq: s.seq + 1,
             };
             if self.cas_branch(branch, &next, &v).await?.is_some() {
+                // Re-check after writing (design 0016). The discarded changes
+                // stay discarded: a fresh token, not the old one, which GC may
+                // already count as dead.
+                if self.is_retired(target).await? {
+                    let back = BranchState {
+                        commit: s.commit,
+                        staging: new_token(),
+                        sealed: vec![],
+                        seq: 0,
+                    };
+                    self.undo_branch_move(branch, &next, back).await?;
+                    return Err(Error::CommitCollected(target));
+                }
                 let before = Some(s.commit);
                 self.emit(
                     format!("branch:{branch}"),
@@ -1532,7 +1641,10 @@ impl Repository {
         parent: Option<usize>,
     ) -> Result<CommitId> {
         self.ensure_unprotected(branch).await?;
-        let id = self.resolve(reference).await?;
+        let (id, named) = self.resolve_named(reference).await?;
+        if !named {
+            self.ensure_not_retired(id).await?;
+        }
         let c = self.commit_info(id).await?;
         let parent_id = match (c.parents.len(), parent) {
             (0, _) => {
@@ -1591,10 +1703,21 @@ impl Repository {
                 })
                 .await?;
             let before = state.commit;
-            let mut next = state;
+            let mut next = state.clone();
             next.commit = new;
             next.seq += 1;
             if self.cas_branch(branch, &next, &version).await?.is_some() {
+                // The undo copies the parent's entries: re-check both commits
+                // after writing (design 0016).
+                if self.is_retired(id).await? || self.is_retired(parent_id).await? {
+                    self.undo_branch_move(branch, &next, state).await?;
+                    let gone = if self.is_retired(id).await? {
+                        id
+                    } else {
+                        parent_id
+                    };
+                    return Err(Error::CommitCollected(gone));
+                }
                 let before = Some(before);
                 self.emit(
                     format!("branch:{branch}"),
@@ -1657,7 +1780,10 @@ impl Repository {
     /// Three-way merge over the merge base, by whole paths (design note,
     /// "Merge"). Retries automatically if `dest` moves while merging.
     pub async fn merge(&self, source: &str, dest: &str, opts: &MergeOptions) -> Result<CommitId> {
-        let src = self.resolve(source).await?;
+        let (src, named) = self.resolve_named(source).await?;
+        if !named {
+            self.ensure_not_retired(src).await?;
+        }
         for attempt in 0..MERGE_ATTEMPTS {
             if attempt > 0 {
                 backoff(attempt).await;
@@ -1709,6 +1835,12 @@ impl Repository {
             next.commit = id;
             next.seq += 1;
             if self.cas_branch(dest, &next, &version).await?.is_some() {
+                // Re-check after writing: GC may have retired the source
+                // meanwhile (design 0016). If so, move `dest` back.
+                if self.is_retired(src).await? {
+                    self.undo_branch_move(dest, &next, state).await?;
+                    return Err(Error::CommitCollected(src));
+                }
                 let before = Some(dest_head);
                 self.emit(
                     format!("branch:{dest}"),

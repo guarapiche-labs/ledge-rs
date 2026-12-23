@@ -173,6 +173,20 @@ def test_gc_dry_run_then_delete(repo: ledgers.Repository) -> None:
     assert repo.gc(grace_seconds=0)["data_deleted"] == 0
 
 
+def test_a_collected_commit_is_refused(repo: ledgers.Repository) -> None:
+    # Design 0016 (#262): once GC deletes any of a commit's data, it is gone.
+    repo.create_branch("tmp")
+    gone = repo.commit_files("tmp", {"f": b"precious"}, "add f")
+    repo.delete_branch("tmp")
+    assert repo.gc(grace_seconds=0, dry_run=False)["commits_retired"] == 1
+    with pytest.raises(ledgers.CommitCollectedError) as e:
+        repo.create_branch("revived", gone)
+    # Existing handlers keep working: it is also a NotFoundError and a FileNotFoundError.
+    assert isinstance(e.value, ledgers.NotFoundError)
+    assert isinstance(e.value, FileNotFoundError)
+    assert "revived" not in repo.branches()
+
+
 def test_main_protected_by_default_and_author() -> None:
     repo = ledgers.Repository.in_memory(committer="ci-pipeline")
     assert repo.protected_branches() == ["main"]

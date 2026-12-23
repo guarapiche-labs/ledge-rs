@@ -130,6 +130,61 @@ async fn failed_authentications_are_limited_per_client_ip() {
     assert_eq!(r.status(), StatusCode::OK);
 }
 
+/// #283: an address over its failure budget is refused only where checking
+/// would be expensive. A key verified in the last minute (cached) still works
+/// from it, so one failing client doesn't lock out everyone behind the same
+/// address (an ingress, NAT); a key that would need Argon2 is still refused.
+#[tokio::test]
+async fn a_limited_address_still_accepts_cached_keys() {
+    let base = start(
+        Some(LimitsConfig {
+            auth_failures_per_minute: 3,
+            ..LimitsConfig::default()
+        }),
+        BodyLimits::default(),
+    )
+    .await;
+    let right = basic(ADMIN_ID, ADMIN_SECRET);
+    let r = whoami(&base, Some(&right), "203.0.113.7").await;
+    assert_eq!(r.status(), StatusCode::OK, "verified once, now cached");
+    let wrong = basic(CI_ID, "not-the-secret");
+    for _ in 0..3 {
+        let r = whoami(&base, Some(&wrong), "203.0.113.7").await;
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    }
+    // the cached key costs nothing to check: accepted
+    let r = whoami(&base, Some(&right), "203.0.113.7").await;
+    assert_eq!(r.status(), StatusCode::OK);
+    // an uncached key, right or wrong, would need Argon2: refused
+    let r = whoami(&base, Some(&basic(CI_ID, CI_SECRET)), "203.0.113.7").await;
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+    let r = whoami(&base, Some(&wrong), "203.0.113.7").await;
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// #283: IPv6 clients are limited per /64, the block a single host or
+/// subscriber usually gets, so rotating addresses inside it doesn't help.
+#[tokio::test]
+async fn ipv6_failures_are_counted_per_64() {
+    let base = start(
+        Some(LimitsConfig {
+            auth_failures_per_minute: 3,
+            ..LimitsConfig::default()
+        }),
+        BodyLimits::default(),
+    )
+    .await;
+    let wrong = basic(ADMIN_ID, "not-the-secret");
+    for from in ["2001:db8:1:2::1", "2001:db8:1:2::2", "2001:db8:1:2:ffff::3"] {
+        let r = whoami(&base, Some(&wrong), from).await;
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "{from}");
+    }
+    let r = whoami(&base, Some(&wrong), "2001:db8:1:2::99").await;
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS, "same /64");
+    let r = whoami(&base, Some(&wrong), "2001:db8:1:3::1").await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "another /64");
+}
+
 /// Each principal has its own budget; exempt principals have none.
 #[tokio::test]
 async fn principals_are_rate_limited_independently() {
