@@ -32,6 +32,8 @@ Set this up once; nothing to schedule:
 
 The policies are in [securing-storage.md](securing-storage.md#5-recovery). This covers mistakes (a wrong `reset --hard`, a deleted branch or repository) and the loss of the primary account.
 
+Replication is asynchronous and doesn't keep the order of writes across objects, so a replica can hold a branch record whose commits or data haven't arrived yet. **Before promoting a replica, run `ledge fsck` against it**, and for any branch it reports, fall back to the last complete commit. See [Consistency guarantees and limits](consistency.md#replicas-in-another-region).
+
 ## Strategy 2: periodic copies (snapshots)
 
 Use this when versioning or replication isn't available, or as a second, offline copy. ledge can keep running, but the copy must follow two rules:

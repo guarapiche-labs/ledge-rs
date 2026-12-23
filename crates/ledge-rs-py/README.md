@@ -95,6 +95,10 @@ df = pl.read_csv("ledge://sales/main/customers.csv", storage_options={"location"
 
 Reads of committed Parquet fetch only the byte ranges they need. See [design 0010](https://github.com/guarapiche-labs/ledge-rs/blob/main/docs/design/0010-fsspec.md).
 
+## Several writers at once
+
+Give each pipeline run its own branch and merge it: a merge detects when both sides changed the same path. `commit_files` on a shared branch is last-writer-wins per path, and retrying a write after a timeout can apply it twice. [Consistency guarantees and limits](https://github.com/guarapiche-labs/ledge-rs/blob/main/docs/consistency.md) lists what holds and what doesn't yet.
+
 ## Errors
 
 All errors derive from `ledgers.LedgeError`. Four of them are also the matching standard exception, so `except FileNotFoundError:` works too: `NotFoundError` (`FileNotFoundError`), `AlreadyExistsError` (`FileExistsError`), `InvalidArgumentError` (`ValueError`) and `PermissionDeniedError` (`PermissionError`). The ones to handle in pipelines:

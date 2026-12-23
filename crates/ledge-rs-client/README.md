@@ -54,6 +54,10 @@ async fn publish(repo: &dyn Repo, run: &str) -> Result<()> {
 - Large objects: `read_stream`, `read_range`, `put_stream` and `upload_stream` work in constant memory. `get_range` fetches a byte range.
 - `log`, `history` (commits that changed a path), `list_dir` (one directory level, paginated), `copy`, `rename` and `delete_prefix` cover the rest of the git-style operations. `fsck` and `verify_signatures` check integrity.
 
+## Several writers at once
+
+Give each pipeline run its own branch and merge it: a merge detects when both sides changed the same path. `commit_changes` on a shared branch is last-writer-wins per path, and retrying a write after a timeout can apply it twice. [Consistency guarantees and limits](https://github.com/guarapiche-labs/ledge-rs/blob/main/docs/consistency.md) lists what holds and what doesn't yet.
+
 ## Errors
 
 Every method returns `ledge_rs_core::Result`. The server answers with RFC 9457 problem documents, which the client maps back to the same `ledge_rs_core::Error` variants the embedded backend returns. For example, `NotFound`, `Conflict`, `BranchProtected`, `Unauthenticated`, `Forbidden` and `ConcurrentUpdate`. See [docs/errors.md](https://github.com/guarapiche-labs/ledge-rs/blob/main/docs/errors.md).

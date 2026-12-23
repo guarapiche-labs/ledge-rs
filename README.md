@@ -59,7 +59,7 @@ The full policy, including what is allowed, what is forbidden and what to do if 
 
 **Try it:** [docs/quickstart.md](docs/quickstart.md) builds everything, runs the demo notebook (bronze/silver/gold, branch, row-level diff, approve & merge) and opens the web UI on the result.
 
-**Use it from code:** the [Python quick start](crates/ledge-rs-py/README.md) (`ledgers`: from install to a merged branch, `Catalog`, `ledge://` for pandas/Polars, errors) and the [Rust client](crates/ledge-rs-client/README.md) (`Client`, `RemoteRepository`, the `Repo` trait).
+**Use it from code:** the [Python quick start](crates/ledge-rs-py/README.md) (`ledgers`: from install to a merged branch, `Catalog`, `ledge://` for pandas/Polars, errors) and the [Rust client](crates/ledge-rs-client/README.md) (`Client`, `RemoteRepository`, the `Repo` trait). Before several writers share one branch, read [Consistency guarantees and limits](docs/consistency.md).
 
 ```python
 import ledgers
