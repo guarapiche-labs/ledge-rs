@@ -12,6 +12,7 @@ import decimal
 import io
 import math
 import pickle
+import time
 
 import pytest
 
@@ -116,6 +117,33 @@ def test_to_pylist_returns_native_python_values() -> None:
     assert type(first["price"]) is decimal.Decimal
     assert type(first["blob"]) is bytes
     assert first["ratio"] == 1.5 and added[2]["ratio"] == math.inf
+
+
+def test_to_pylist_is_linear_on_dictionary_columns() -> None:
+    # #284: each value of a dictionary-encoded (categorical) column used to
+    # copy every key of the column, so converting n rows took O(n^2).
+    pl = pytest.importorskip("polars")
+    n = 100_000
+    df = pl.DataFrame(
+        {
+            "id": pl.Series(range(n), dtype=pl.Int64),
+            "kind": pl.Series(["abc"[i % 3] for i in range(n)], dtype=pl.Categorical),
+        }
+    )
+    repo = ledgers.Repository.in_memory()
+    repo.create_branch("dev")
+    repo.commit_files("dev", {"t.parquet": _parquet(df.head(0))}, "empty")
+    repo.commit_files("dev", {"t.parquet": _parquet(df)}, "rows")
+    added = repo.diff_rows("dev~1", "dev", "t.parquet").added
+    started = time.perf_counter()
+    rows = added.to_pylist()
+    took = time.perf_counter() - started
+    assert len(rows) == n
+    assert sorted({r["kind"] for r in rows}) == ["a", "b", "c"]
+    assert {r["id"]: r["kind"] for r in rows}[4] == "b"
+    # Linear takes a fraction of a second; the quadratic version took 6 s
+    # here (and 4x that for every doubling of n).
+    assert took < 2, f"to_pylist took {took:.1f} s for {n} rows"
 
 
 def test_rows_and_catalog_follow_container_protocols(tmp_path) -> None:  # noqa: ANN001

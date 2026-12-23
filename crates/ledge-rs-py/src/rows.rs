@@ -36,6 +36,7 @@ use arrow::datatypes::{
     TimestampMillisecondType, TimestampNanosecondType, TimestampSecondType, UInt8Type, UInt16Type,
     UInt32Type, UInt64Type,
 };
+use arrow::downcast_dictionary_array;
 use arrow::temporal_conversions as tc;
 use arrow::util::display::{ArrayFormatter, FormatOptions};
 use pyo3::IntoPyObjectExt;
@@ -213,9 +214,17 @@ impl<'py> Converter<'py> {
                 out.into_any()
             }
             DataType::Dictionary(..) => {
-                let d = a.as_any_dictionary();
-                let key = d.normalized_keys()[i];
-                self.value(d.values().as_ref(), key)?
+                let values = a.as_any_dictionary().values();
+                // Only the key at `i`: `normalized_keys()` copies every key
+                // of the column, which made a column O(n^2) (#284). Out of
+                // range keys are clamped, as `normalized_keys()` does.
+                let key = downcast_dictionary_array!(a => a.key(i), _ => None);
+                match key {
+                    Some(k) if !values.is_empty() => {
+                        self.value(values.as_ref(), k.min(values.len() - 1))?
+                    }
+                    _ => py.None().into_bound(py),
+                }
             }
             _ => display(py, a, i)?,
         })
