@@ -1,0 +1,58 @@
+# Consistency guarantees and limits
+
+What ledge-rs guarantees when several writers work on the same repository at once, and what it doesn't guarantee yet. It applies the same way to an embedded `Repository` and to `ledge-server`, which adds authentication and roles but not different semantics. Each limit links to the issue that tracks it; most were found in a distributed-systems review of the design in December 2026.
+
+## What holds
+
+- **Atomic branch updates.** A branch is one small record, replaced by a conditional write (compare-and-swap) on the object store. A commit, merge, reset or branch creation either lands completely or not at all, and readers see the old state or the new one, never a mix.
+- **Contention is serialized, not lost.** When two commits or merges race on one branch, the one that loses the conditional write re-reads the branch and rebuilds on the new head, with backoff. If the branch keeps moving, the call eventually gives up with [`concurrent-update`](errors.md#concurrent-update) (HTTP 503 with `Retry-After`), and nothing has changed.
+- **No split brain, no stale writers.** There is no leader to fail over. A writer working from an outdated branch state is rejected by the conditional write, and a sequence number on every update means an old state can't be mistaken for the current one (no ABA).
+- **Immutable history.** Commits and tree nodes are content-addressed and never rewritten, so a commit ID names the same content for as long as its data exists (see [garbage collection](#garbage-collection-and-old-commit-ids)).
+- **Merges detect write-write conflicts.** A three-way merge compares whole paths. If both sides changed the same path differently, the merge fails with [`merge-conflict`](errors.md#merge-conflict) and lists the paths, unless you choose a `strategy`. A merge into a branch with uncommitted changes fails with [`dirty-branch`](errors.md#dirty-branch).
+- **The client's automatic retries are safe.** The Rust client (and so Python and the CLI) retries only HTTP 429, which the server returns *before* running the request. It never resends streamed uploads.
+
+## Limits today
+
+### `commit_changes` is last-writer-wins per path
+
+`commit_changes` (the batch path that commits without staging) applies its changes to whatever the branch head is at that moment. If two writers change the same path at the same time, both calls succeed, and the later one's version is what the branch keeps. The earlier version is still in history, but nobody is told.
+
+**What to do:** give each pipeline run its own branch and merge it. A merge *does* detect that both sides changed the same path. An optional "expected head" check is planned: [#266](https://github.com/guarapiche-labs/ledge-rs/issues/266).
+
+### Retrying after a timeout isn't idempotent
+
+Writes, commits and merges carry no request ID. If a call times out, or its response is lost, you can't tell whether it landed. Retrying it can apply the change twice, or put back an old value over a newer one that another writer wrote in between.
+
+**What to do:** after a timeout, read the branch head (and the path) before retrying, instead of retrying blindly. With a branch per run, repeating a merge that already landed returns [`nothing-to-merge`](errors.md#nothing-to-merge), so treat that as success. Idempotency keys are planned: [#267](https://github.com/guarapiche-labs/ledge-rs/issues/267).
+
+### Merges don't detect stale reads
+
+A merge knows which paths each side *wrote*, not which paths a job *read*. Two jobs where each reads what the other writes can both merge cleanly, giving a result that running them one after the other couldn't produce (write skew).
+
+**What to do:** if a job's output depends on data another concurrent job changes, run them in sequence, or merge one before the other starts.
+
+### Overlapping commits can be combined
+
+If two `commit` calls on one branch overlap, the later one can publish the earlier one's staged changes together with its own. Both calls succeed and no data is lost, but the earlier commit's message, metadata and author are missing from history.
+
+**What to do:** if commit messages matter for lineage or audit, don't commit concurrently to one branch. Use a branch per writer. A fix is tracked in [#268](https://github.com/guarapiche-labs/ledge-rs/issues/268).
+
+### Garbage collection and old commit IDs
+
+Garbage collection (`ledge gc`, `Repository.gc`) deletes data that no branch or tag can reach, once it's older than the grace period (24 h by default). It keeps the commits themselves. Until [#262](https://github.com/guarapiche-labs/ledge-rs/issues/262) is fixed, creating a branch or tag from such a commit, or resetting to it, succeeds, but files whose data was deleted can't be read. Merging that branch spreads the problem to its destination.
+
+**What to do:** don't create branches from, or reset to, commit IDs that are no longer reachable from any branch or tag once GC has run. `ledge fsck` reports missing data. After the fix, ledge-rs refuses such commits: a deleted branch stays recoverable until GC deletes any of its data, and then it's gone completely.
+
+### A busy branch has a throughput limit
+
+Every update to a branch is one conditional write, so a single branch handles a limited rate of commits and merges: dozens per second on local disk, and an estimated ~10 per second on S3. Beyond that, calls retry more, latency grows, and some return `concurrent-update`.
+
+**What to do:** spread work over branches (one per run) and merge at a lower rate. A merge queue is planned ([#135](https://github.com/guarapiche-labs/ledge-rs/issues/135)), and so is a database-backed mode for higher rates ([#274](https://github.com/guarapiche-labs/ledge-rs/issues/274)).
+
+### Replicas in another region
+
+Object stores replicate between regions asynchronously, with no ordering across objects. A replica can hold a branch record whose commits or data haven't arrived yet. **Before promoting a replica, check it with `ledge fsck`**, and fall back to the last complete commit for any branch it reports. See [Backup and restore](backup-restore.md).
+
+### The audit log's crash window
+
+A branch moves first and its audit event is written afterwards. By default, events are flushed every 5 seconds, so a crash can lose up to one window of audit events (never data). Set `audit.storage.sync: true` to write each event before the response returns, at some latency cost ([design 0012](design/0012-audit-log.md)).
