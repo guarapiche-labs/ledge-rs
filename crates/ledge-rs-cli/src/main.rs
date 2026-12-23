@@ -25,6 +25,36 @@ use object_store::ObjectStore;
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+/// `println!` for command output. If stdout is a closed pipe (`ledge log |
+/// head -1`), `ledge` stops quietly with status 0, as `git` does, instead of
+/// panicking like `println!` (#249).
+macro_rules! outln {
+    () => {
+        write_out(format_args!("\n"))
+    };
+    ($($arg:tt)*) => {
+        write_out(format_args!("{}\n", format_args!($($arg)*)))
+    };
+}
+
+/// Write to stdout; see [`outln!`].
+fn write_out(args: std::fmt::Arguments<'_>) {
+    use std::io::Write;
+    if let Err(e) = std::io::stdout().lock().write_fmt(args) {
+        stdout_failed(&e);
+    }
+}
+
+/// Stdout can't be written: a closed pipe ends `ledge` quietly (status 0);
+/// anything else is an error (status 1).
+fn stdout_failed(e: &std::io::Error) -> ! {
+    if e.kind() == std::io::ErrorKind::BrokenPipe {
+        std::process::exit(0);
+    }
+    eprintln!("ledge: writing to stdout: {e}");
+    std::process::exit(1);
+}
+
 /// Git-style version control for data lakes.
 #[derive(Debug, Parser)]
 #[command(name = "ledge", version = ledge_rs_core::VERSION, about, propagate_version = true)]
@@ -370,10 +400,10 @@ fn kind(c: &Change) -> &'static str {
 
 fn report_count(json_out: bool, verb: &str, n: usize) {
     if json_out {
-        println!("{}", json!({"count": n}));
+        outln!("{}", json!({"count": n}));
     } else {
         let s = if n == 1 { "" } else { "s" };
-        println!("{verb} {n} path{s} (uncommitted)");
+        outln!("{verb} {n} path{s} (uncommitted)");
     }
 }
 
@@ -383,7 +413,7 @@ fn print_changes(json_out: bool, changes: &[Change]) {
             .iter()
             .map(|c| json!({"path": c.path, "change": kind(c)}))
             .collect();
-        println!("{}", serde_json::Value::Array(v));
+        outln!("{}", serde_json::Value::Array(v));
     } else {
         for c in changes {
             let mark = match kind(c) {
@@ -391,7 +421,7 @@ fn print_changes(json_out: bool, changes: &[Change]) {
                 "removed" => 'D',
                 _ => 'M',
             };
-            println!("{mark}\t{}", c.path);
+            outln!("{mark}\t{}", c.path);
         }
     }
 }
@@ -435,7 +465,7 @@ async fn print_row_diffs(
         }
         match d {
             Ok(d) => {
-                println!(
+                outln!(
                     "{mark}\t{}\t-{} +{} rows",
                     c.path,
                     d.removed.num_rows(),
@@ -447,23 +477,23 @@ async fn print_row_diffs(
                     .iter()
                     .map(|f| f.name().as_str())
                     .collect();
-                println!("\t±\t{}", header.join("\t"));
+                outln!("\t±\t{}", header.join("\t"));
                 for (sign, batch) in [('-', &d.removed), ('+', &d.added)] {
                     let rows = ledge_rs_tables::display_rows(batch, usize::MAX)
                         .map_err(|e| e.to_string())?;
                     for row in rows {
                         let cells: Vec<&str> =
                             row.iter().map(|v| v.as_deref().unwrap_or("")).collect();
-                        println!("\t{sign}\t{}", cells.join("\t"));
+                        outln!("\t{sign}\t{}", cells.join("\t"));
                     }
                 }
             }
-            Err(ledge_rs_tables::Error::NotTabular(_)) => println!("{mark}\t{}", c.path),
-            Err(e) => println!("{mark}\t{}\t(no row diff: {e})", c.path),
+            Err(ledge_rs_tables::Error::NotTabular(_)) => outln!("{mark}\t{}", c.path),
+            Err(e) => outln!("{mark}\t{}\t(no row diff: {e})", c.path),
         }
     }
     if json_out {
-        println!("{}", serde_json::Value::Array(out));
+        outln!("{}", serde_json::Value::Array(out));
     }
     Ok(())
 }
@@ -704,10 +734,10 @@ async fn access(cli: &Cli, server: Option<&str>, action: &AccessAction) -> Resul
         AccessAction::List => {
             let v = client.list_access().await?;
             if cli.json {
-                println!("{v}");
+                outln!("{v}");
             } else {
                 for b in v.as_array().into_iter().flatten() {
-                    println!(
+                    outln!(
                         "{}\t{}\t{}:{}\t{}",
                         b["id"].as_str().unwrap_or(""),
                         b["role"].as_str().unwrap_or(""),
@@ -731,9 +761,9 @@ async fn access(cli: &Cli, server: Option<&str>, action: &AccessAction) -> Resul
                 })?;
             let b = client.grant_access(kind, name, role, scope).await?;
             if cli.json {
-                println!("{b}");
+                outln!("{b}");
             } else {
-                println!(
+                outln!(
                     "granted {role} on {scope} to {subject} ({})",
                     b["id"].as_str().unwrap_or("")
                 );
@@ -742,7 +772,7 @@ async fn access(cli: &Cli, server: Option<&str>, action: &AccessAction) -> Resul
         AccessAction::Revoke { id } => {
             client.revoke_access(id).await?;
             if !cli.json {
-                println!("revoked {id}");
+                outln!("revoked {id}");
             }
         }
     }
@@ -783,7 +813,7 @@ fn resolve_audit_server(
 
 fn print_audit_events(json_out: bool, storage_enabled: bool, events: &[serde_json::Value]) {
     if json_out {
-        println!(
+        outln!(
             "{}",
             json!({"storage_enabled": storage_enabled, "events": events})
         );
@@ -820,7 +850,7 @@ fn print_audit_events(json_out: bool, storage_enabled: bool, events: &[serde_jso
                 e["status"].as_u64().unwrap_or(0),
             ),
         };
-        println!("{time}\t{kind:<7}\t{who}\t{summary}");
+        outln!("{time}\t{kind:<7}\t{who}\t{summary}");
     }
 }
 
@@ -892,20 +922,22 @@ async fn audit_cmd(cli: &Cli, server: Option<&str>, action: &AuditAction) -> Res
             let root = ledge_rs_core::Store::new(store, prefix);
             let rep = ledge_rs_core::verify_audit_log(&root, &key).await?;
             if cli.json {
-                println!(
+                outln!(
                     "{}",
                     serde_json::to_string(&rep).expect("AuditVerifyReport is serializable")
                 );
             } else {
-                println!(
+                outln!(
                     "Verified {} replica stream(s), {} batch(es), {} event(s).",
-                    rep.streams, rep.batches, rep.events
+                    rep.streams,
+                    rep.batches,
+                    rep.events
                 );
                 for p in &rep.problems {
-                    println!("{:<20} {}  {}", p.kind, p.key, p.detail);
+                    outln!("{:<20} {}  {}", p.kind, p.key, p.detail);
                 }
                 if rep.is_clean() {
-                    println!("No problems found.");
+                    outln!("No problems found.");
                 }
             }
             if !rep.is_clean() {
@@ -937,12 +969,12 @@ async fn run(cli: Cli) -> Result<(), Failure> {
         let r = open_repo(&cli, Some(default_branch)).await?;
         let head = r.resolve(default_branch).await?;
         if cli.json {
-            println!(
+            outln!(
                 "{}",
                 json!({"default_branch": default_branch, "commit": head.to_string()})
             );
         } else {
-            println!(
+            outln!(
                 "Initialized ledge repository at {} (branch {default_branch})",
                 cli.repo
             );
@@ -959,11 +991,11 @@ async fn run(cli: Cli) -> Result<(), Failure> {
         Cmd::Branch(BranchArgs { name: None, .. }) => {
             let branches = r.branches().await?;
             if json_out {
-                println!("{}", json!(branches));
+                outln!("{}", json!(branches));
             } else {
                 let default = r.default_branch();
                 for b in branches {
-                    println!("{} {b}", if b == default { '*' } else { ' ' });
+                    outln!("{} {b}", if b == default { '*' } else { ' ' });
                 }
             }
         }
@@ -973,7 +1005,7 @@ async fn run(cli: Cli) -> Result<(), Failure> {
             ..
         }) => {
             r.delete_branch(&name).await?;
-            println!("Deleted branch {name}");
+            outln!("Deleted branch {name}");
         }
         Cmd::Branch(BranchArgs {
             name: Some(name),
@@ -983,19 +1015,19 @@ async fn run(cli: Cli) -> Result<(), Failure> {
             let start = start.unwrap_or_else(|| r.default_branch().to_owned());
             let c = r.create_branch(&name, &start).await?;
             if json_out {
-                println!("{}", json!({"branch": name, "commit": c.to_string()}));
+                outln!("{}", json!({"branch": name, "commit": c.to_string()}));
             } else {
-                println!("Created branch {name} at {}", &c.to_string()[..12]);
+                outln!("Created branch {name} at {}", &c.to_string()[..12]);
             }
         }
         Cmd::Tag { name: None, .. } => {
             let tags = r.tags().await?;
             if json_out {
                 let v: BTreeMap<_, _> = tags.into_iter().map(|(n, c)| (n, c.to_string())).collect();
-                println!("{}", json!(v));
+                outln!("{}", json!(v));
             } else {
                 for (n, _) in tags {
-                    println!("{n}");
+                    outln!("{n}");
                 }
             }
         }
@@ -1004,7 +1036,7 @@ async fn run(cli: Cli) -> Result<(), Failure> {
             reference,
         } => {
             let c = r.create_tag(&name, &reference).await?;
-            println!(
+            outln!(
                 "{}",
                 if json_out {
                     json!({"tag": name, "commit": c.to_string()}).to_string()
@@ -1031,7 +1063,7 @@ async fn run(cli: Cli) -> Result<(), Failure> {
             };
             let e = r.put_stream(&branch, &path, body, &o).await?;
             if json_out {
-                println!(
+                outln!(
                     "{}",
                     json!({"path": path, "size": e.size, "checksum": e.checksum})
                 );
@@ -1044,16 +1076,20 @@ async fn run(cli: Cli) -> Result<(), Failure> {
                 .ok_or_else(|| Error::NotFound(format!("{reference}:{path}")))?;
             let mut out = tokio::io::stdout();
             while let Some(chunk) = futures::TryStreamExt::try_next(&mut stream).await? {
-                out.write_all(&chunk).await?;
+                if let Err(e) = out.write_all(&chunk).await {
+                    stdout_failed(&e);
+                }
             }
-            out.flush().await?;
+            if let Err(e) = out.flush().await {
+                stdout_failed(&e);
+            }
         }
         Cmd::Stat { reference, path } => {
             let e = r
                 .stat(&reference, &path)
                 .await?
                 .ok_or_else(|| Error::NotFound(format!("{reference}:{path}")))?;
-            println!(
+            outln!(
                 "{}",
                 serde_json::to_string_pretty(&json!({"path": path, "entry": e}))
                     .expect("serializable")
@@ -1070,10 +1106,10 @@ async fn run(cli: Cli) -> Result<(), Failure> {
                     .iter()
                     .map(|(p, e)| json!({"path": p, "type": "file", "size": e.size}))
                     .collect();
-                println!("{}", serde_json::Value::Array(v));
+                outln!("{}", serde_json::Value::Array(v));
             } else {
                 for (p, e) in entries {
-                    println!("{:>12}  {p}", e.size);
+                    outln!("{:>12}  {p}", e.size);
                 }
             }
         }
@@ -1102,12 +1138,12 @@ async fn run(cli: Cli) -> Result<(), Failure> {
                         None => json!({"path": p, "type": "dir"}),
                     })
                     .collect();
-                println!("{}", serde_json::Value::Array(v));
+                outln!("{}", serde_json::Value::Array(v));
             } else {
                 for (p, size) in items {
                     match size {
-                        Some(n) => println!("{n:>12}  {p}"),
-                        None => println!("{:>12}  {p}", "dir"),
+                        Some(n) => outln!("{n:>12}  {p}"),
+                        None => outln!("{:>12}  {p}", "dir"),
                     }
                 }
             }
@@ -1153,7 +1189,7 @@ async fn run(cli: Cli) -> Result<(), Failure> {
             let c = r
                 .commit(&branch, &message, metadata.into_iter().collect(), author)
                 .await?;
-            println!(
+            outln!(
                 "{}",
                 if json_out {
                     json!({"commit": c.to_string()}).to_string()
@@ -1177,37 +1213,38 @@ async fn run(cli: Cli) -> Result<(), Failure> {
                     .iter()
                     .map(|(id, c)| json!({"id": id.to_string(), "commit": c}))
                     .collect();
-                println!("{}", serde_json::Value::Array(v));
+                outln!("{}", serde_json::Value::Array(v));
             } else {
                 for (id, c) in log {
                     if oneline {
-                        println!(
+                        outln!(
                             "{} {}",
                             &id.to_string()[..12],
                             c.message.lines().next().unwrap_or("")
                         );
                     } else {
-                        println!("commit {id}");
+                        outln!("commit {id}");
                         if c.parents.len() > 1 {
                             let ps: Vec<_> = c
                                 .parents
                                 .iter()
                                 .map(|p| p.to_string()[..12].to_owned())
                                 .collect();
-                            println!("Merge: {}", ps.join(" "));
+                            outln!("Merge: {}", ps.join(" "));
                         }
                         let author = c.author.as_deref().unwrap_or(&c.committer);
                         let signed = c.signature.as_ref().map_or(String::new(), |s| {
                             format!("Signed: {} key {}\n", s.alg, s.key)
                         });
-                        println!(
+                        outln!(
                             "Author: {author}\nCommit: {}\n{signed}Date:   {} (unix ms)\n",
-                            c.committer, c.time_ms
+                            c.committer,
+                            c.time_ms
                         );
                         for line in c.message.lines() {
-                            println!("    {line}");
+                            outln!("    {line}");
                         }
-                        println!();
+                        outln!();
                     }
                 }
             }
@@ -1221,7 +1258,7 @@ async fn run(cli: Cli) -> Result<(), Failure> {
                     .iter()
                     .map(|p| json!({"commit": p.commit.to_string(), "kind": p.kind, "detail": p.detail}))
                     .collect();
-                println!(
+                outln!(
                     "{}",
                     json!({
                         "commits": rep.commits, "signed": rep.signed, "verified": rep.verified,
@@ -1229,17 +1266,20 @@ async fn run(cli: Cli) -> Result<(), Failure> {
                     })
                 );
             } else {
-                println!(
+                outln!(
                     "{} commits: {} signed, {} verified with {} trusted key(s).",
-                    rep.commits, rep.signed, rep.verified, rep.trusted_keys
+                    rep.commits,
+                    rep.signed,
+                    rep.verified,
+                    rep.trusted_keys
                 );
                 if rep.trusted_keys == 0 && rep.signed > 0 {
-                    println!(
+                    outln!(
                         "No trusted keys: signatures were not checked (set LEDGE_TRUSTED_KEYS_FILE)."
                     );
                 }
                 for p in &rep.problems {
-                    println!("{:<18} {}  {}", p.kind, p.commit, p.detail);
+                    outln!("{:<18} {}  {}", p.kind, p.commit, p.detail);
                 }
             }
             if !rep.is_clean() {
@@ -1249,7 +1289,7 @@ async fn run(cli: Cli) -> Result<(), Failure> {
         Cmd::Show { reference } => {
             let id = r.resolve(&reference).await?;
             let c = r.commit_info(id).await?;
-            println!(
+            outln!(
                 "{}",
                 serde_json::to_string_pretty(&json!({"id": id.to_string(), "commit": c}))
                     .expect("serializable")
@@ -1294,7 +1334,7 @@ async fn run(cli: Cli) -> Result<(), Failure> {
                 metadata: BTreeMap::new(),
             };
             let c = r.merge(&source, &dest, &o, author).await?;
-            println!(
+            outln!(
                 "{}",
                 if json_out {
                     json!({"commit": c.to_string()}).to_string()
@@ -1314,7 +1354,7 @@ async fn run(cli: Cli) -> Result<(), Failure> {
                 let c = r
                     .reset_hard(&branch, target.as_deref().unwrap_or_default())
                     .await?;
-                println!("HEAD of {branch} is now {}", &c.to_string()[..12]);
+                outln!("HEAD of {branch} is now {}", &c.to_string()[..12]);
             } else {
                 let scope = match (prefix, path) {
                     (Some(p), _) => ResetScope::Prefix(p),
@@ -1330,7 +1370,7 @@ async fn run(cli: Cli) -> Result<(), Failure> {
             mainline,
         } => {
             let c = r.revert(&branch, &reference, mainline, author).await?;
-            println!(
+            outln!(
                 "{}",
                 if json_out {
                     json!({"commit": c.to_string()}).to_string()
@@ -1339,7 +1379,7 @@ async fn run(cli: Cli) -> Result<(), Failure> {
                 }
             );
         }
-        Cmd::RevParse { reference } => println!("{}", r.resolve(&reference).await?),
+        Cmd::RevParse { reference } => outln!("{}", r.resolve(&reference).await?),
         Cmd::Protect { action } => {
             let mut patterns = r.protected_branches().await?;
             match action.unwrap_or(ProtectAction::List) {
@@ -1356,10 +1396,10 @@ async fn run(cli: Cli) -> Result<(), Failure> {
                 }
             }
             if json_out {
-                println!("{}", json!(patterns));
+                outln!("{}", json!(patterns));
             } else {
                 for p in patterns {
-                    println!("{p}");
+                    outln!("{p}");
                 }
             }
         }
@@ -1382,7 +1422,7 @@ async fn run(cli: Cli) -> Result<(), Failure> {
                     .iter()
                     .map(|p| json!({"kind": p.kind.as_str(), "key": p.key, "detail": p.detail}))
                     .collect();
-                println!(
+                outln!(
                     "{}",
                     json!({
                         "refs": rep.refs, "commits": rep.commits, "nodes": rep.nodes,
@@ -1392,7 +1432,7 @@ async fn run(cli: Cli) -> Result<(), Failure> {
                     })
                 );
             } else {
-                println!(
+                outln!(
                     "Checked {} refs, {} commits, {} tree nodes, {} uncommitted records, {} data objects ({} re-hashed).",
                     rep.refs,
                     rep.commits,
@@ -1402,10 +1442,10 @@ async fn run(cli: Cli) -> Result<(), Failure> {
                     rep.data_verified
                 );
                 for p in &rep.problems {
-                    println!("{:<15} {}  {}", p.kind.as_str(), p.key, p.detail);
+                    outln!("{:<15} {}  {}", p.kind.as_str(), p.key, p.detail);
                 }
                 if rep.is_clean() {
-                    println!("No problems found.");
+                    outln!("No problems found.");
                 }
             }
             if !rep.is_clean() {
@@ -1420,7 +1460,7 @@ async fn run(cli: Cli) -> Result<(), Failure> {
                 })
                 .await?;
             if json_out {
-                println!(
+                outln!(
                     "{}",
                     json!({
                         "dry_run": rep.dry_run, "roots": rep.roots, "commits": rep.commits,
@@ -1436,7 +1476,7 @@ async fn run(cli: Cli) -> Result<(), Failure> {
                 } else {
                     "deleted"
                 };
-                println!(
+                outln!(
                     "{} commits reachable from {} refs; {} live objects.\n{verb} {} data objects ({} bytes) and {} staging tokens ({} records); kept {} unreferenced objects younger than the grace period.\n{} unreachable commits {} (they lose data, so they can no longer be used).{}",
                     rep.commits,
                     rep.roots,
