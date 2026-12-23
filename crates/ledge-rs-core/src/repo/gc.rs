@@ -20,13 +20,22 @@
 //! Reachability is every commit reachable from any branch or tag, i.e. the
 //! whole history is retained. The ref snapshot is re-checked before deleting;
 //! if refs moved, marking is repeated.
+//!
+//! Retired commits (design 0016): before deleting any data, GC **retires**
+//! every unreachable commit that references a doomed data object, by writing
+//! a marker under `_ledge/gc/retired/`. It then re-reads the refs and spares
+//! anything that became live again, and only then deletes. Ref writers
+//! (`create_branch`, `create_tag`, `reset_hard`, `merge`, `revert`) check the
+//! marker after writing and back out, so no ref is left on a commit whose
+//! data was deleted. A deleted branch stays recoverable until GC deletes any
+//! of its data.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use futures::{StreamExt, TryStreamExt};
 
-use super::{Repository, now_ms};
+use super::{RETIRED_PREFIX, Repository, now_ms, retired_key};
 use crate::error::{Error, Result};
 use crate::id::{CommitId, TreeId};
 use crate::model::BranchState;
@@ -77,6 +86,9 @@ pub struct GcReport {
     pub records_deleted: usize,
     /// Times marking was repeated because refs moved during the run.
     pub rescans: usize,
+    /// Unreachable commits retired because they lose data in this run
+    /// (design 0016); in a dry run, those that would be.
+    pub commits_retired: usize,
     /// `true` if nothing was deleted.
     pub dry_run: bool,
 }
@@ -173,6 +185,105 @@ impl Repository {
         Ok(())
     }
 
+    /// Retire every unreachable commit that loses data (design 0016), then
+    /// re-read the refs: a ref written meanwhile keeps its data live (dropped
+    /// from `doomed`), and its writer backs out on the marker. A dry run only
+    /// counts.
+    async fn gc_retire(
+        &self,
+        (all_commits, retired): (&[String], &HashSet<String>),
+        (states, tags): (&[BranchState], &[CommitId]),
+        marks: &mut Marks,
+        doomed: &mut HashMap<String, u64>,
+        dry_run: bool,
+        report: &mut GcReport,
+    ) -> Result<()> {
+        let condemned = self
+            .gc_condemned(all_commits, retired, marks, doomed)
+            .await?;
+        report.commits_retired = condemned.len();
+        if dry_run {
+            return Ok(());
+        }
+        let store = &self.inner.store;
+        let markers: Vec<String> = condemned.iter().map(retired_key).collect();
+        futures::stream::iter(markers.into_iter().map(|k| async move {
+            store
+                .put_if_absent(&k, bytes::Bytes::new())
+                .await
+                .map(|_| ())
+        }))
+        .buffer_unordered(DELETE_CONCURRENCY)
+        .try_collect::<Vec<()>>()
+        .await?;
+        let (s2, t2) = self.gc_snapshot().await?;
+        if s2 != states || t2 != tags {
+            report.rescans += 1;
+            self.gc_mark_into(marks, &s2, &t2).await?;
+            doomed.retain(|k, _| !marks.live.contains(k));
+        }
+        Ok(())
+    }
+
+    /// Unreachable, not yet retired commits that reference any doomed data
+    /// object (design 0016). Leaves already marked live only hold live
+    /// addresses, so they are skipped; other leaves are read once per run.
+    async fn gc_condemned(
+        &self,
+        all_commits: &[String],
+        retired: &HashSet<String>,
+        marks: &Marks,
+        doomed: &HashMap<String, u64>,
+    ) -> Result<Vec<CommitId>> {
+        let trees_api = &self.inner.trees;
+        let mut leaf_loses: HashMap<TreeId, bool> = HashMap::new();
+        let mut condemned = Vec::new();
+        for key in all_commits {
+            let Some(name) = key.rsplit('/').next() else {
+                continue;
+            };
+            let Ok(id) = name.parse::<CommitId>() else {
+                continue;
+            };
+            if marks.commits.contains(&id) || retired.contains(name) {
+                continue;
+            }
+            let tree = self.commit_info(id).await?.tree;
+            let leaves: Vec<TreeId> = trees_api
+                .leaf_refs(tree)
+                .await?
+                .into_iter()
+                .map(|r| r.id)
+                .collect();
+            let unknown: Vec<TreeId> = leaves
+                .iter()
+                .copied()
+                .filter(|l| !marks.leaves.contains(l) && !leaf_loses.contains_key(l))
+                .collect();
+            let nodes: Vec<_> =
+                futures::stream::iter(unknown.clone().into_iter().map(|id| trees_api.load(id)))
+                    .buffered(32)
+                    .try_collect()
+                    .await?;
+            for (leaf, node) in unknown.iter().zip(nodes) {
+                let loses = match &*node {
+                    Node::Leaf(entries) => {
+                        entries.iter().any(|(_, e)| doomed.contains_key(&e.address))
+                    }
+                    Node::Inner { .. } => false,
+                };
+                leaf_loses.insert(*leaf, loses);
+            }
+            let loses = leaves
+                .iter()
+                .any(|l| leaf_loses.get(l).copied().unwrap_or(false));
+            if loses {
+                condemned.push(id);
+            }
+        }
+        Ok(condemned)
+    }
+
     /// Merge `dead` into the persisted first-seen-dead map (keeping the
     /// earliest time per token, forgetting tokens that no longer exist) and
     /// return it. A dry run reads but does not write.
@@ -238,6 +349,16 @@ impl Repository {
             }
         }
         let data = self.inner.store.list_meta("data").await?;
+        // Every commit, and those already retired (design 0016).
+        let all_commits = self.inner.store.list("_ledge/commits").await?;
+        let retired: HashSet<String> = self
+            .inner
+            .store
+            .list(RETIRED_PREFIX)
+            .await?
+            .into_iter()
+            .filter_map(|k| k.rsplit('/').next().map(str::to_owned))
+            .collect();
 
         // 2. Mark from the refs. If they moved meanwhile, also mark from the
         //    new refs (marks only grow). Then proceed: never give up.
@@ -274,17 +395,35 @@ impl Repository {
         }
 
         // Data objects: unreferenced and old.
+        let mut doomed_data: HashMap<String, u64> = HashMap::new();
         for (key, size, modified) in data {
             if marks.live.contains(&key) {
                 continue;
             }
             if now - modified >= grace_ms {
-                report.data_deleted += 1;
-                report.data_bytes_deleted += size;
-                doomed.push(key);
+                doomed_data.insert(key, size);
             } else {
                 report.data_kept_young += 1;
             }
+        }
+
+        // 3. Retire the unreachable commits that lose data, before deleting
+        //    any (design 0016).
+        if !doomed_data.is_empty() {
+            self.gc_retire(
+                (&all_commits, &retired),
+                (&states, &tags),
+                &mut marks,
+                &mut doomed_data,
+                opts.dry_run,
+                &mut report,
+            )
+            .await?;
+        }
+        for (key, size) in doomed_data {
+            report.data_deleted += 1;
+            report.data_bytes_deleted += size;
+            doomed.push(key);
         }
 
         if !opts.dry_run {

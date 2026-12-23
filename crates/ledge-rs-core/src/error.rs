@@ -94,6 +94,12 @@ pub enum Error {
     /// The merge found paths changed differently on both sides.
     #[error("merge conflict on {} path(s): {}", .0.len(), preview(.0))]
     Conflict(Vec<String>),
+
+    /// The commit was garbage-collected: some of its data was deleted, so it
+    /// can't be read in full, or used for a branch, tag, reset or merge
+    /// (design 0016).
+    #[error("commit {0} was garbage-collected: some of its data was deleted")]
+    CommitCollected(crate::id::CommitId),
 }
 
 fn preview(paths: &[String]) -> String {

@@ -18,6 +18,7 @@ Errors from `ledge-server` are [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457
 | <a id="dirty-branch"></a>`dirty-branch` | 409 | Merge or revert into a branch with uncommitted changes | Commit or reset the destination first |
 | <a id="no-changes"></a>`no-changes` | 409 | Commit with nothing to commit | Nothing to do |
 | <a id="nothing-to-merge"></a>`nothing-to-merge` | 409 | The destination already contains the source | Nothing to do |
+| <a id="commit-collected"></a>`commit-collected` | 410 | The commit was garbage-collected: GC deleted some of its data, so it can't be read in full, or used to create a branch or tag, reset, merge or revert ([design 0016](design/0016-collected-commits.md)). A branch whose data is all still there stays recoverable; once GC deletes any of it, the commit is gone. CLI exit code 8; Python `CommitCollectedError` (a `NotFoundError`) | Recover from a commit that still has its data, such as an older one, or restore the data from a backup |
 | <a id="branch-protected"></a>`branch-protected` | 403 | Direct write, commit, reset, revert or deletion on a protected branch | Work on another branch and merge |
 | <a id="forbidden"></a>`forbidden` | 403 | The caller's role is too low for this operation, e.g. `reader` writing, `writer` merging into a protected branch, or a non-global-admin managing principals or role bindings (ADR 0008) | Ask an admin for a higher role (`ledge access grant`) |
 | <a id="unauthenticated"></a>`unauthenticated` | 401 | Missing or invalid credentials | Send a valid bearer token or access key |
