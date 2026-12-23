@@ -59,7 +59,7 @@ cargo clippy -j 4 --workspace --all-targets --all-features --locked -- -D warnin
 cargo test -j 4 --workspace --all-features --locked
 cargo deny check
 python3 -m unittest discover -s tools/clean-room && python3 tools/clean-room/wall.py scan
-python3 -m unittest discover -s tools/adr && python3 -m unittest discover -s tools/guardrails && python3 -m unittest discover -s tools/brand
+python3 -m unittest discover -s tools/adr && python3 -m unittest discover -s tools/guardrails && python3 -m unittest discover -s tools/brand && python3 -m unittest discover -s tools/release
 uv run --project crates/ledge-rs-py --no-sync pytest -q crates/ledge-rs-py/tests
 ```
 
