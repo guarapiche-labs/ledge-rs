@@ -166,6 +166,30 @@ fn lean_build_explains_missing_features() {
     }
 }
 
+/// #249: output into a closed pipe (`ledge log | head -1`) ends quietly with
+/// status 0, as `git` does, instead of a panic. The pipe's read end is closed
+/// before `ledge` starts, so its first write always fails.
+#[test]
+fn closed_stdout_is_not_a_crash() {
+    let r = Repo::new();
+    r.put("main", "a.txt", &"x".repeat(256 * 1024));
+    r.ok(&["commit", "main", "-m", "one"]);
+    for args in [&["log"][..], &["ls", "main"], &["cat", "main", "a.txt"]] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let out = std::process::Command::new(assert_cmd::cargo::cargo_bin("ledge"))
+            .env("LEDGE_REPO", r.0.path())
+            .args(args)
+            .stdout(writer)
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {:?} {err}", out.status);
+        assert!(err.is_empty(), "{args:?}: {err}");
+    }
+}
+
 #[test]
 fn copy_move_and_recursive_delete() {
     let r = Repo::new();
