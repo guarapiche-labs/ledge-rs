@@ -82,10 +82,10 @@ A new error, **`commit-collected`**: "the commit was garbage-collected: some of 
 - **Races, with controlled interleavings** (an object-store wrapper that pauses GC between steps 4 and 5, and the writer between steps 2 and 3): a ref is never left on a retired commit whose data was deleted, and data is never deleted while a ref points at it. Run with several seeds in debug and release builds.
 - **A dry run** writes no markers. **`fsck`** reports nothing after GC on a clean repository.
 
-## Open questions (for Gian)
+## Decisions (Gian, 2026-12-23)
 
-1. **A recovery window for deleted branches?** The grace period protects recent *uploads*, not recently *deleted branches*. A branch deleted a minute ago whose data is a week old can be retired by the next GC run. If deleted branches should stay recoverable for N days, `delete_branch` (and `reset_hard`) can leave a tombstone (`_ledge/gc/retained/…` with an expiry) that GC treats as a root until it expires. Proposed as a follow-up for v0.2, not part of this fix.
-2. **Show retired commits in `log` and the UI?** For example, mark history entries whose commit is unreachable and retired. That matters little, since history from a branch only shows reachable commits. Proposed: no.
+1. **A recovery window for deleted branches: yes, as a v0.2 follow-up ([#279](https://github.com/guarapiche-labs/ledge-rs/issues/279)), not part of this fix.** The grace period protects recent *uploads*, not recently *deleted branches*: a branch deleted a minute ago whose data is a week old can be retired by the next GC run. `delete_branch` (and `reset_hard`) will leave a tombstone (`_ledge/gc/retained/…`, with an expiry) that GC treats as a root until it expires.
+2. **Retired commits are not marked in `log` or the UI.** History from a branch only shows reachable commits, so it would rarely matter.
 
 ## Alternatives considered
 
