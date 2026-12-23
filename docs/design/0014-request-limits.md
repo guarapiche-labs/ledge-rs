@@ -25,8 +25,15 @@
 ### 1. Failed-authentication limit (per client IP, before Argon2)
 
 - **Client IP:** taken from the peer address, or from `X-Forwarded-For` when the peer is a trusted proxy. This reuses `audit.rs`'s existing resolver and its setting, `LEDGE_AUDIT_TRUSTED_PROXIES`, which now feeds both the audit log and the limits. *(Implementation: the name is kept; no alias.)*
-- **Charging:** each **failed** authentication charges the client IP's bucket. Successful ones are free, so a busy, correctly configured pipeline is never affected.
-- **Refusing:** when an IP's bucket is empty, requests from it that carry credentials get `429` **before** any Argon2 work, until the bucket refills. This applies to the API and to `POST /ui/login`. Requests without credentials are already cheap (`401` with no hashing).
+- **Key:** the client IP; for IPv6, its **/64** (the block one host or subscriber usually gets), so rotating addresses inside it doesn't reset the count. IPv4-mapped IPv6 addresses count as IPv4. The audit log keeps the full address. *(#283)*
+- **Charging:** each **failed** authentication charges the key's bucket. Successful ones are free, so a busy, correctly configured pipeline is never affected.
+- **Refusing, only before expensive work** *(revised in #283, approved by Gian 2026-12-23)*: when a bucket is empty, requests from that address that carry credentials get only the **cheap** checks, until the bucket refills:
+  - an access key verified in the last 60 s (the verification cache) is accepted;
+  - a token signed by a key already fetched from its issuer is checked (a signature check, no request to the issuer);
+  - anything else (a key that needs Argon2, a token whose key would need fetching) gets `429` with no work done.
+
+  The first version refused **every** request with credentials from a limited address. Behind an ingress without trusted proxies, or behind NAT, one failing client then locked out every client at that address, including valid keys that cost nothing to check. This applies to the API and to `POST /ui/login`. Requests without credentials are already cheap (`401` with no hashing).
+- **The chart** warns at install (`NOTES.txt`) when the ingress is on and `audit.trustedProxies` is empty.
 - **Concurrency cap:** independently, a process-wide semaphore limits concurrent Argon2 runs (verifications and key creation) to the number of CPUs, minimum 2. Waiting requests queue. This caps memory at about 19 MiB × CPUs, whatever the traffic.
 - **Default:** 30 failures per minute per IP, burst 30.
 
@@ -48,7 +55,7 @@
 
 ### Where the state lives, and multiple replicas
 
-- **In memory, per replica:** a map from key to the GCRA "theoretical arrival time" (one `Instant` per key). Entries idle for longer than the burst window are swept periodically, and the map is capped at 100,000 keys (evict the oldest), so memory is bounded even under IP spraying.
+- **In memory, per replica:** a map from key to the GCRA "theoretical arrival time" (one `Instant` per key), capped at 100,000 keys, so memory is bounded even under IP spraying. When the map is full, keys whose limit has fully recovered are swept, at most once a second; if it is still full, an arbitrary key is dropped. No insert scans the map more often than that, so a client spraying new keys can't make every request scan 100,000 entries under the lock (#283).
 - **Effective limits scale with replicas:** with N replicas behind a load balancer, a principal gets up to N × the configured rate. This is documented, not hidden.
 - **No shared limits:** they would need shared state, either object-storage writes per request (far too expensive) or an external store (ADR 0004 rules that out). Per-replica limits still achieve both goals: no single pod can be monopolised or exhausted.
 

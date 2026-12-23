@@ -7,7 +7,14 @@
 
 #[cfg(feature = "sql")]
 pub(crate) use ledge_rs_tables::Format;
-pub(crate) use ledge_rs_tables::{MAX_INPUT, format_of};
+pub(crate) use ledge_rs_tables::format_of;
+
+/// The most the UI reads into memory for one request: the tables of a query
+/// together, or both versions of a table being diffed (Gian, 2026-12-23,
+/// #282). The UI is for quick checks, not a warehouse, and Parquet decodes to
+/// several times its size. The CLI and Python keep the larger
+/// [`ledge_rs_tables::MAX_INPUT`], since they use the caller's own memory.
+pub(crate) const MAX_INPUT: u64 = 32 * 1024 * 1024;
 
 /// SQL table name for a path: `sales/2024/q1.parquet` -> `sales_2024_q1`.
 pub(crate) fn table_name(path: &str) -> String {
