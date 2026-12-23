@@ -19,7 +19,7 @@ The diff is a **multiset difference**. A row that appears twice in the old versi
 2. Count the new version's rows by their encoding. Walk the old version in file order: a row with a remaining count uses one up, any other row is **removed**. Then do the same the other way round for **added** rows.
 3. Take those rows out of the original batches (`take`), so the result keeps the column types.
 
-The cost is linear in rows. Memory is about the two tables plus their row encodings. Each version is capped at **256 MiB** of file size (`MAX_INPUT`, the limit the UI already used).
+The cost is linear in rows. Memory is about the two tables plus their row encodings. Each version is capped at **256 MiB** of file size (`MAX_INPUT`) for the CLI and Python, which use the caller's own memory. The UI, on the shared server, allows 32 MiB for both versions together (#282).
 
 The UI previously did this with SQL: numbered duplicates, then `EXCEPT`, in DataFusion. The new version produces the same multiset without an engine. DataFusion stays in the UI for the SQL page only.
 

@@ -2,8 +2,8 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
-use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::Extension;
 use axum::extract::{Path, Query, State};
@@ -32,6 +32,45 @@ const DIR_PAGE: usize = 200;
 const LAST_CHANGE_DEPTH: usize = 50;
 /// Versions listed next to a file.
 const VERSION_ROWS: usize = 12;
+/// Bytes previewed from the start of a file that isn't a table (#282).
+const PREVIEW_BYTES: u64 = 64 * 1024;
+
+// Diff bounds (#282, agreed with Gian 2026-12-23): a page of diffs costs at
+// most a few seconds of CPU and a few MB of HTML, whatever the files.
+/// Time one text diff may take before it approximates.
+const FILE_DIFF_TIME: Duration = Duration::from_secs(2);
+/// Time all diffs of one page may take; files past it are listed only.
+const PAGE_DIFF_TIME: Duration = Duration::from_secs(10);
+/// Lines rendered per text diff.
+const FILE_DIFF_LINES: usize = 2_000;
+/// Lines rendered per page of text diffs.
+const PAGE_DIFF_LINES: usize = 10_000;
+
+fn cpus() -> usize {
+    std::thread::available_parallelism().map_or(2, std::num::NonZeroUsize::get)
+}
+
+/// Diffs computed at once in this process. They run on blocking threads, so
+/// they never hold up the async workers that serve other requests (#282).
+static DIFF_SLOTS: LazyLock<tokio::sync::Semaphore> =
+    LazyLock::new(|| tokio::sync::Semaphore::new(cpus().max(2)));
+
+/// SQL queries run at once in this process. `DataFusion` runs on the async
+/// workers, so half of them at most (#282).
+#[cfg(feature = "sql")]
+static SQL_SLOTS: LazyLock<tokio::sync::Semaphore> =
+    LazyLock::new(|| tokio::sync::Semaphore::new((cpus() / 2).max(1)));
+
+/// Run `f` (a diff) on a blocking thread, at most [`DIFF_SLOTS`] at a time.
+async fn diff_work<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    let _slot = DIFF_SLOTS
+        .acquire()
+        .await
+        .expect("the semaphore is never closed");
+    tokio::task::spawn_blocking(f)
+        .await
+        .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))
+}
 
 // ---- helpers -------------------------------------------------------------------
 
@@ -1161,12 +1200,23 @@ pub(crate) async fn tree(
         .await)
 }
 
-/// A file that can't be queried: text, or a note for binary files.
-fn preview(bytes: &Bytes) -> Html {
-    if let Some(t) = diff::as_text(bytes) {
-        html! { pre.file { (t) } }
+/// A file that can't be queried: its text (`bytes` may be only the start of
+/// a `total`-byte file), or a note for binary files.
+fn preview(bytes: &Bytes, total: u64) -> Html {
+    let partial = (bytes.len() as u64) < total;
+    let text = if partial {
+        diff::as_text_prefix(bytes)
     } else {
-        html! { div.empty { "Binary file (" (size(bytes.len() as u64)) "). Use Download." } }
+        diff::as_text(bytes)
+    };
+    let Some(t) = text else {
+        return html! { div.empty { "Binary file (" (size(total)) "). Use Download." } };
+    };
+    html! {
+        pre.file { (t) }
+        @if partial {
+            div.empty { "Showing the first " (size(bytes.len() as u64)) " of " (size(total)) ". Use Download for the rest." }
+        }
     }
 }
 
@@ -1221,11 +1271,18 @@ pub(crate) async fn blob(
             (query_box(&ui.repo_url(&name, "/blob"), &[("ref", &reference), ("path", &path)], &query, &hint))
             (result_panel(result.as_ref()))
         }
-    } else if entry.size > sql::MAX_INPUT {
-        html! { div.panel { div.empty { "Too large to preview (" (size(entry.size)) "). Use Download." } } }
     } else {
-        let bytes = r.get(&reference, &path).await?.unwrap_or_default();
-        html! { div.panel { (preview(&bytes)) } }
+        // Only the start of a large file is read (#282).
+        let bytes = if entry.size > PREVIEW_BYTES {
+            let start = ledge_rs_core::ByteRange::Bounded {
+                start: 0,
+                end: PREVIEW_BYTES,
+            };
+            r.get_range(&reference, &path, start).await?
+        } else {
+            r.get(&reference, &path).await?
+        };
+        html! { div.panel { (preview(&bytes.unwrap_or_default(), entry.size)) } }
     };
     let crumbs = path_crumbs(&ui, &name, &reference, &path);
     let uq = user_q.as_deref();
@@ -1735,10 +1792,11 @@ fn kind(c: &Change) -> &'static str {
     }
 }
 
-/// The contents of one side of a change, for its diff. A side that doesn't
-/// exist (added or removed file) or is too large to diff is empty. A storage
-/// error is an error: it must never render as an empty file, which would show
-/// a made-up "every line deleted" diff (#190).
+/// The contents of one side of a change, for its diff (the caller has
+/// checked its size with [`diff_plan`]). A side that doesn't exist (added or
+/// removed file) is empty. A storage error is an error: it must never render
+/// as an empty file, which would show a made-up "every line deleted" diff
+/// (#190).
 async fn fetch(
     repo: &dyn Repo,
     reference: Option<&str>,
@@ -1746,11 +1804,45 @@ async fn fetch(
     e: Option<&Entry>,
 ) -> ledge_rs_core::Result<Bytes> {
     match (reference, e) {
-        (Some(r), Some(e)) if e.size <= sql::MAX_INPUT => Ok(repo
+        (Some(r), Some(_)) => Ok(repo
             .get(r, path)
             .await?
             .ok_or_else(|| ledge_rs_core::Error::NotFound(format!("{path} at {r}")))?),
         _ => Ok(Bytes::new()),
+    }
+}
+
+/// How a change is diffed, decided from the entry sizes before anything is
+/// read (#282).
+#[derive(Clone, Copy)]
+enum Plan {
+    /// A table whose versions together fit [`sql::MAX_INPUT`]: a row diff,
+    /// or a text diff if the rows can't be compared and the text is small.
+    Table(ledge_rs_tables::Format),
+    /// Text of at most [`diff::MAX_TEXT`] per side.
+    Text,
+}
+
+/// The plan for `c`, or the note shown instead of a diff, without reading
+/// any data.
+fn diff_plan(c: &Change) -> Result<Plan, Html> {
+    let old = c.left.as_ref().map_or(0, |e| e.size);
+    let new = c.right.as_ref().map_or(0, |e| e.size);
+    if let Some(f) = sql::format_of(&c.path) {
+        if old + new <= sql::MAX_INPUT {
+            return Ok(Plan::Table(f));
+        }
+        return Err(html! { div.empty {
+            "This table is too large to diff in the UI (" (size(old)) " → " (size(new))
+            "; the UI reads at most " (size(sql::MAX_INPUT)) " per request). Compare its rows with "
+            code { "ledge diff --rows" } " or " code { "diff_rows" } " in Python."
+        } });
+    }
+    let max = diff::MAX_TEXT as u64;
+    if old <= max && new <= max {
+        Ok(Plan::Text)
+    } else {
+        Err(html! { div.empty { "Binary or large file: " (size(old)) " → " (size(new)) } })
     }
 }
 
@@ -1789,10 +1881,34 @@ async fn render_changes(
 ) -> ledge_rs_core::Result<Diffs> {
     let mut diffs = Vec::new();
     let (mut plus, mut minus) = (0, 0);
+    let page_deadline = Instant::now() + PAGE_DIFF_TIME;
+    let mut lines_left = PAGE_DIFF_LINES;
     for c in changes.iter().take(MAX_DIFFED_FILES) {
-        let old = fetch(repo, base, &c.path, c.left.as_ref()).await?;
-        let new = fetch(repo, Some(head), &c.path, c.right.as_ref()).await?;
-        let (content, stats, rows) = file_diff(&c.path, c, &old, &new);
+        let (content, stats, rows) = match diff_plan(c) {
+            Err(note) => (note, (0, 0), false),
+            Ok(_) if Instant::now() >= page_deadline => (
+                html! { div.empty {
+                    "Not diffed: this page's diffs took " (PAGE_DIFF_TIME.as_secs())
+                    " seconds already. View the file, or compare fewer files."
+                } },
+                (0, 0),
+                false,
+            ),
+            Ok(plan) => {
+                let old = fetch(repo, base, &c.path, c.left.as_ref()).await?;
+                let new = fetch(repo, Some(head), &c.path, c.right.as_ref()).await?;
+                let deadline = (Instant::now() + FILE_DIFF_TIME).min(page_deadline);
+                let max_lines = FILE_DIFF_LINES.min(lines_left);
+                let path = c.path.clone();
+                let sides = (c.left.is_some(), c.right.is_some());
+                let d = diff_work(move || {
+                    file_diff(&path, plan, sides, &old, &new, deadline, max_lines)
+                })
+                .await;
+                lines_left = lines_left.saturating_sub(d.lines);
+                (d.html, d.stats, d.rows)
+            }
+        };
         plus += stats.0;
         minus += stats.1;
         diffs.push(FileDiff {
@@ -1897,24 +2013,60 @@ fn changes_nav(changes: &[Change], stats: &HashMap<&str, (usize, usize)>) -> Htm
 
 /// One file's diff: row-level for tables, unified for text, a summary
 /// otherwise. Returns (markup, (added, removed)).
-fn file_diff(path: &str, c: &Change, old: &Bytes, new: &Bytes) -> (Html, (usize, usize), bool) {
-    if let Some(f) = sql::format_of(path) {
-        let old_side = c.left.as_ref().map(|_| old.clone());
-        let new_side = c.right.as_ref().map(|_| new.clone());
+/// One file's diff, as computed by [`file_diff`].
+struct DiffOut {
+    html: Html,
+    /// Rows or lines added and removed.
+    stats: (usize, usize),
+    /// A row-level (table) diff.
+    rows: bool,
+    /// Text lines rendered.
+    lines: usize,
+}
+
+/// Diff the two versions of `path` (`sides`: which exist) as `plan` says.
+/// CPU-bound: run it with [`diff_work`]. A text diff stops looking for the
+/// shortest diff at `deadline`, and renders at most `max_lines` lines.
+fn file_diff(
+    path: &str,
+    plan: Plan,
+    sides: (bool, bool),
+    old: &Bytes,
+    new: &Bytes,
+    deadline: Instant,
+    max_lines: usize,
+) -> DiffOut {
+    if let Plan::Table(f) = plan {
+        let old_side = sides.0.then(|| old.clone());
+        let new_side = sides.1.then(|| new.clone());
         // Not comparable as tables (e.g. changed columns): fall back to text.
         if let Ok(d) = ledge_rs_tables::diff_bytes(path, f, old_side, new_side)
             && let Ok(m) = row_diff_table(&d)
         {
-            return (m, (d.added.num_rows(), d.removed.num_rows()), true);
+            return DiffOut {
+                html: m,
+                stats: (d.added.num_rows(), d.removed.num_rows()),
+                rows: true,
+                lines: 0,
+            };
         }
     }
     match (diff::as_text(old), diff::as_text(new)) {
-        (Some(o), Some(n)) => (diff::unified(o, n), diff::stats(o, n), false),
-        _ => (
-            html! { div.empty { "Binary or large file: " (size(old.len() as u64)) " → " (size(new.len() as u64)) } },
-            (0, 0),
-            false,
-        ),
+        (Some(o), Some(n)) => {
+            let u = diff::unified(o, n, deadline, max_lines);
+            DiffOut {
+                html: u.html,
+                stats: (u.plus, u.minus),
+                rows: false,
+                lines: u.lines,
+            }
+        }
+        _ => DiffOut {
+            html: html! { div.empty { "Binary or large file: " (size(old.len() as u64)) " → " (size(new.len() as u64)) } },
+            stats: (0, 0),
+            rows: false,
+            lines: 0,
+        },
     }
 }
 
@@ -2232,6 +2384,7 @@ impl Catalog<'_> {
 /// Run `query`, loading only the tables referenced in its SQL AST, and return
 /// `(result, loaded_file_paths)`. `None` result if `query` is blank.
 #[cfg_attr(not(feature = "sql"), allow(clippy::unused_async))]
+#[allow(clippy::too_many_lines)] // one resolution step per table reference
 async fn run_sql(
     repo: &dyn Repo,
     reference: &str,
@@ -2249,6 +2402,12 @@ async fn run_sql(
             Err(e) => return (Some(Err(e)), Vec::new()),
         };
 
+        // A few queries at a time: they read up to `sql::MAX_INPUT` each and
+        // run on the async workers (#282).
+        let _slot = SQL_SLOTS
+            .acquire()
+            .await
+            .expect("the semaphore is never closed");
         let mut inputs = Vec::new();
         let mut loaded_paths = Vec::new();
         let mut registered = std::collections::HashSet::new();
@@ -2313,7 +2472,9 @@ async fn run_sql(
             if total > sql::MAX_INPUT {
                 return (
                     Some(Err(format!(
-                        "the tables in this query exceed {} in total",
+                        "the tables in this query are over {} in total, the most the UI reads \
+                         for one query; query larger files from Python (ledgers, or ledge:// \
+                         paths with DuckDB or Polars)",
                         size(sql::MAX_INPUT)
                     ))),
                     Vec::new(),
@@ -2579,6 +2740,99 @@ mod tests {
         assert!(html.contains("rows (multiset)"));
         assert!(html.contains("<details class=\"panel commits\">"));
         assert!(html.contains("/compare?base=run-2&amp;head=main"), "swap");
+    }
+
+    /// Lines from a small alphabet in random order: Myers' worst case, where
+    /// an unbounded line diff takes seconds (#282).
+    fn churn(lines: usize, seed: u64) -> String {
+        let mut x = seed;
+        (0..lines).fold(String::new(), |mut s, _| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let _ = writeln!(s, "{}", x % 4);
+            s
+        })
+    }
+
+    /// A CSV of about `bytes` bytes.
+    fn big_csv(bytes: usize, offset: usize) -> Bytes {
+        let mut s = String::from("n\n");
+        let mut i = offset;
+        while s.len() < bytes {
+            let _ = writeln!(s, "{i:09}");
+            i += 1;
+        }
+        Bytes::from(s)
+    }
+
+    /// #282: diffs and queries in the UI are bounded. A rewritten text file
+    /// is diffed once, within a deadline, and only part of it is rendered;
+    /// tables over the UI's 32 MiB limit are neither diffed nor queried;
+    /// a large text file previews its start without being read in full.
+    #[tokio::test]
+    async fn diffs_and_queries_are_bounded() {
+        use ledge_rs_core::Catalog;
+        use object_store::memory::InMemory;
+        let catalog = Catalog::new(Arc::new(InMemory::new()), "");
+        let repo = catalog.create("lake", "main").await.unwrap();
+        repo.set_protected_branches(vec![]).await.unwrap();
+        let meta = std::collections::BTreeMap::new;
+        repo.put("main", "log.txt", Bytes::from(churn(200_000, 1)))
+            .await
+            .unwrap();
+        repo.put("main", "big/a.csv", big_csv(17 << 20, 0))
+            .await
+            .unwrap();
+        repo.commit("main", "v1", meta()).await.unwrap();
+        repo.create_branch("dev", "main").await.unwrap();
+        repo.put("dev", "log.txt", Bytes::from(churn(200_000, 2)))
+            .await
+            .unwrap();
+        repo.put("dev", "big/a.csv", big_csv(17 << 20, 7))
+            .await
+            .unwrap();
+        repo.put("dev", "big/b.csv", big_csv(17 << 20, 0))
+            .await
+            .unwrap();
+        let mut text = churn(1_500_000, 3);
+        text.insert_str(0, "first line\n");
+        repo.put("dev", "notes.txt", Bytes::from(text))
+            .await
+            .unwrap();
+        repo.commit("dev", "v2", meta()).await.unwrap();
+        let app = crate::router(Arc::new(catalog), "/ui");
+
+        let started = std::time::Instant::now();
+        let (status, _, html) = get(&app, "/r/lake/compare?base=main&head=dev").await;
+        assert_eq!(status, 200);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "{:?}",
+            started.elapsed()
+        );
+        // the text diff is cut short, and the page stays small
+        assert!(html.contains("Diff truncated"), "truncation note");
+        assert!(html.len() < 2 << 20, "{} bytes of HTML", html.len());
+        // a.csv: 34 MiB together, over the UI's limit, so not diffed
+        assert!(html.contains("too large to diff in the UI"), "table limit");
+        assert!(html.contains("ledge diff --rows"));
+        // b.csv alone (17 MiB, added) is diffed as rows
+        assert!(html.contains("rows (multiset)"));
+
+        // a query over both tables (34 MiB) is refused, naming the limit
+        let q = enc("SELECT count(*) FROM big_a JOIN big_b ON big_a.n = big_b.n");
+        let (status, _, html) = get(&app, &format!("/r/lake/sql?ref=dev&q={q}")).await;
+        assert_eq!(status, 200);
+        if cfg!(feature = "sql") {
+            assert!(html.contains("32.0 MiB"), "the limit in the error");
+        }
+
+        // a 3 MiB text file previews its first lines
+        let (status, _, html) = get(&app, "/r/lake/blob?ref=dev&path=notes.txt").await;
+        assert_eq!(status, 200);
+        assert!(html.contains("first line"), "preview");
+        assert!(html.contains("Showing the first"), "preview note");
     }
 
     /// #97 PR 5: the Overview shows how each branch relates to the default
