@@ -1914,6 +1914,7 @@ pub(crate) async fn gc(
         "data_deleted": rep.data_deleted, "data_bytes_deleted": rep.data_bytes_deleted,
         "data_kept_young": rep.data_kept_young, "tokens_deleted": rep.tokens_deleted,
         "records_deleted": rep.records_deleted, "leaves_scanned": rep.leaves_scanned, "rescans": rep.rescans,
+        "commits_retired": rep.commits_retired,
     })))
 }
 

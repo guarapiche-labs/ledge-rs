@@ -87,6 +87,8 @@ struct StdErrors {
     already_exists: Py<PyType>,
     invalid_argument: Py<PyType>,
     permission_denied: Py<PyType>,
+    /// A subclass of `NotFoundError`, so existing handlers still catch it.
+    commit_collected: Py<PyType>,
 }
 
 static STD_ERRORS: PyOnceLock<StdErrors> = PyOnceLock::new();
@@ -105,12 +107,29 @@ fn std_errors(py: Python<'_>) -> PyResult<&'static StdErrors> {
                 .cast_into::<PyType>()?
                 .unbind())
         };
+        let not_found = make(
+            "NotFoundError",
+            "Repository, branch, ref or path not found. Also a FileNotFoundError.",
+            py.get_type::<PyFileNotFoundError>(),
+        )?;
+        let commit_collected = {
+            let bases = PyTuple::new(py, [not_found.bind(py).clone()])?;
+            let ns = PyDict::new(py);
+            ns.set_item("__module__", "ledgers")?;
+            ns.set_item(
+                "__doc__",
+                "The commit was garbage-collected: some of its data was deleted, so it can't \
+                 be read in full or used for a branch, tag, reset or merge. A NotFoundError.",
+            )?;
+            py.import("builtins")?
+                .getattr("type")?
+                .call1(("CommitCollectedError", bases, ns))?
+                .cast_into::<PyType>()?
+                .unbind()
+        };
         Ok(StdErrors {
-            not_found: make(
-                "NotFoundError",
-                "Repository, branch, ref or path not found. Also a FileNotFoundError.",
-                py.get_type::<PyFileNotFoundError>(),
-            )?,
+            not_found,
+            commit_collected,
             already_exists: make(
                 "AlreadyExistsError",
                 "Repository, branch or tag already exists. Also a FileExistsError.",
@@ -157,6 +176,7 @@ fn to_py(e: core::Error) -> PyErr {
         core::Error::BranchProtected(_) => BranchProtectedError::new_err(msg),
         core::Error::Unauthenticated(_) => AuthenticationError::new_err(msg),
         core::Error::Forbidden(_) => std_error(|t| &t.permission_denied, msg),
+        core::Error::CommitCollected(_) => std_error(|t| &t.commit_collected, msg),
         _ => LedgeError::new_err(msg),
     }
 }
@@ -972,6 +992,7 @@ impl Repository {
         d.set_item("data_kept_young", r.data_kept_young)?;
         d.set_item("tokens_deleted", r.tokens_deleted)?;
         d.set_item("records_deleted", r.records_deleted)?;
+        d.set_item("commits_retired", r.commits_retired)?;
         Ok(d)
     }
 
@@ -1433,6 +1454,7 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
         ("AlreadyExistsError", &std.already_exists),
         ("InvalidArgumentError", &std.invalid_argument),
         ("PermissionDeniedError", &std.permission_denied),
+        ("CommitCollectedError", &std.commit_collected),
     ] {
         m.add(name, ty.clone_ref(py))?;
     }
