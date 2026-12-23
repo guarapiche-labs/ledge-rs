@@ -267,10 +267,15 @@ jobs:
           install_args: helm oras
       - name: Push Helm chart (tags only)
         if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+          OWNER: ${{ github.repository_owner }}
+        # Retries the push and checks the tag resolves: GHCR can answer 404
+        # right after a push (#296).
         run: |
-          helm registry login ghcr.io -u "${{ github.actor }}" -p "${{ github.token }}"
-          helm package deploy/helm/ledge --version "${GITHUB_REF_NAME#v}" --app-version "${GITHUB_REF_NAME#v}"
-          helm push ledge-*.tgz "oci://ghcr.io/${{ github.repository_owner }}/charts"
+          printf '%s' "$TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
+          deploy/helm/push-chart.sh deploy/helm/ledge "${GITHUB_REF_NAME#v}" "oci://ghcr.io/$OWNER/charts"
       # Artifact Hub reads repository metadata (the verified-publisher ID) from the
       # chart's own registry repository, under the tag `artifacthub.io` with its
       # media types (Artifact Hub docs: Helm charts repositories, OCI support).
