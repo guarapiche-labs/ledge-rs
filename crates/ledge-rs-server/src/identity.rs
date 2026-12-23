@@ -106,9 +106,13 @@ impl Authenticator {
     }
 
     /// [`Authenticator::authenticate`] for a request from client `ip`, under
-    /// the limits: a client with too many recent failures is refused before
-    /// its credentials are checked (no storage read, no Argon2), failures
-    /// are counted, and the principal is rate-limited.
+    /// the limits: failures are counted per address (per /64 for IPv6), and
+    /// the principal is rate-limited. A client with too many recent failures
+    /// gets only the cheap checks (#283): an access key verified in the last
+    /// minute, or a token signed by a key already fetched. Anything that
+    /// would need Argon2, a storage read or a request to the issuer is refused
+    /// with `429`. So bogus credentials can't make the server work, and one
+    /// failing client doesn't lock out every client behind the same address.
     pub async fn authenticate_from(
         &self,
         authorization: Option<&str>,
@@ -119,13 +123,18 @@ impl Authenticator {
         };
         // Requests without credentials are cheap (no lookup), so they are
         // neither refused nor counted here.
-        if authorization.is_some() {
-            limits.check_failures(ip)?;
+        if authorization.is_none() {
+            return self.authenticate(authorization).await;
         }
-        let p = match self.authenticate(authorization).await {
-            Ok(p) => p,
+        let wait = limits.failure_wait(ip);
+        let p = match self.authenticate_with(authorization, wait.is_some()).await {
+            Ok(Some(p)) => p,
+            Ok(None) => {
+                let wait = wait.unwrap_or_default();
+                return Err(limits.refuse_failures(ip, wait));
+            }
             Err(e) => {
-                if authorization.is_some() && e.status == StatusCode::UNAUTHORIZED {
+                if e.status == StatusCode::UNAUTHORIZED {
                     limits.record_failure(ip);
                 }
                 return Err(e);
@@ -146,7 +155,9 @@ impl Authenticator {
         self.cache().retain(|(id, _), _| !ids.contains(id));
     }
 
-    async fn basic(&self, b64: &str) -> Result<Principal, ApiError> {
+    /// Check access-key credentials. With `cheap`, only the cache is
+    /// consulted: `Ok(None)` if the key would need verifying.
+    async fn basic(&self, b64: &str, cheap: bool) -> Result<Option<Principal>, ApiError> {
         let raw = base64::engine::general_purpose::STANDARD
             .decode(b64.trim())
             .map_err(|_| ApiError::unauthenticated("malformed basic credentials"))?;
@@ -160,7 +171,10 @@ impl Authenticator {
         if let Some((at, p)) = self.cache().get(&cache_key).cloned()
             && at.elapsed() < KEY_CACHE_TTL
         {
-            return Ok(p);
+            return Ok(Some(p));
+        }
+        if cheap {
+            return Ok(None);
         }
         let sp = self
             .principals
@@ -179,34 +193,53 @@ impl Authenticator {
             cache.clear();
         }
         cache.insert(cache_key, (Instant::now(), p.clone()));
-        Ok(p)
+        Ok(Some(p))
     }
 
-    async fn bearer(&self, token: &str) -> Result<Principal, ApiError> {
+    /// Check a bearer token. With `cheap`, only keys already fetched are
+    /// used: `Ok(None)` if the token's key would need fetching.
+    async fn bearer(&self, token: &str, cheap: bool) -> Result<Option<Principal>, ApiError> {
         let oidc = self.oidc.as_ref().ok_or_else(|| {
             ApiError::unauthenticated("bearer tokens are not enabled (no OIDC issuer configured)")
         })?;
-        let id = oidc
-            .validate(token)
-            .await
-            .map_err(ApiError::unauthenticated)?;
-        Ok(Principal {
+        let id = if cheap {
+            oidc.validate_cached(token).await
+        } else {
+            oidc.validate(token).await.map(Some)
+        };
+        let Some(id) = id.map_err(ApiError::unauthenticated)? else {
+            return Ok(None);
+        };
+        Ok(Some(Principal {
             admin: self.admins.contains(&id.name),
             name: id.name,
             kind: "oidc",
             groups: id.groups,
             request_id: None,
-        })
+        }))
     }
 
     /// Authenticate an `Authorization` header value.
     pub async fn authenticate(&self, authorization: Option<&str>) -> Result<Principal, ApiError> {
+        self.authenticate_with(authorization, false)
+            .await?
+            .ok_or_else(|| ApiError::unauthenticated("credentials could not be checked"))
+    }
+
+    /// Authenticate, with only the cheap checks if `cheap` (see
+    /// [`Authenticator::authenticate_from`]): `Ok(None)` if the credentials
+    /// would need expensive work.
+    async fn authenticate_with(
+        &self,
+        authorization: Option<&str>,
+        cheap: bool,
+    ) -> Result<Option<Principal>, ApiError> {
         let value = authorization
             .ok_or_else(|| ApiError::unauthenticated("missing Authorization header"))?;
         if let Some(t) = value.strip_prefix("Bearer ") {
-            self.bearer(t.trim()).await
+            self.bearer(t.trim(), cheap).await
         } else if let Some(b) = value.strip_prefix("Basic ") {
-            self.basic(b).await
+            self.basic(b, cheap).await
         } else {
             Err(ApiError::unauthenticated(
                 "unsupported Authorization scheme (use Bearer or Basic)",

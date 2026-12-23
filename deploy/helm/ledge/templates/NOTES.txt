@@ -11,3 +11,7 @@ WARNING: auth.mode=none — every caller is an admin. Local development only.
 
 WARNING: integrity.existingSecret is not set — the authoritative _ledge/audit/ storage audit sink is OFF (only stdout ledge::audit is active, and ledge_audit_storage_enabled=0). Set integrity.existingSecret to enable MAC-chained audit batches inside the bucket.
 {{- end }}
+{{- if and .Values.ingress.enabled (ne .Values.auth.mode "none") (not .Values.audit.trustedProxies) (gt (int .Values.limits.authFailuresPerMinute) 0) }}
+
+WARNING: ingress.enabled is true but audit.trustedProxies is empty. Every request then seems to come from the ingress controller, so the audit log can't name clients, and limits.authFailuresPerMinute counts all clients' failed logins together: past the limit, only keys and tokens verified in the last minute are accepted. Set audit.trustedProxies to the ingress controller's addresses (docs/deploying.md, "Request limits").
+{{- end }}
