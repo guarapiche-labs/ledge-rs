@@ -117,7 +117,7 @@ jobs:
           [ -n "$pr" ] || { echo "not from a pull request: leaving the status alone"; exit 0; }
           approver="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr/reviews" --paginate \
             -q '.[] | select(.state == "APPROVED") | .user.login' \
-            | while read -r u; do [[ ",$APPROVERS," == *",$u,"* ]] && echo "$u"; done | tail -1)"
+            | while read -r u; do [[ ",$APPROVERS," == *",$u,"* ]] && echo "$u"; done | tail -n 1)"
           if [ -z "$approver" ]; then
             merger="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" -q '.merged_by.login // empty')"
             if [ -n "$merger" ] && [[ ",$APPROVERS," == *",$merger,"* ]]; then
