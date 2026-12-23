@@ -250,6 +250,23 @@ impl Oidc {
 
     /// Validate `token`; returns the principal name and groups.
     pub async fn validate(&self, token: &str) -> Result<OidcIdentity, String> {
+        self.validate_with(token, true)
+            .await?
+            .ok_or_else(|| "unknown signing key".into())
+    }
+
+    /// Like [`Oidc::validate`], but only with keys already fetched: never
+    /// a request to the issuer. `Ok(None)` if the token's key isn't known
+    /// yet, so checking it would need a fetch (#283).
+    pub async fn validate_cached(&self, token: &str) -> Result<Option<OidcIdentity>, String> {
+        self.validate_with(token, false).await
+    }
+
+    async fn validate_with(
+        &self,
+        token: &str,
+        fetch: bool,
+    ) -> Result<Option<OidcIdentity>, String> {
         let header =
             jsonwebtoken::decode_header(token).map_err(|e| format!("malformed token: {e}"))?;
         if !asymmetric(header.alg) {
@@ -265,10 +282,18 @@ impl Oidc {
         if !self.cfg.issuers.iter().any(|i| i == iss) {
             return Err(format!("issuer {iss} is not trusted"));
         }
-        let (key, key_alg) = self
-            .key(iss, &kid)
-            .await
-            .ok_or_else(|| format!("unknown signing key {kid} for {iss}"))?;
+        let key = if fetch {
+            self.key(iss, &kid).await
+        } else {
+            self.cached(iss, &kid).await
+        };
+        let Some((key, key_alg)) = key else {
+            return if fetch {
+                Err(format!("unknown signing key {kid} for {iss}"))
+            } else {
+                Ok(None)
+            };
+        };
         if key_alg.is_some_and(|a| a != header.alg) {
             return Err("token algorithm does not match its key".into());
         }
@@ -291,10 +316,10 @@ impl Oidc {
         } else {
             groups_from(data.claims.get(&self.cfg.groups_claim))
         };
-        Ok(OidcIdentity {
+        Ok(Some(OidcIdentity {
             name: name.to_owned(),
             groups,
-        })
+        }))
     }
 }
 
