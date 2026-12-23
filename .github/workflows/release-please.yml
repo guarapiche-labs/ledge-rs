@@ -41,11 +41,14 @@ jobs:
       # `git push`: GitHub signs it (Verified), which main's
       # required_signatures needs, and the DCO sign-off goes in the body
       # (#213, as in adr-accept.yml). The base64 Cargo.lock (~170 KB) is
-      # over the 128 KiB limit for one argument, so jq reads it from a file.
+      # over the 128 KiB limit for one argument, so jq reads files from disk.
+      # The OpenAPI snapshot's info.version is the crate version, and its test
+      # (crates/ledge-rs-server/tests/openapi.rs) fails on a stale one, so the
+      # new version goes into its one "version" line too (#260).
       # `fromJSON('')` is an invalid template, and GitHub evaluated this step's
       # env even with the step skipped. Without a release PR, `pr` is empty, so
       # both uses are guarded; otherwise every run without a PR fails (#257).
-      - name: Refresh Cargo.lock on the release PR
+      - name: Refresh Cargo.lock and the OpenAPI version on the release PR
         if: ${{ steps.rp.outputs.pr }}
         env:
           GH_TOKEN: ${{ github.token }}
@@ -53,21 +56,31 @@ jobs:
           SIGNOFF: "github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
         run: |
           cargo update --workspace
-          if git diff --quiet Cargo.lock; then
-            echo "Cargo.lock is up to date"
+          python3 tools/release/openapi_version.py docs/api/openapi.json Cargo.toml
+          changed=()
+          for f in Cargo.lock docs/api/openapi.json; do
+            git diff --quiet -- "$f" || changed+=("$f")
+          done
+          if [ ${#changed[@]} -eq 0 ]; then
+            echo "Cargo.lock and the OpenAPI version are up to date"
             exit 0
           fi
-          base64 -w0 Cargo.lock > "$RUNNER_TEMP/lock.b64"
+          : > "$RUNNER_TEMP/additions.jsonl"
+          for f in "${changed[@]}"; do
+            base64 -w0 "$f" > "$RUNNER_TEMP/file.b64"
+            jq -nc --arg path "$f" --rawfile contents "$RUNNER_TEMP/file.b64" \
+              '{path: $path, contents: $contents}' >> "$RUNNER_TEMP/additions.jsonl"
+          done
           jq -n \
             --arg repo "$GITHUB_REPOSITORY" --arg branch "$BRANCH" \
             --arg head "$(git rev-parse HEAD)" --arg body "Signed-off-by: $SIGNOFF" \
-            --rawfile contents "$RUNNER_TEMP/lock.b64" \
+            --slurpfile additions "$RUNNER_TEMP/additions.jsonl" \
             '{query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid url } } }",
               variables: {input: {
                 branch: {repositoryNameWithOwner: $repo, branchName: $branch},
                 expectedHeadOid: $head,
-                message: {headline: "chore: refresh Cargo.lock for the release", body: $body},
-                fileChanges: {additions: [{path: "Cargo.lock", contents: $contents}]}}}}' \
+                message: {headline: "chore: refresh Cargo.lock and the OpenAPI version for the release", body: $body},
+                fileChanges: {additions: $additions}}}}' \
             > "$RUNNER_TEMP/commit.json"
           gh api graphql --input "$RUNNER_TEMP/commit.json" \
             --jq '.data.createCommitOnBranch.commit.url'
