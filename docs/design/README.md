@@ -21,3 +21,4 @@ The **Sources** section is required. It is how ledge-rs shows that its behavior 
 | [0013](0013-cli-login.md) | `ledge login`: OIDC device flow and token cache for the CLI | Draft, for review |
 | [0014](0014-request-limits.md) | Request limits: failed-authentication and per-principal rate limits, body sizes (#45) | Accepted |
 | [0015](0015-wall-lock.md) | The wall lock: agents can't change the clean-room wall without Gian's signed override (#236) | Draft, for review |
+| [0016](0016-collected-commits.md) | Collected commits: no branch from a commit whose data GC deleted (#262) | Draft, for review |
