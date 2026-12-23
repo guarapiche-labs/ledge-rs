@@ -297,6 +297,8 @@ pub struct GcReport {
     pub records_deleted: u64,
     pub leaves_scanned: u64,
     pub rescans: u64,
+    /// Unreachable commits retired because they lost data in this run (design 0016).
+    pub commits_retired: u64,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -479,6 +481,11 @@ impl Modify for ErrorResponses {
                 "409",
                 "Conflict",
                 "`already-exists`, `merge-conflict` (with `paths`), `dirty-branch`, `no-changes` or `nothing-to-merge`",
+            ),
+            (
+                "410",
+                "CommitCollected",
+                "`commit-collected`: the commit was garbage-collected; some of its data was deleted, so it can't be read in full or used for a branch, tag, reset or merge (design 0016)",
             ),
             (
                 "413",

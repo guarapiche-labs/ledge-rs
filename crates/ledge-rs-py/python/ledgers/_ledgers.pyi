@@ -28,6 +28,8 @@ class AuthenticationError(LedgeError):
     """The service rejected the credentials."""
 class PermissionDeniedError(LedgeError, PermissionError):
     """The caller may not do this (admin only). Also a PermissionError."""
+class CommitCollectedError(NotFoundError):
+    """The commit was garbage-collected: some of its data was deleted, so it can't be read in full or used for a branch, tag, reset or merge. A NotFoundError."""
 
 ChangeKind = Literal["added", "removed", "changed"]
 Strategy = Literal["fail", "source-wins", "dest-wins"]
@@ -112,6 +114,7 @@ class GcReport(TypedDict):
     data_kept_young: int
     tokens_deleted: int
     records_deleted: int
+    commits_retired: int
 
 class Rows:
     """Rows of a table, exported through the Arrow `PyCapsule` interface: pass
