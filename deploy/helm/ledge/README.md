@@ -29,6 +29,7 @@ The full guide is [docs/deploying.md](https://github.com/guarapiche-labs/ledge-r
 | `audit.*` | both sinks on | `audit.log` (stdout) and `audit.storage.*` (`flushSeconds: 5`, `sync: false`, `reads: true`, `trustedProxies: []`) |
 | `signing.existingSecret` | | Ed25519 key that signs every commit (recommended) |
 | `cacheMiB` | `128` | Shared cache for tree nodes and commits; keep it below `resources.limits.memory` |
+| `mergeQueue.*` | 256 / 1M paths waiting, 30 s, batches of 32 or 100k paths | Merge queue limits (design 0019); refusals answer `503 concurrent-update` |
 | `replicaCount`, `autoscaling.*`, `podDisruptionBudget.*` | 2, off, `minAvailable: 1` | Replicas are interchangeable |
 | `gc.*`, `fsck.*` | off | CronJobs for garbage collection and integrity checks |
 | `monitoring.serviceMonitor`, `.prometheusRule`, `.dashboard` | off | Prometheus Operator resources and a Grafana dashboard |

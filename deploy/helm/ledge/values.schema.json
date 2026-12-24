@@ -192,6 +192,38 @@
       "minimum": 16,
       "description": "Memory budget (MiB) for cached tree nodes and commits (LEDGE_CACHE_MIB)"
     },
+    "mergeQueue": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Merge queue limits (design 0019)",
+      "properties": {
+        "maxWaiting": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Merges waiting per branch before more are refused (LEDGE_MERGE_QUEUE_MAX_WAITING)"
+        },
+        "maxWaitingPaths": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Changed paths waiting per branch (LEDGE_MERGE_QUEUE_MAX_WAITING_PATHS)"
+        },
+        "maxWaitSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Seconds a merge may wait for its batch (LEDGE_MERGE_QUEUE_MAX_WAIT_SECONDS)"
+        },
+        "batchMaxMerges": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Merges per batch, one compare-and-swap (LEDGE_MERGE_BATCH_MAX_MERGES)"
+        },
+        "batchMaxPaths": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Changed paths per batch (LEDGE_MERGE_BATCH_MAX_PATHS)"
+        }
+      }
+    },
     "extraEnv": {
       "type": "array",
       "items": {

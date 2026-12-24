@@ -53,6 +53,11 @@ spec:
             - {name: LEDGE_AUTH_MODE, value: {{ .Values.auth.mode | quote }}}
             - {name: LEDGE_LOG_FORMAT, value: {{ .Values.logFormat | quote }}}
             - {name: LEDGE_CACHE_MIB, value: {{ .Values.cacheMiB | quote }}}
+            - {name: LEDGE_MERGE_QUEUE_MAX_WAITING, value: {{ .Values.mergeQueue.maxWaiting | quote }}}
+            - {name: LEDGE_MERGE_QUEUE_MAX_WAITING_PATHS, value: {{ .Values.mergeQueue.maxWaitingPaths | int64 | quote }}}
+            - {name: LEDGE_MERGE_QUEUE_MAX_WAIT_SECONDS, value: {{ .Values.mergeQueue.maxWaitSeconds | quote }}}
+            - {name: LEDGE_MERGE_BATCH_MAX_MERGES, value: {{ .Values.mergeQueue.batchMaxMerges | quote }}}
+            - {name: LEDGE_MERGE_BATCH_MAX_PATHS, value: {{ .Values.mergeQueue.batchMaxPaths | int64 | quote }}}
             - {name: LEDGE_AUDIT_LOG, value: {{ .Values.audit.log | quote }}}
             - {name: LEDGE_AUDIT_STORAGE, value: {{ .Values.audit.storage.enabled | quote }}}
             - {name: LEDGE_AUDIT_FLUSH_SECONDS, value: {{ .Values.audit.storage.flushSeconds | quote }}}

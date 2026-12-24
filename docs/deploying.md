@@ -36,6 +36,7 @@ Until the first release, install from a checkout: `helm install ledge deploy/hel
 | `ingress.*` | off | Expose `/api/v1` |
 | `gc.enabled`, `gc.repositories`, `gc.schedule`, `gc.grace` | off | Nightly garbage collection per repository |
 | `fsck.enabled`, `fsck.repositories`, `fsck.schedule`, `fsck.sample` | off | Nightly integrity check per repository (below) |
+| `mergeQueue.*` | 256 merges and 1,000,000 paths waiting per branch, 30 s, batches of 32 merges or 100,000 paths | [Merge queue](#merge-throughput) limits |
 
 ### Workload identity
 Storage credentials should belong to **ledge-server's ServiceAccount only**: storage then only ever sees ledge's identity ([securing the storage](securing-storage.md)). The chart sets this up from `workloadIdentity.*`. It annotates the ServiceAccount it creates (named after the release: `ledge` for a release called `ledge`; `serviceAccount.name` overrides it) and, for Azure, labels ledge-server's pods for the webhook.
@@ -202,8 +203,19 @@ ledge-server exports Prometheus metrics on the `metrics` port (9090, `/metrics`)
 | `ledge_audit_storage_enabled`, `ledge_audit_flush_window_seconds` | | `1` when `_ledge/audit/` MAC-chained batches are active (`0` without `LEDGE_INTEGRITY_KEY`), and the configured crash window (`0` with `sync=true`) |
 | `ledge_audit_batches_written_total`, `ledge_audit_flush_errors_total` | | Storage audit sink writes and errors |
 | `ledge_cache_bytes`, `ledge_cache_max_bytes`, `ledge_cache_entries`, `ledge_cache_hits_total`, `ledge_cache_misses_total` | | The tree-node and commit cache shared by all repositories |
+| `ledge_merge_queue_waiting` | `repo` | Merges waiting to be published, over all branches ([below](#merge-throughput)) |
+| `ledge_merge_batch_size`, `ledge_merge_queue_wait_seconds` | `repo` | Histograms: merges per compare-and-swap, and time from queued to published |
+| `ledge_merge_queue_rejected_total` | `repo`, `reason` (`full`, `paths`, `deadline`) | Merges the queue refused with `503 concurrent-update` |
+| `ledge_ref_cas_retries_total` | `repo`, `op` (`merge`) | Lost compare-and-swaps on a branch, retried |
 
 **Memory.** Tree nodes and commits are cached in one budget for all repositories, `LEDGE_CACHE_MIB` (chart: `cacheMiB`, default 128). Entries are weighed by their size in memory, and the least useful ones are evicted first. Keep the budget well below `resources.limits.memory` (512 Mi by default) and raise both together. A low hit ratio (`ledge_cache_hits_total` against `ledge_cache_misses_total`) under steady load means the budget is too small for the working set.
+
+<a id="merge-throughput"></a>**Merge throughput.** Concurrent merges into one branch wait in a per-branch queue in each replica and are published in batches: one commit per merge, one compare-and-swap per batch ([design 0019](design/0019-merge-queue.md)). On one machine with local disk, a branch took about 460 merges/s in bursts of 50 ([measurements](verification/2026-12-24-merge-queue-local.md)). On an S3-like store, a burst of 50 merges had a p99 of 0.4 s, and 50 merges/s sustained had a p99 of 0.44 s. The limits are flags (chart: `mergeQueue.*`):
+- **`maxWaiting`** and **`maxWaitingPaths`** bound each branch's queue (count, and memory: about 200 bytes per waiting path). A merge past them gets `503 concurrent-update`, and nothing changed.
+- **`maxWaitSeconds`** (30) is how long a merge may wait for its batch. Keep it below your ingress or load balancer's timeout (often 60 s), so callers get the answer rather than a gateway error.
+- **`batchMaxMerges`** and **`batchMaxPaths`** bound one batch; a larger merge is published alone.
+
+`ledge_merge_batch_size` shows the queue at work: it grows with the load. Each replica has its own queue, so with several replicas their batches still race on the compare-and-swap; routing each branch to one replica is planned ([design 0019](design/0019-merge-queue.md), "Several replicas").
 
 With the Prometheus Operator (e.g. kube-prometheus-stack), the chart ships the rest:
 
