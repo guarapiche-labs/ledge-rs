@@ -240,12 +240,24 @@ impl Trees {
     /// Tree access caching nodes in `cache`.
     #[must_use]
     pub fn with_cache(store: Store, cfg: TreeConfig, cache: Cache) -> Self {
+        Self::with_namespace(store, cfg, cache, Cache::namespace())
+    }
+
+    /// Tree access caching nodes in `cache` under namespace `ns`, so a
+    /// `Repository` can keep its nodes and commits in one namespace (#193).
+    pub(crate) fn with_namespace(store: Store, cfg: TreeConfig, cache: Cache, ns: u64) -> Self {
         Self {
             store,
             cfg,
             cache,
-            ns: AtomicU64::new(Cache::namespace()),
+            ns: AtomicU64::new(ns),
         }
+    }
+
+    /// This handle's current namespace in the cache.
+    #[cfg(test)]
+    pub(crate) fn namespace(&self) -> u64 {
+        self.ns.load(Ordering::Relaxed)
     }
 
     /// Chunking parameters in use.
