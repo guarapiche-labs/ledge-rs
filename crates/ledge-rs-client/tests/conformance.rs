@@ -353,6 +353,7 @@ async fn suite(r: Arc<dyn Repo>) {
     assert!(sigs.is_clean() && sigs.commits > 1, "{sigs:?}");
 
     streaming(&*r).await;
+    branch_store(r).await;
 }
 
 /// Streaming reads and writes (#146): a body above the 8 MiB single-PUT
@@ -447,6 +448,91 @@ async fn streaming(r: &dyn Repo) {
         r.get("stream", "up.txt").await.unwrap().unwrap(),
         b("upload")
     );
+}
+
+/// `BranchStore` adapter (#55) behaves identically on embedded and remote backends.
+async fn branch_store(r: Arc<dyn Repo>) {
+    use ledge_rs_core::BranchStore;
+    use object_store::path::Path as ObjPath;
+    use object_store::{MultipartUpload, ObjectStoreExt};
+
+    r.create_branch("adapter", "main").await.unwrap();
+    let rw = BranchStore::writable(r.clone(), "adapter");
+    let p1 = ObjPath::from("dir/one.txt");
+    let p2 = ObjPath::from("dir/two.txt");
+    let p3 = ObjPath::from("dir/three.txt");
+    let mp = ObjPath::from("dir/joined.bin");
+
+    rw.put(&p1, Bytes::from_static(b"0123456789").into())
+        .await
+        .unwrap();
+    rw.copy(&p1, &p2).await.unwrap();
+    rw.rename(&p2, &p3).await.unwrap();
+    assert!(matches!(
+        rw.get(&p2).await,
+        Err(object_store::Error::NotFound { .. })
+    ));
+
+    let mut upload = rw.put_multipart(&mp).await.unwrap();
+    let parts = [
+        upload.put_part(Bytes::from_static(b"aa").into()),
+        upload.put_part(Bytes::from_static(b"bb").into()),
+        upload.put_part(Bytes::from_static(b"cc").into()),
+    ];
+    futures::future::try_join_all(parts).await.unwrap();
+    upload.complete().await.unwrap();
+    assert_eq!(
+        rw.get(&mp).await.unwrap().bytes().await.unwrap().as_ref(),
+        b"aabbcc"
+    );
+
+    let ranges = rw.get_ranges(&p1, &[1..4, 7..10]).await.unwrap();
+    assert_eq!(ranges[0].as_ref(), b"123");
+    assert_eq!(ranges[1].as_ref(), b"789");
+
+    let listed = rw
+        .list_with_delimiter(Some(&ObjPath::from("dir")))
+        .await
+        .unwrap();
+    assert_eq!(
+        listed
+            .objects
+            .iter()
+            .map(|m| m.location.clone())
+            .collect::<Vec<_>>(),
+        vec![mp.clone(), p1.clone(), p3.clone()]
+    );
+
+    let c = r
+        .commit("adapter", "branch store commit", BTreeMap::new(), None)
+        .await
+        .unwrap();
+    let pinned = BranchStore::at_commit(r.clone(), c);
+    assert!(matches!(
+        pinned.put(&p1, Bytes::from_static(b"x").into()).await,
+        Err(object_store::Error::NotSupported { .. })
+    ));
+    let ro = BranchStore::read_only(r.clone(), "adapter");
+    assert_eq!(
+        ro.get(&p1).await.unwrap().bytes().await.unwrap().as_ref(),
+        b"0123456789"
+    );
+    rw.delete(&p3).await.unwrap();
+    assert_eq!(
+        pinned
+            .get(&p3)
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap()
+            .as_ref(),
+        b"0123456789"
+    );
+    assert!(matches!(
+        ro.get(&p3).await,
+        Err(object_store::Error::NotFound { .. })
+    ));
 }
 
 #[tokio::test]
