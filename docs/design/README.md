@@ -24,3 +24,4 @@ The **Sources** section is required. It is how ledge-rs shows that its behavior 
 | [0016](0016-collected-commits.md) | Collected commits: no branch from a commit whose data GC deleted (#262) | Implemented |
 | [0017](0017-expected-head.md) | Expected head for batch commits: no silent overwrite between concurrent writers (#266, F2) | Draft, for review |
 | [0018](0018-combined-commits.md) | Combined commits: report them, count them (#268, F5) | Draft, for review |
+| [0019](0019-merge-queue.md) | Merge queue: many merges into one branch, each its own commit, few compare-and-swaps (#135, F6) | Draft, for review |
