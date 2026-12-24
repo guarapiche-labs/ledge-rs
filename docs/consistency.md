@@ -9,7 +9,7 @@ What ledge-rs guarantees when several writers work on the same repository at onc
 - **No split brain, no stale writers.** There is no leader to fail over. A writer working from an outdated branch state is rejected by the conditional write, and a sequence number on every update means an old state can't be mistaken for the current one (no ABA).
 - **Immutable history.** Commits and tree nodes are content-addressed and never rewritten, so a commit ID names the same content for as long as its data exists (see [garbage collection](#garbage-collection-and-old-commit-ids)).
 - **Merges detect write-write conflicts.** A three-way merge compares whole paths. If both sides changed the same path differently, the merge fails with [`merge-conflict`](errors.md#merge-conflict) and lists the paths, unless you choose a `strategy`. A merge into a branch with uncommitted changes fails with [`dirty-branch`](errors.md#dirty-branch).
-- **The client's automatic retries are safe.** The Rust client (and so Python and the CLI) retries only HTTP 429, which the server returns *before* running the request. It never resends streamed uploads.
+- **The client's automatic retries are safe.** The Rust client (and so Python and the CLI) retries only HTTP 429 (up to three times) and HTTP 503 [`concurrent-update`](errors.md#concurrent-update) (up to twice). The server returns both only when nothing ran or changed. It never resends streamed uploads.
 
 ## Limits today
 
