@@ -6,6 +6,9 @@
 //!   variables (`AWS_ENDPOINT_URL`, `AWS_REGION`, credentials, `AWS_ALLOW_HTTP`).
 //! - Azure Blob Storage / ADLS Gen2: `az://container/prefix` (or `abfss://…`),
 //!   configured with the standard `AZURE_*` variables.
+//! - a `ledge-server`: `https://server/<repo>` (or `http://`), with the
+//!   credentials in `LEDGE_TOKEN`, `LEDGE_TOKEN_FILE` or
+//!   `LEDGE_ACCESS_KEY_ID` + `LEDGE_SECRET_ACCESS_KEY`.
 
 #![forbid(unsafe_code)]
 
@@ -59,7 +62,9 @@ fn stdout_failed(e: &std::io::Error) -> ! {
 #[derive(Debug, Parser)]
 #[command(name = "ledge", version = ledge_rs_core::VERSION, about, propagate_version = true)]
 struct Cli {
-    /// Repository location: a directory, `file:///path`, `s3://bucket/prefix` or `az://container/prefix`.
+    /// Repository location: a directory, `file:///path`, `s3://bucket/prefix`,
+    /// `az://container/prefix`, or `https://server/<repo>` (a ledge-server; not
+    /// for `ledge ui`, which reads storage directly).
     #[arg(long, env = "LEDGE_REPO", global = true, default_value = ".")]
     repo: String,
     /// Machine-readable JSON output.
@@ -263,12 +268,13 @@ enum Cmd {
     },
     /// Serve the web UI for `--repo`: one repository, or a catalog of them
     /// (a directory or bucket prefix with `repos/<name>/`, as ledge-server uses).
+    /// `--repo` must be storage (a path, `s3://`, `az://`), not a server: a
+    /// ledge-server serves the same UI itself, at `https://server/ui`.
     Ui {
         /// Listen address.
         #[arg(long, default_value = "127.0.0.1:8080")]
         listen: std::net::SocketAddr,
     },
-    /// Delete unreferenced data objects and staging tokens (dry run unless --delete).
     /// Check integrity: refs, commits, tree nodes, uncommitted records and
     /// data (design 0007). Exit code 7 if problems are found.
     Fsck {
@@ -279,6 +285,7 @@ enum Cmd {
         #[arg(long, value_name = "RATE")]
         sample: Option<f64>,
     },
+    /// Delete unreferenced data objects and staging tokens (dry run unless --delete).
     Gc {
         /// Keep anything younger than this (`90s`, `30m`, `24h`, `7d`).
         #[arg(long, default_value = "24h", value_parser = parse_duration)]
@@ -651,6 +658,13 @@ fn signing_options(cli: &Cli) -> Result<RepoOptions, Failure> {
 
 #[cfg(feature = "ui")]
 async fn serve_ui(cli: &Cli, listen: std::net::SocketAddr) -> Result<(), Failure> {
+    if cli.repo.starts_with("http://") || cli.repo.starts_with("https://") {
+        return Err(Failure::Other(format!(
+            "`ledge ui` reads storage directly (a path, s3:// or az://); {} is a \
+             ledge-server, which serves the UI itself at /ui",
+            cli.repo
+        )));
+    }
     let (store, prefix) = store_for(&cli.repo)?;
     let opts = RepoOptions {
         committer: cli.committer.clone(),

@@ -146,6 +146,53 @@ fn diff_rows() {
 /// Filesystem operations (design 0006): cp, mv, rm -r, one-level ls.
 /// #150: a lean build (`--no-default-features`) keeps every command, and
 /// the ones it left out say which feature brings them back.
+/// #250: `--help` names every kind of `--repo`, the server URL included, and
+/// `ledge ui` explains that it needs storage, not a server.
+#[test]
+fn help_names_every_repo_kind() {
+    let out = Command::cargo_bin("ledge")
+        .unwrap()
+        .arg("--help")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let help = String::from_utf8(out).unwrap();
+    for kind in [
+        "file:///path",
+        "s3://bucket/prefix",
+        "az://container/prefix",
+        "https://server/<repo>",
+    ] {
+        assert!(help.contains(kind), "{kind} missing from:\n{help}");
+    }
+    // every command has a description (`gc`'s had moved onto `fsck`)
+    let commands = help
+        .split("Commands:\n")
+        .nth(1)
+        .and_then(|s| s.split("\n\n").next())
+        .unwrap();
+    for line in commands.lines() {
+        let mut parts = line.split_whitespace();
+        let name = parts.next().unwrap();
+        assert!(parts.next().is_some(), "`{name}` has no description");
+    }
+    #[cfg(feature = "ui")]
+    {
+        let out = Command::cargo_bin("ledge")
+            .unwrap()
+            .args(["--repo", "https://ledge.example.com/lake", "ui"])
+            .assert()
+            .failure()
+            .get_output()
+            .stderr
+            .clone();
+        let err = String::from_utf8(out).unwrap();
+        assert!(err.contains("serves the UI itself at /ui"), "{err}");
+    }
+}
+
 #[cfg(not(any(feature = "ui", feature = "tables")))]
 #[test]
 fn lean_build_explains_missing_features() {
