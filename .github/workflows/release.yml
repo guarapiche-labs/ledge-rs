@@ -2,9 +2,12 @@
 # the `ledge-rs-py` wheels on PyPI, both through trusted publishing (OIDC; no
 # tokens stored). The image and the chart are published by k8s.yml.
 #
-# Publishing only happens for a tag on a public repository (#25). A manual
-# run (workflow_dispatch) is always a dry run: it packages and verifies the
-# crates and builds every wheel, and publishes nothing.
+# Publishing only happens for a `v*` tag on a public repository (#25): a
+# pushed tag, or a dispatch on the tag. release-please dispatches this
+# workflow on every release tag it creates, since tags made with GITHUB_TOKEN
+# start no `push` runs (#303). A manual run on a branch is a dry run: it
+# packages and verifies the crates and builds every wheel, and publishes
+# nothing. PyPI also waits for approval of the `pypi` environment.
 name: release
 
 on:
@@ -16,7 +19,9 @@ permissions:
   contents: read
 
 env:
-  PUBLISH: ${{ github.event_name == 'push' && !github.event.repository.private }}
+  # A `v*` tag, pushed or dispatched (release-please dispatches this on its
+  # tags, which start no push runs: #303), on the public repository.
+  PUBLISH: ${{ github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && !github.event.repository.private }}
 
 jobs:
   crates:
@@ -98,7 +103,7 @@ jobs:
   pypi:
     name: PyPI
     needs: [wheels, sdist]
-    if: ${{ github.event_name == 'push' && !github.event.repository.private }}
+    if: ${{ github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && !github.event.repository.private }}
     runs-on: ubuntu-latest
     environment: pypi   # the trusted publisher on PyPI names this environment
     permissions:
