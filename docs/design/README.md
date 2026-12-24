@@ -22,3 +22,5 @@ The **Sources** section is required. It is how ledge-rs shows that its behavior 
 | [0014](0014-request-limits.md) | Request limits: failed-authentication and per-principal rate limits, body sizes (#45) | Accepted |
 | [0015](0015-wall-lock.md) | The wall lock: agents can't change the clean-room wall without Gian's signed override (#236) | Draft, for review |
 | [0016](0016-collected-commits.md) | Collected commits: no branch from a commit whose data GC deleted (#262) | Implemented |
+| [0017](0017-expected-head.md) | Expected head for batch commits: no silent overwrite between concurrent writers (#266, F2) | Draft, for review |
+| [0018](0018-combined-commits.md) | Combined commits: report them, count them (#268, F5) | Draft, for review |
