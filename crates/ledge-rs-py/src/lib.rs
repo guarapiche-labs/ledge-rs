@@ -18,6 +18,7 @@ use pyo3::prelude::*;
 #[cfg(feature = "tables")]
 mod arrow_ffi;
 mod catalog;
+mod content;
 #[cfg(feature = "tables")]
 mod dataframes;
 mod errors;
