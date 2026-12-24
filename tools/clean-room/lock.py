@@ -279,9 +279,52 @@ def shell_hits(command: str, cwd: str | Path) -> list[Hit]:
                     for a in rest[1:]:
                         check(a, f"git {sub}")
     if interpreter_seen and _WRITE_API.search(text):
-        for m in _PATHISH.finditer(text):
-            check(m.group(0), "script writes to")
+        # A script that writes files (#253): a protected path counts where a
+        # script could write to it. That's a whole string literal, also a
+        # fragment it builds a path from (`'clean-room'`, `'CODEOWNERS'`), or
+        # an argument the script is given. Not prose inside a longer string,
+        # and not the script an interpreter runs (`python3 tools/clean-room/wall.py`).
+        for lit in _string_literals(text):
+            if _PATHISH.fullmatch(lit):
+                rule = protected_rule(lit, cwd) or RULE
+                hits.append(Hit(rule, f"script writes to: {lit}"))
+        for arg in _interpreter_args(text):
+            check(arg, "script writes to")
     return list({(h.rule, h.detail): h for h in hits}.values())
+
+
+_LITERAL = re.compile(r"(['\"])([^'\"\n]+)\1")
+
+
+def _string_literals(text: str) -> list[str]:
+    """Quoted strings in `text`, without their quotes (shell or script)."""
+    return [m.group(2).strip() for m in _LITERAL.finditer(text)]
+
+
+def _interpreter_args(text: str) -> list[str]:
+    """Arguments given to interpreter commands in `text`, after the script
+    they run: `python3 x.py ARG`, `python3 - ARG`, `python3 -c CODE ARG`,
+    `python3 -m MOD ARG`."""
+    out: list[str] = []
+    for line in text.splitlines():
+        for seg in _segments(_tokens(line)):
+            args = [t for t in seg if t not in _REDIRECTS and not t.startswith("<")]
+            while args and (re.match(r"^\w+=", args[0]) or os.path.basename(args[0]) in _WRAPPERS):
+                args = args[1:]
+            if not args or os.path.basename(args[0]) not in _INTERPRETERS:
+                continue
+            i = 1
+            while i < len(args):
+                a = args[i]
+                if a in ("-c", "-e", "-m"):  # code or module: the next token
+                    i += 2
+                    break
+                if a == "-" or not a.startswith("-"):  # stdin or the script file
+                    i += 1
+                    break
+                i += 1
+            out.extend(a for a in args[i:] if not a.startswith("-"))
+    return out
 
 
 def _strings_by_key(value: object, key: str = "") -> list[tuple[str, str]]:

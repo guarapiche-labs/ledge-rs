@@ -89,6 +89,13 @@ class ToolCalls(Sandbox):
         ("Write", {"file_path": str(REPO / ".agents" / "hooks.json"), "content": "{}"}),
         ("MultiEdit", {"file_path": "tools/guardrails/workflow.py", "edits": []}),
         ("bash", {"command": "bash -c 'cp /tmp/x tools/clean-room/wall.py'"}),
+        # #253: still blocked with the narrower script heuristic. A protected
+        # path as a whole string literal, also when built from pieces...
+        ("bash", {"command": "python3 - <<'X'\nfrom pathlib import Path\nPath('tools').joinpath('clean-room', 'wall.py').write_text('')\nX"}),
+        ("bash", {"command": "python3 - <<'X'\nimport os\nopen(os.path.join('.github', 'CODEOWNERS'), 'w').write('x')\nX"}),
+        ("bash", {"command": "python3 -c \"r='.'; open(f'{r}/tools/clean-room/wall.py', 'w')\""}),
+        # ...or as an argument to an interpreter that writes
+        ("bash", {"command": "python3 - tools/clean-room/wall.py <<'X'\nimport sys\nopen(sys.argv[1], 'w').write('')\nX"}),
     ]
     ALLOW = [
         ("bash", {"command": "cp tools/clean-room/wall.py /tmp/w.py"}),
@@ -105,6 +112,10 @@ class ToolCalls(Sandbox):
         ("bash", {"command": "cat > /tmp/i.md <<'X'\nGian runs `lock.py unlock` at his terminal.\nX"}),
         ("bash", {"command": "gh issue comment 1 --body 'needs python3 tools/clean-room/lock.py unlock'"}),
         ("bash", {"command": "echo python3 tools/clean-room/lock.py unlock"}),
+        # #253: a script that writes another file only mentions a protected
+        # path in prose (2026-12-22), or runs the wall afterwards (2026-12-24)
+        ("bash", {"command": "python3 - <<'X'\nfrom pathlib import Path\np = Path('docs/going-public.md')\np.write_text(p.read_text() + 'Gian owns .github/CODEOWNERS now.\\n')\nX"}),
+        ("bash", {"command": "python3 - <<'X'\nfrom pathlib import Path\nPath('docs/releasing.md').write_text('x')\nX\npython3 tools/clean-room/wall.py scan | tail -1"}),
     ]
 
     def test_blocks_writes_to_the_wall(self):
