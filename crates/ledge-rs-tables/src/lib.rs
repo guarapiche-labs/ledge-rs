@@ -21,6 +21,9 @@ use arrow::util::display::{ArrayFormatter, FormatOptions};
 use bytes::Bytes;
 use ledge_rs_core::Repo;
 
+pub mod stream;
+pub mod write;
+
 /// Largest version of a file (in bytes) that is read for a row diff.
 pub const MAX_INPUT: u64 = 256 * 1024 * 1024;
 
@@ -62,9 +65,38 @@ pub enum Error {
         /// Column names in the new version.
         new: Vec<String>,
     },
-    /// An Arrow error while comparing.
+    /// An Arrow error while comparing, reading or writing.
     #[error("{0}")]
     Arrow(#[from] arrow::error::ArrowError),
+    /// A Parquet error while reading or writing.
+    #[error("{0}")]
+    Parquet(#[from] parquet::errors::ParquetError),
+    /// A column's type can't be stored in the format, and has no
+    /// meaningful cast to one that can ([`write::Plan`]).
+    #[error("column {column:?} ({data_type}) can't be written as {format}: {hint}")]
+    Unsupported {
+        /// The column.
+        column: String,
+        /// Its type.
+        data_type: DataType,
+        /// The format's name.
+        format: &'static str,
+        /// What to do instead.
+        hint: String,
+    },
+    /// Invalid writer settings.
+    #[error("{0}")]
+    Write(String),
+    /// A column asked for that the table doesn't have.
+    #[error("{path}: no column {column:?} (columns: {})", .available.join(", "))]
+    NoSuchColumn {
+        /// The path.
+        path: String,
+        /// The column asked for.
+        column: String,
+        /// The table's columns.
+        available: Vec<String>,
+    },
 }
 
 /// Result with this crate's [`Error`].
@@ -81,6 +113,26 @@ pub enum Format {
     Parquet,
     /// Newline-delimited JSON objects.
     Json,
+}
+
+impl Format {
+    /// The format's name, for messages.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Csv => "CSV",
+            Self::Tsv => "TSV",
+            Self::Parquet => "Parquet",
+            Self::Json => "JSON lines",
+        }
+    }
+
+    /// The format to write `path` in: by its extension ([`format_of`]),
+    /// and Parquet for a path with no or an unknown extension (#300).
+    #[must_use]
+    pub fn for_writing(path: &str) -> Self {
+        format_of(path).unwrap_or(Self::Parquet)
+    }
 }
 
 /// Format by file extension (`.csv`, `.tsv`, `.parquet`/`.pq`,

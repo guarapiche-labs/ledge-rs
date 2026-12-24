@@ -20,6 +20,20 @@ The `ledgers` package (distribution `ledge-rs-py` on PyPI). This reference is ge
       filters: ["!^_"]
       heading_level: 3
 
+## Tables
+
+`Repository.read_table` returns a `TableReader`, which pandas (via PyArrow), Polars, PyArrow and DuckDB read through the Arrow `PyCapsule` interface. When `write_table`, `put` or `commit_files` has to cast a column so that the format can store it, it warns with a `TypeCoercionWarning`.
+
+::: ledgers.TableReader
+    options:
+      heading_level: 3
+      show_root_heading: true
+
+::: ledgers.TypeCoercionWarning
+    options:
+      heading_level: 3
+      show_root_heading: true
+
 ## Row diffs
 
 `Repository.diff_rows` returns a `RowDiff`; its sides are `Rows`, which pandas, Polars, PyArrow and DuckDB read through the Arrow `PyCapsule` interface.

@@ -1,6 +1,6 @@
 import os
 from collections.abc import Iterator
-from typing import Literal, TypedDict, overload
+from typing import Literal, Protocol, TypedDict, overload
 
 __version__: str
 
@@ -31,7 +31,17 @@ class PermissionDeniedError(LedgeError, PermissionError):
 class CommitCollectedError(NotFoundError):
     """The commit was garbage-collected: some of its data was deleted, so it can't be read in full or used for a branch, tag, reset or merge. A NotFoundError."""
 
+class TypeCoercionWarning(UserWarning):
+    """A table's column was cast because the file format can't store its type (for example a list column written to CSV becomes JSON text). Silence it, or turn it into an error, with `warnings` filters; `write_table(..., strict=True)` refuses the cast instead."""
+
+class ArrowStreamExportable(Protocol):
+    """A table that exports the Arrow `PyCapsule` interface: a Polars, pandas
+    (2.2+), PyArrow or DuckDB table, a `TableReader`, and many others."""
+
+    def __arrow_c_stream__(self, requested_schema: object | None = None) -> object: ...
+
 ChangeKind = Literal["added", "removed", "changed"]
+Compression = Literal["none", "snappy", "gzip", "lz4", "zstd", "brotli"]
 Strategy = Literal["fail", "source-wins", "dest-wins"]
 
 class CommitInfo(TypedDict):
@@ -133,6 +143,21 @@ class Rows:
         lists and dicts. Timestamps with a time zone are aware datetimes in
         UTC, `float` keeps NaN and infinity, and maps become lists of
         `(key, value)` tuples."""
+    def __arrow_c_stream__(self, requested_schema: object | None = None) -> object: ...
+
+class TableReader:
+    """One tabular file, read at a commit: pass it to `polars.DataFrame(...)`,
+    `pyarrow.table(...)`, `duckdb.from_arrow(...)` or anything else that takes
+    an Arrow stream (`__arrow_c_stream__`). Its rows stream from storage as the
+    consumer reads them, so it can be consumed once."""
+
+    @property
+    def columns(self) -> list[str]:
+        """Column names, in order."""
+    @property
+    def commit(self) -> str:
+        """The commit the file is read at."""
+    def __arrow_c_schema__(self) -> object: ...
     def __arrow_c_stream__(self, requested_schema: object | None = None) -> object: ...
 
 class RowDiff:
@@ -249,12 +274,63 @@ class Repository:
         self,
         branch: str,
         path: str,
-        data: bytes,
+        data: bytes | bytearray | ArrowStreamExportable,
         *,
         content_type: str | None = None,
         metadata: dict[str, str] | None = None,
     ) -> None:
-        """Write `data` to `path` on `branch` (uncommitted until `commit`)."""
+        """Write `data` to `path` on `branch` (uncommitted until `commit`).
+
+        `data` is `bytes`, or a table (a Polars, pandas, PyArrow or DuckDB
+        frame, or anything with `__arrow_c_stream__`), written like
+        `write_table` with its defaults."""
+    def write_table(
+        self,
+        branch: str,
+        path: str,
+        data: ArrowStreamExportable,
+        *,
+        compression: Compression | None = None,
+        compression_level: int | None = None,
+        row_group_size: int | None = None,
+        index: bool = False,
+        strict: bool = False,
+        content_type: str | None = None,
+        metadata: dict[str, str] | None = None,
+    ) -> None:
+        """Write a table (a DataFrame) to `path` on `branch` (uncommitted until
+        `commit`).
+
+        `data` is anything that exports the Arrow `PyCapsule` interface
+        (`__arrow_c_stream__`): a Polars, pandas (2.2+, or older with
+        pyarrow installed), PyArrow or DuckDB table. It is streamed: one
+        record batch at a time is encoded and uploaded, with the GIL released.
+
+        The format comes from the extension: `.csv`, `.tsv`,
+        `.json`/`.jsonl`/`.ndjson` (JSON lines), and Parquet for `.parquet`
+        and any other path. Parquet is Snappy-compressed unless
+        `compression` is `"none"`, `"gzip"`, `"lz4"`, `"zstd"` or
+        `"brotli"` (with an optional `compression_level`); `row_group_size`
+        sets its rows per row group.
+
+        The same data with the same settings gives the same bytes, so writing
+        it again changes nothing. Row and column order are kept as they are.
+
+        A pandas index is dropped unless `index=True` (then it is written as
+        columns). A column the format can't store is cast (a list column in
+        CSV becomes JSON text) with a `TypeCoercionWarning`; `strict=True`
+        raises instead. Types with no meaningful cast (unions) raise."""
+    def read_table(self, reference: str, path: str, *, columns: list[str] | None = None) -> TableReader:
+        """Read the table at `path` on `reference` (a branch, tag, commit id or
+        expression such as `main~3`), pinned to the commit it resolves to:
+        uncommitted changes on a branch are not read.
+
+        Returns a `TableReader`: pass it to `polars.DataFrame(...)`,
+        `pyarrow.table(...)` (then `.to_pandas()`), `duckdb.from_arrow(...)`
+        or anything else that takes an Arrow stream. Rows stream from storage
+        as they are consumed. The format comes from the extension, as for
+        `write_table`. With `columns`, only those columns, in that order; for
+        Parquet, only their bytes are fetched (ranged reads)."""
     def stat(self, reference: str, path: str) -> ObjectStat | None:
         """Metadata of `path` on `reference` as a dict, or `None`."""
     def reset(self, branch: str, *, prefix: str | None = None, path: str | None = None) -> None:
@@ -316,14 +392,16 @@ class Repository:
     def commit_files(
         self,
         branch: str,
-        files: dict[str, bytes | None],
+        files: dict[str, bytes | bytearray | ArrowStreamExportable | None],
         message: str,
         metadata: dict[str, str] | None = None,
         *,
         author: str | None = None,
     ) -> str:
         """Upload `files` and commit them to `branch` in one atomic step,
-        bypassing staging. A value of `None` deletes the path. Returns the commit id."""
+        bypassing staging. A value is `bytes`, a table (written like
+        `write_table` with its defaults, by the path's extension), or `None`
+        to delete the path. Returns the commit id."""
     def merge(
         self, source: str, dest: str, strategy: Strategy = "fail", message: str = "", *, author: str | None = None
     ) -> str:
