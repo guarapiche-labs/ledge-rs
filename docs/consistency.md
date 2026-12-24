@@ -45,9 +45,14 @@ Garbage collection (`ledge gc`, `Repository.gc`) deletes data that no branch or 
 
 ### A busy branch has a throughput limit
 
-Every update to a branch is one conditional write, so a single branch handles a limited rate of commits and merges: dozens per second on local disk, and an estimated ~10 per second on S3. Beyond that, calls retry more, latency grows, and some return `concurrent-update`.
+Every update to a branch is one conditional write (compare-and-swap), and the object store limits how many of those a branch can do per second.
 
-**What to do:** spread work over branches (one per run) and merge at a lower rate. A merge queue is planned ([#135](https://github.com/guarapiche-labs/ledge-rs/issues/135)), and so is a database-backed mode for higher rates ([#274](https://github.com/guarapiche-labs/ledge-rs/issues/274)).
+- **Merges are queued and batched** ([design 0019](design/0019-merge-queue.md)). Merges into the same branch at the same time wait in a queue and are published together, each with its own commit, in one write per batch. On local disk a branch takes about 460 merges/s in bursts; on an S3-like store, 50 merges/s sustained with a p99 under half a second ([measurements](verification/2026-12-24-merge-queue-local.md)). Each replica has its own queue, so several replicas still race each other until routing lands (design 0019, "Several replicas").
+- **Commits are not batched yet.** `commit` and `commit_changes` on one branch are one write each: dozens per second on local disk, an estimated ~10 per second on S3.
+
+Beyond those rates, calls wait or retry more, latency grows, and some return [`concurrent-update`](errors.md#concurrent-update) (HTTP 503), which means nothing changed.
+
+**What to do:** give each pipeline run its own branch and merge it; merges into one target scale far better than commits. For higher rates, a database-backed mode is planned ([#274](https://github.com/guarapiche-labs/ledge-rs/issues/274)).
 
 ### Replicas in another region
 
