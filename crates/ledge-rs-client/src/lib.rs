@@ -429,7 +429,11 @@ impl Client {
             };
             match resp.status() {
                 StatusCode::TOO_MANY_REQUESTS if attempt < RATE_LIMIT_RETRIES => {
-                    tokio::time::sleep(retry_after(&resp, attempt)).await;
+                    let wait = retry_after(&resp, attempt);
+                    // Release the response, and with it the connection,
+                    // before waiting, not after (RC-11).
+                    drop(resp);
+                    tokio::time::sleep(wait).await;
                     attempt += 1;
                 }
                 StatusCode::UNAUTHORIZED
