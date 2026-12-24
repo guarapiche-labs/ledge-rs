@@ -23,4 +23,5 @@ def test_readme_examples_run() -> None:
             exec(compile(b, str(README), "exec"), {})  # noqa: S102 - our own README
     printed = out.getvalue()
     assert "[{'id': 3, 'name': 'Edsger'}]" in printed
+    assert "(2, 2)" in printed and "[]" in printed
     assert "['sales'] True" in printed

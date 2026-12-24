@@ -4,7 +4,8 @@
 use ledge_rs_core as core;
 use pyo3::create_exception;
 use pyo3::exceptions::{
-    PyException, PyFileExistsError, PyFileNotFoundError, PyPermissionError, PyValueError,
+    PyException, PyFileExistsError, PyFileNotFoundError, PyPermissionError, PyUserWarning,
+    PyValueError,
 };
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -15,6 +16,14 @@ create_exception!(
     LedgeError,
     PyException,
     "Base class for ledge errors."
+);
+create_exception!(
+    ledgers,
+    TypeCoercionWarning,
+    PyUserWarning,
+    "A table's column was cast because the file format can't store its type (for example a \
+     list column written to CSV becomes JSON text). Silence it, or turn it into an error, with \
+     `warnings` filters; `write_table(..., strict=True)` refuses the cast instead."
 );
 create_exception!(
     ledgers,
