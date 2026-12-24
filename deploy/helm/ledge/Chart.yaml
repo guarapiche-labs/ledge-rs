@@ -7,8 +7,6 @@ type: application
 version: 0.1.0
 appVersion: 0.1.0
 home: https://github.com/guarapiche-labs/ledge-rs
-# PNG, not SVG: Artifact Hub can't decode SVG logos ("image: unknown format"
-# on 0.1.0). The PNG is rendered from isotype_squared.svg (tools/brand).
 icon: >-
   https://raw.githubusercontent.com/guarapiche-labs/ledge-rs/main/docs/assets/brand/isotype_squared.png
 sources:

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.0](https://github.com/guarapiche-labs/ledge-rs/compare/v0.1.0...v0.1.0) (2026-12-24)
+
+
+### Bug fixes
+
+* **chart:** a PNG icon, since Artifact Hub can't decode SVG logos ([#305](https://github.com/guarapiche-labs/ledge-rs/issues/305)) ([ba6ffdd](https://github.com/guarapiche-labs/ledge-rs/commit/ba6ffdd269fcad7b9632a2d7d5f712f26b4555db))
+
 ## [0.1.0](https://github.com/guarapiche-labs/ledge-rs/compare/v0.0.1...v0.1.0) (2026-12-23)
 
 
