@@ -45,6 +45,9 @@ pub struct Catalog {
     /// Told about every branch and tag change in every repository (design 0012).
     observer: Option<Arc<dyn crate::RefObserver>>,
     audit_max_paths: usize,
+    /// The merge queue's limits and observer for every repository (design 0019).
+    merge_queue: crate::MergeQueueOptions,
+    queue_observer: Option<Arc<dyn crate::QueueObserver>>,
     cache: RwLock<HashMap<String, Repository>>,
 }
 
@@ -61,6 +64,8 @@ impl Catalog {
             nodes: crate::Cache::global(),
             observer: None,
             audit_max_paths: 100,
+            merge_queue: crate::MergeQueueOptions::default(),
+            queue_observer: None,
             cache: RwLock::default(),
         }
     }
@@ -120,6 +125,19 @@ impl Catalog {
         self
     }
 
+    /// Merge-queue limits for every repository, and an observer for its
+    /// metrics (design 0019).
+    #[must_use]
+    pub fn with_merge_queue(
+        mut self,
+        limits: crate::MergeQueueOptions,
+        observer: Option<Arc<dyn crate::QueueObserver>>,
+    ) -> Self {
+        self.merge_queue = limits;
+        self.queue_observer = observer;
+        self
+    }
+
     /// The signing key's id, if commits are signed.
     #[must_use]
     pub fn signing_key_id(&self) -> Option<&str> {
@@ -153,6 +171,8 @@ impl Catalog {
             signer: self.signer.clone(),
             trusted: self.trusted.clone(),
             cache: Some(self.nodes.clone()),
+            merge_queue: self.merge_queue.clone(),
+            queue_observer: self.queue_observer.clone(),
             ..RepoOptions::default()
         }
     }

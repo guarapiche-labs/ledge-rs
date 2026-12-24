@@ -1,6 +1,7 @@
 //! Applying changes to a tree, rewriting only the leaves they touch.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use super::node::is_boundary;
 use super::{ChildRef, Io, Node};
@@ -39,6 +40,18 @@ impl Io<'_> {
             groups.entry(i).or_default().push((k, e));
         }
 
+        // Load the leaves with changes concurrently, in one round (#328), and
+        // hold them here: the bounded cache may not keep them.
+        let dirty: Vec<usize> = groups.keys().copied().collect();
+        let mut leaves: BTreeMap<usize, Arc<Node>> = dirty
+            .iter()
+            .copied()
+            .zip(
+                self.load_many(dirty.iter().map(|&i| refs[i].id).collect())
+                    .await?,
+            )
+            .collect();
+
         let mut out: Vec<ChildRef> = Vec::with_capacity(refs.len() + groups.len());
         let mut i = 0;
         while i < refs.len() {
@@ -53,7 +66,10 @@ impl Io<'_> {
             // rebuilding the whole tree.
             let mut run: Vec<(String, Entry)> = Vec::new();
             loop {
-                let node = self.load(refs[i].id).await?;
+                let node = match leaves.remove(&i) {
+                    Some(n) => n,
+                    None => self.load(refs[i].id).await?,
+                };
                 let Node::Leaf(entries) = &*node else {
                     return Err(Error::corrupt(root.to_string(), "expected leaf"));
                 };
