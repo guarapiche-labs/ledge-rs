@@ -115,7 +115,7 @@ Then:
 The audit events and the returned IDs are the same as for sequential merges. **The only visible difference:** `c₁ … cₖ₋₁` were never the branch head by themselves. A reader goes from `R` straight to `cₖ`, as if it had polled less often.
 
 ### Deferred node writes (`Trees`)
-Today `Trees::apply` writes each node as it builds it. That is one round trip per tree level (leaves concurrently, then each inner level), and `write` skips nodes already in the cache. Chaining `k` applies that way costs `k × depth` serial round trips, which would defeat the batch.
+Before this design, `Trees::apply` wrote each node as it built it. That was one round trip per tree level (leaves concurrently, then each inner level), and `write` skips nodes already in the cache. Chaining `k` applies that way costs `k × depth` serial round trips, which would defeat the batch.
 
 `Trees` gets a **write overlay** for one batch:
 - `apply_deferred` builds nodes into a batch-local map (id → node) instead of writing them;
@@ -124,7 +124,7 @@ Today `Trees::apply` writes each node as it builds it. That is one round trip pe
 
 The overlay is not the cache: the byte-bounded cache may evict, and nothing in the overlay may be lost before the flush. Its size is bounded by the batch limits.
 
-The overlay is useful outside the queue too: a lone `commit` or `commit_changes` could flush its tree in one round instead of `depth` rounds. That is not part of this design, and has its own issue.
+The overlay is useful outside the queue too. Since #328, `Trees::apply` itself builds in a batch and flushes it, so a lone `commit`, `commit_changes`, `merge` or `revert` stores its tree in one round instead of `depth` rounds. It also loads the leaves it changes in one concurrent round.
 
 ### Failures
 | What fails | Effect |

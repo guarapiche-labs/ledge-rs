@@ -111,18 +111,20 @@ impl Io<'_> {
             } else {
                 chunk(cur, |c| &c.last_key, level, self.trees.cfg.inner_target)
             };
-            let mut next = Vec::with_capacity(chunks.len());
-            for children in chunks {
+            // A level's nodes are written concurrently, in order (#328).
+            cur = futures::stream::iter(chunks.into_iter().map(|children| async move {
                 let last_key = children.last().expect("non-empty").last_key.clone();
                 let count = children.iter().map(|c| c.count).sum();
                 let id = self.write(Node::Inner { level, children }).await?;
-                next.push(ChildRef {
+                Ok::<_, Error>(ChildRef {
                     last_key,
                     id,
                     count,
-                });
-            }
-            cur = next;
+                })
+            }))
+            .buffered(FETCH_CONCURRENCY)
+            .try_collect()
+            .await?;
             level += 1;
         }
         Ok(cur.pop().expect("one root").id)
