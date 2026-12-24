@@ -51,6 +51,51 @@ async fn raw_download_streams_instead_of_buffering() {
     assert_eq!(got, big);
 }
 
+/// #48: a branch's uncommitted changes have their own page, with diffs, and
+/// a table's column changes are shown above its diff.
+#[tokio::test]
+async fn uncommitted_changes_and_column_changes() {
+    use ledge_rs_core::Catalog;
+    use object_store::memory::InMemory;
+    let catalog = Catalog::new(Arc::new(InMemory::new()), "");
+    let repo = catalog.create("lake", "main").await.unwrap();
+    repo.set_protected_branches(vec![]).await.unwrap();
+    repo.put("main", "t.csv", Bytes::from("id,name\n1,a\n"))
+        .await
+        .unwrap();
+    repo.commit("main", "v1", std::collections::BTreeMap::new())
+        .await
+        .unwrap();
+    repo.put("main", "t.csv", Bytes::from("id,name,city\n1,a,x\n"))
+        .await
+        .unwrap();
+    repo.put("main", "notes.txt", Bytes::from("hello\n"))
+        .await
+        .unwrap();
+    catalog.create("clean", "main").await.unwrap();
+    let app = crate::router(Arc::new(catalog), "/ui");
+
+    let (status, _, page) = get(&app, "/r/lake/changes?ref=main").await;
+    assert_eq!(status, 200, "{page}");
+    assert!(page.contains("Uncommitted changes"));
+    assert!(page.contains("t.csv") && page.contains("notes.txt"));
+    assert!(page.contains("<b>2</b> files"), "{page}");
+    // The column change, then the text diff (rows can't be compared).
+    assert!(page.contains("class=\"cols\""), "{page}");
+    assert!(page.contains("+ city"));
+    assert!(page.contains("hello"));
+
+    let (_, _, overview) = get(&app, "/r/lake").await;
+    assert!(
+        overview.contains("/ui/r/lake/changes?ref=main"),
+        "a link from the branch list"
+    );
+
+    let (status, _, empty) = get(&app, "/r/clean/changes").await;
+    assert_eq!(status, 200, "{empty}");
+    assert!(empty.contains("No uncommitted changes"));
+}
+
 async fn demo() -> axum::Router {
     use ledge_rs_core::Catalog;
     use object_store::memory::InMemory;

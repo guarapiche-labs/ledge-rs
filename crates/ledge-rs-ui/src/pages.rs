@@ -144,7 +144,7 @@ mod versions;
 mod widgets;
 
 // The handlers, for the router in lib.rs.
-pub(crate) use compare::compare;
+pub(crate) use compare::{changes, compare};
 pub(crate) use files::{blob, goto, raw, tree};
 pub(crate) use history::{commit, history, log};
 pub(crate) use home::home;
