@@ -14,7 +14,11 @@ use super::{MergeOptions, MergeStrategy, Repository};
 use crate::entry::Entry;
 use crate::error::{Error, Result};
 use crate::id::{CommitId, TreeId};
+use crate::model::Commit;
 use crate::tree::Change;
+
+/// Commits a batch built and hasn't stored yet, by id.
+pub(super) type PendingCommits = HashMap<CommitId, Commit>;
 
 /// A merge ready to publish: what it changes, and the tree it built
 /// against the head it saw (`on`).
@@ -91,30 +95,51 @@ impl Repository {
     /// Best common ancestor of two commits (highest generation; one of them
     /// if there are several, as in criss-cross histories).
     pub async fn merge_base(&self, a: CommitId, b: CommitId) -> Result<Option<CommitId>> {
+        self.merge_base_with(a, b, &PendingCommits::new()).await
+    }
+
+    /// [`merge_base`](Self::merge_base), also over commits a batch built and
+    /// hasn't stored yet (design 0019). They are never put in the shared
+    /// cache: it is bounded, and may refuse or evict any entry.
+    pub(super) async fn merge_base_with(
+        &self,
+        a: CommitId,
+        b: CommitId,
+        pending: &PendingCommits,
+    ) -> Result<Option<CommitId>> {
         const A: u8 = 1;
         const B: u8 = 2;
         if a == b {
             return Ok(Some(a));
         }
+        let info = |id: CommitId| async move {
+            match pending.get(&id) {
+                Some(c) => Ok((c.generation, c.parents.clone())),
+                None => self
+                    .commit_info(id)
+                    .await
+                    .map(|c| (c.generation, c.parents)),
+            }
+        };
         let mut flags: HashMap<CommitId, u8> = HashMap::new();
         let mut heap = BinaryHeap::new();
         for (id, f) in [(a, A), (b, B)] {
-            let c = self.commit_info(id).await?;
+            let (generation, _) = info(id).await?;
             *flags.entry(id).or_default() |= f;
-            heap.push((c.generation, id));
+            heap.push((generation, id));
         }
         while let Some((_, id)) = heap.pop() {
             let f = flags[&id];
             if f == A | B {
                 return Ok(Some(id));
             }
-            let c = self.commit_info(id).await?;
-            for p in c.parents {
+            let (_, parents) = info(id).await?;
+            for p in parents {
                 let pf = flags.entry(p).or_default();
                 if *pf | f != *pf {
                     *pf |= f;
-                    let pc = self.commit_info(p).await?;
-                    heap.push((pc.generation, p));
+                    let (generation, _) = info(p).await?;
+                    heap.push((generation, p));
                 }
             }
         }

@@ -4,12 +4,11 @@
 //! one compare-and-swap.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use bytes::Bytes;
 use futures::{StreamExt, TryStreamExt};
 
-use super::merge::{Decision, Prepared, decide};
+use super::merge::{Decision, PendingCommits, Prepared, decide};
 use super::queue::{Batch, Waiting};
 use super::{FORMAT, MERGE_ATTEMPTS, Repository, backoff, commit_key, now_ms};
 use crate::entry::Entry;
@@ -107,13 +106,15 @@ impl Repository {
             generation: head.generation,
         };
         let trees = self.inner.trees.batch();
+        let mut pending = PendingCommits::new();
         let mut outcomes = Vec::with_capacity(members.len());
         for w in members {
-            let built = self.build(&trees, &w.merge, tip).await;
+            let built = self.build(&trees, &pending, &w.merge, tip).await;
             outcomes.push(match built {
-                Ok((next, id, bytes)) => {
+                Ok((next, id, bytes, commit)) => {
                     let before = tip.id;
                     tip = next;
+                    pending.insert(id, commit);
                     Outcome::Built { id, before, bytes }
                 }
                 Err(e) => Outcome::Failed(e),
@@ -173,15 +174,19 @@ impl Repository {
     async fn build(
         &self,
         trees: &TreeBatch<'_>,
+        pending: &PendingCommits,
         m: &Prepared,
         tip: Tip,
-    ) -> Result<(Tip, CommitId, Bytes)> {
+    ) -> Result<(Tip, CommitId, Bytes, Commit)> {
         let tree = if tip.id == m.on {
             m.tree
         } else {
-            let base = self.merge_base(m.src, tip.id).await?.ok_or_else(|| {
-                Error::NothingToMerge("the source and the destination share no history".into())
-            })?;
+            let base = self
+                .merge_base_with(m.src, tip.id, pending)
+                .await?
+                .ok_or_else(|| {
+                    Error::NothingToMerge("the source and the destination share no history".into())
+                })?;
             if base == m.src {
                 return Err(Error::NothingToMerge(
                     "the destination already contains the source".into(),
@@ -211,21 +216,12 @@ impl Repository {
             signature: None,
         };
         let (id, bytes, commit) = m.handle.seal_commit(commit);
-        // Later merges of the batch walk the chain (merge bases); it is
-        // content-addressed, so caching it before it is stored is safe.
-        let generation = commit.generation;
-        self.inner
-            .cache
-            .put_commit(self.inner.ns, id, Arc::new(commit));
-        Ok((
-            Tip {
-                id,
-                tree,
-                generation,
-            },
+        let next = Tip {
             id,
-            bytes,
-        ))
+            tree,
+            generation: commit.generation,
+        };
+        Ok((next, id, bytes, commit))
     }
 
     /// The merged tree on a head that moved since the merge was prepared,

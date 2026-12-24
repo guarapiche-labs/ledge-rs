@@ -476,3 +476,31 @@ async fn each_merge_has_its_own_audit_event_chained_along_history() {
         "each event carries its own caller"
     );
 }
+
+/// A batch must not rely on the shared cache for its own unstored commits:
+/// the cache is bounded and may refuse or evict any entry (the load test
+/// hit this through ledge-server). With a cache that keeps nothing, every
+/// batched merge still lands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn batches_do_not_depend_on_the_cache() {
+    let opts = RepoOptions {
+        cache: Some(ledge_rs_core::Cache::new(0)),
+        queue_observer: Some(Arc::new(Batches::default())),
+        ..RepoOptions::default()
+    };
+    let (store, r) = repo(QUICK, opts).await;
+    let names: Vec<_> = (0..24).map(|i| format!("run-{i}")).collect();
+    for n in &names {
+        branch(&r, n, &[(format!("{n}.csv"), n.clone())]).await;
+    }
+    store.set_latency(true);
+    let res = merge_all(
+        &r,
+        &names
+            .iter()
+            .map(|n| (n.clone(), MergeStrategy::Fail))
+            .collect::<Vec<_>>(),
+    )
+    .await;
+    assert!(res.iter().all(Result::is_ok), "{res:?}");
+}
