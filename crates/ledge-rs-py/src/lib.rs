@@ -15,7 +15,11 @@ use std::sync::OnceLock;
 use ledge_rs_core as core;
 use pyo3::prelude::*;
 
+#[cfg(feature = "tables")]
+mod arrow_ffi;
 mod catalog;
+#[cfg(feature = "tables")]
+mod dataframes;
 mod errors;
 mod repository;
 #[cfg(feature = "tables")]
@@ -64,6 +68,11 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     {
         m.add_class::<RowDiff>()?;
         m.add_class::<Rows>()?;
+        m.add_class::<dataframes::TableReader>()?;
+        m.add(
+            "TypeCoercionWarning",
+            py.get_type::<errors::TypeCoercionWarning>(),
+        )?;
     }
     for (name, ty) in [
         ("LedgeError", py.get_type::<LedgeError>()),

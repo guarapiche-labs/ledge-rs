@@ -52,8 +52,8 @@ ledge = "ledgers.fs:LedgeFileSystem"
 [dependency-groups]
 # Development tools; `uv sync` installs this group by default.
 dev = ["maturin>=1.16,<2", "pytest>=8"]
-# Third-party readers the fsspec tests exercise (`uv sync --group interop`).
-interop = ["pandas>=2", "pyarrow>=15"]
+# Third-party readers and writers the fsspec and DataFrame tests exercise (`uv sync --group interop`).
+interop = ["pandas>=2", "pyarrow>=15", "duckdb>=1.1"]
 # The docs site (#71): `mise run docs`. Exact pins; uv.lock holds the hashes.
 # (Python 3.11+; ledgers itself supports 3.10.)
 docs = [
@@ -71,5 +71,7 @@ cache-keys = [
   { file = "../ledge-rs-core/src/**/*.rs" },
   { file = "../ledge-rs-client/Cargo.toml" },
   { file = "../ledge-rs-client/src/**/*.rs" },
+  { file = "../ledge-rs-tables/Cargo.toml" },
+  { file = "../ledge-rs-tables/src/**/*.rs" },
   { file = "../../Cargo.lock" },
 ]

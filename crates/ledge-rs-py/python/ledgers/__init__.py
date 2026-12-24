@@ -38,9 +38,9 @@ __all__ = [
     "__version__",
 ]
 
-try:  # built with the `tables` feature (the default): Repository.diff_rows
-    from ledgers._ledgers import RowDiff, Rows
+try:  # built with the `tables` feature (the default): diff_rows, write_table, read_table
+    from ledgers._ledgers import RowDiff, Rows, TableReader, TypeCoercionWarning
 
-    __all__ += ["RowDiff", "Rows"]
+    __all__ += ["RowDiff", "Rows", "TableReader", "TypeCoercionWarning"]
 except ImportError:  # pragma: no cover
     pass

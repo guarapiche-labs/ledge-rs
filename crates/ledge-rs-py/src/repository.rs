@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+#[cfg(not(feature = "tables"))]
 use bytes::Bytes;
 use futures::{StreamExt, TryStreamExt};
 use ledge_rs_core as core;
@@ -13,6 +14,8 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
 
 use crate::block;
+#[cfg(feature = "tables")]
+use crate::dataframes;
 use crate::errors::{LedgeError, invalid_argument, to_py};
 #[cfg(feature = "tables")]
 use crate::row_diff::{RowDiff, Rows, tables_to_py};
@@ -306,22 +309,125 @@ impl Repository {
     }
 
     /// Write `data` to `path` on `branch` (uncommitted until `commit`).
+    ///
+    /// `data` is `bytes`, or a table (a Polars, pandas, PyArrow or DuckDB
+    /// frame, or anything with `__arrow_c_stream__`), written like
+    /// `write_table` with its defaults.
     #[pyo3(signature = (branch, path, data, *, content_type = None, metadata = None))]
     fn put(
         &self,
         py: Python<'_>,
         branch: &str,
         path: &str,
-        data: &[u8],
+        data: &Bound<'_, PyAny>,
         content_type: Option<String>,
         metadata: Option<BTreeMap<String, String>>,
     ) -> PyResult<()> {
-        let bytes = Bytes::copy_from_slice(data);
         let opts = core::ObjectOptions {
             content_type,
             metadata: metadata.unwrap_or_default(),
         };
-        block(py, self.inner.put(branch, path, bytes, &opts)).map(|_| ())
+        #[cfg(feature = "tables")]
+        {
+            let args = dataframes::TableArgs::default();
+            self.put_content(
+                py,
+                branch,
+                path,
+                dataframes::content(py, path, data, &args)?,
+                &opts,
+            )
+        }
+        #[cfg(not(feature = "tables"))]
+        {
+            let bytes = Bytes::copy_from_slice(&data.extract::<pyo3::pybacked::PyBackedBytes>()?);
+            block(py, self.inner.put(branch, path, bytes, &opts)).map(|_| ())
+        }
+    }
+
+    /// Write a table (a DataFrame) to `path` on `branch` (uncommitted until
+    /// `commit`).
+    ///
+    /// `data` is anything that exports the Arrow `PyCapsule` interface
+    /// (`__arrow_c_stream__`): a Polars, pandas (2.2+, or older with
+    /// pyarrow installed), PyArrow or DuckDB table. It is streamed: one
+    /// record batch at a time is encoded and uploaded, with the GIL released.
+    ///
+    /// The format comes from the extension: `.csv`, `.tsv`,
+    /// `.json`/`.jsonl`/`.ndjson` (JSON lines), and Parquet for `.parquet`
+    /// and any other path. Parquet is Snappy-compressed unless
+    /// `compression` is `"none"`, `"gzip"`, `"lz4"`, `"zstd"` or
+    /// `"brotli"` (with an optional `compression_level`); `row_group_size`
+    /// sets its rows per row group.
+    ///
+    /// The same data with the same settings gives the same bytes, so writing
+    /// it again changes nothing. Row and column order are kept as they are.
+    ///
+    /// A pandas index is dropped unless `index=True` (then it is written as
+    /// columns). A column the format can't store is cast (a list column in
+    /// CSV becomes JSON text) with a `TypeCoercionWarning`; `strict=True`
+    /// raises instead. Types with no meaningful cast (unions) raise.
+    #[cfg(feature = "tables")]
+    #[pyo3(signature = (
+        branch, path, data, *, compression = None, compression_level = None,
+        row_group_size = None, index = false, strict = false, content_type = None,
+        metadata = None
+    ))]
+    #[allow(clippy::too_many_arguments)] // Python keyword arguments
+    fn write_table(
+        &self,
+        py: Python<'_>,
+        branch: &str,
+        path: &str,
+        data: &Bound<'_, PyAny>,
+        compression: Option<String>,
+        compression_level: Option<i32>,
+        row_group_size: Option<usize>,
+        index: bool,
+        strict: bool,
+        content_type: Option<String>,
+        metadata: Option<BTreeMap<String, String>>,
+    ) -> PyResult<()> {
+        if data.extract::<pyo3::pybacked::PyBackedBytes>().is_ok() {
+            return Err(pyo3::exceptions::PyTypeError::new_err(
+                "write_table takes a table (DataFrame); use put for bytes",
+            ));
+        }
+        let args = dataframes::TableArgs {
+            compression,
+            compression_level,
+            row_group_size,
+            index,
+            strict,
+        };
+        let content = dataframes::content(py, path, data, &args)?;
+        let opts = core::ObjectOptions {
+            content_type,
+            metadata: metadata.unwrap_or_default(),
+        };
+        self.put_content(py, branch, path, content, &opts)
+    }
+
+    /// Read the table at `path` on `reference` (a branch, tag, commit id or
+    /// expression such as `main~3`), pinned to the commit it resolves to:
+    /// uncommitted changes on a branch are not read.
+    ///
+    /// Returns a `TableReader`: pass it to `polars.DataFrame(...)`,
+    /// `pyarrow.table(...)` (then `.to_pandas()`), `duckdb.from_arrow(...)`
+    /// or anything else that takes an Arrow stream. Rows stream from storage
+    /// as they are consumed. The format comes from the extension, as for
+    /// `write_table`. With `columns`, only those columns, in that order; for
+    /// Parquet, only their bytes are fetched (ranged reads).
+    #[cfg(feature = "tables")]
+    #[pyo3(signature = (reference, path, *, columns = None))]
+    fn read_table(
+        &self,
+        py: Python<'_>,
+        reference: &str,
+        path: &str,
+        columns: Option<Vec<String>>,
+    ) -> PyResult<dataframes::TableReader> {
+        dataframes::read_table(py, self.inner.clone(), reference, path, columns)
     }
 
     /// Metadata of `path` on `reference` as a dict, or `None`.
@@ -567,49 +673,89 @@ impl Repository {
     }
 
     /// Upload `files` and commit them to `branch` in one atomic step,
-    /// bypassing staging. A value of `None` deletes the path. Returns the commit id.
+    /// bypassing staging. A value is `bytes`, a table (written like
+    /// `write_table` with its defaults, by the path's extension), or `None`
+    /// to delete the path. Returns the commit id.
     #[pyo3(signature = (branch, files, message, metadata = None, *, author = None))]
     fn commit_files(
         &self,
         py: Python<'_>,
         branch: &str,
-        files: BTreeMap<String, Option<Vec<u8>>>,
+        files: BTreeMap<String, Option<Bound<'_, PyAny>>>,
         message: &str,
         metadata: Option<BTreeMap<String, String>>,
         author: Option<String>,
     ) -> PyResult<String> {
         let repo = self.inner.clone();
-        let fut = async move {
-            // Upload concurrently (#189): with ~25 ms per request, 200 files
-            // take ~0.3 s instead of ~5 s. Bounded, so memory and connections
-            // stay flat for big batches.
-            let changes: BTreeMap<String, Option<core::Entry>> = futures::stream::iter(files)
-                .map(|(path, data)| {
-                    let repo = repo.clone();
-                    async move {
-                        let entry = match data {
-                            Some(d) => Some(
-                                repo.upload(Bytes::from(d), &core::ObjectOptions::default())
-                                    .await?,
-                            ),
-                            None => None,
-                        };
-                        Ok::<_, core::Error>((path, entry))
-                    }
-                })
-                .buffer_unordered(UPLOAD_CONCURRENCY)
-                .try_collect()
-                .await?;
-            repo.commit_changes(
-                branch,
-                changes,
-                message,
-                metadata.unwrap_or_default(),
-                author,
-            )
-            .await
-        };
-        Ok(block(py, fut)?.to_string())
+        #[cfg(feature = "tables")]
+        {
+            let files = dataframes::contents(py, files)?;
+            let fut = async move {
+                // Upload concurrently (#189), bounded; tables stream (#300).
+                let changes: BTreeMap<String, Option<core::Entry>> = futures::stream::iter(files)
+                    .map(|(path, content)| {
+                        let repo = repo.clone();
+                        async move {
+                            let entry = match content {
+                                Some(c) => Some(dataframes::upload(repo, c).await?),
+                                None => None,
+                            };
+                            Ok::<_, dataframes::Failed>((path, entry))
+                        }
+                    })
+                    .buffer_unordered(UPLOAD_CONCURRENCY)
+                    .try_collect()
+                    .await?;
+                Ok(repo
+                    .commit_changes(
+                        branch,
+                        changes,
+                        message,
+                        metadata.unwrap_or_default(),
+                        author,
+                    )
+                    .await?)
+            };
+            Ok(dataframes::run(py, fut)?.to_string())
+        }
+        #[cfg(not(feature = "tables"))]
+        {
+            let files: BTreeMap<String, Option<Vec<u8>>> = files
+                .into_iter()
+                .map(|(p, d)| Ok((p, d.map(|d| d.extract::<Vec<u8>>()).transpose()?)))
+                .collect::<PyResult<_>>()?;
+            let fut = async move {
+                // Upload concurrently (#189): with ~25 ms per request, 200 files
+                // take ~0.3 s instead of ~5 s. Bounded, so memory and connections
+                // stay flat for big batches.
+                let changes: BTreeMap<String, Option<core::Entry>> = futures::stream::iter(files)
+                    .map(|(path, data)| {
+                        let repo = repo.clone();
+                        async move {
+                            let entry = match data {
+                                Some(d) => Some(
+                                    repo.upload(Bytes::from(d), &core::ObjectOptions::default())
+                                        .await?,
+                                ),
+                                None => None,
+                            };
+                            Ok::<_, core::Error>((path, entry))
+                        }
+                    })
+                    .buffer_unordered(UPLOAD_CONCURRENCY)
+                    .try_collect()
+                    .await?;
+                repo.commit_changes(
+                    branch,
+                    changes,
+                    message,
+                    metadata.unwrap_or_default(),
+                    author,
+                )
+                .await
+            };
+            Ok(block(py, fut)?.to_string())
+        }
     }
 
     /// Merge `source` into branch `dest`. `strategy`: 'fail', 'source-wins' or 'dest-wins'.
@@ -821,5 +967,31 @@ impl Repository {
             self.location,
             self.inner.default_branch()
         )
+    }
+}
+
+#[cfg(feature = "tables")]
+impl Repository {
+    /// `put` and `write_table`: bytes as they are, tables encoded and streamed.
+    fn put_content(
+        &self,
+        py: Python<'_>,
+        branch: &str,
+        path: &str,
+        content: dataframes::Content,
+        opts: &core::ObjectOptions,
+    ) -> PyResult<()> {
+        match content {
+            dataframes::Content::Bytes(b) => {
+                block(py, self.inner.put(branch, path, b, opts)).map(|_| ())
+            }
+            dataframes::Content::Table(input) => {
+                let repo = self.inner.clone();
+                dataframes::run(py, async move {
+                    dataframes::put_table(repo, branch, path, *input, opts).await
+                })
+                .map(|_| ())
+            }
+        }
     }
 }

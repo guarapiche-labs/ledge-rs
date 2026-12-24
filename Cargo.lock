@@ -2594,6 +2594,7 @@ version = "0.1.1"
 dependencies = [
  "arrow",
  "bytes",
+ "futures",
  "ledge-rs-core",
  "object_store",
  "parquet",

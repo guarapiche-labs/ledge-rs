@@ -12,6 +12,7 @@ pub(crate) fn tables_to_py(e: ledge_rs_tables::Error) -> PyErr {
     match e {
         ledge_rs_tables::Error::Core(e) => to_py(e),
         ledge_rs_tables::Error::Arrow(e) => LedgeError::new_err(e.to_string()),
+        ledge_rs_tables::Error::Parquet(e) => LedgeError::new_err(e.to_string()),
         e => invalid_argument(e.to_string()),
     }
 }
