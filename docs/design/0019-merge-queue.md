@@ -187,7 +187,7 @@ Routing inside ledge works with any ingress, and for in-cluster clients.
 
 **Safety.** Routing is an optimization, never a correctness requirement. While peer sets disagree (a rollout, a scale-up), two replicas can both think they own a branch. Their publishers then race on the CAS as without routing, and all the queue's invariants still hold.
 
-**Security.** Forwarding sends the caller's credentials from one ledge pod to another, inside the cluster, to addresses from the release's own headless Service. Those are the same credentials, on the same network path, that the ingress or Service already uses to reach the pods. Where traffic inside the cluster must be encrypted, that's the service mesh's job, as it is today. Because this is a security-relevant change, it waits for Gian's approval of this section before any code (AGENTS.md).
+**Security.** Forwarding sends the caller's credentials from one ledge pod to another, inside the cluster, to addresses from the release's own headless Service. Those are the same credentials, on the same network path, that the ingress or Service already uses to reach the pods. Where traffic inside the cluster must be encrypted, that's the service mesh's job, as it is today. **Replicas don't trust each other** (Gian, PR #323): the owner always checks the forwarded credential itself, and never accepts a principal named by another replica. Forwarding is never a way around authentication or authorization.
 
 **Off by default outside the chart.** Without `--peers`, a server never forwards. The chart sets `--peers` whenever `replicaCount > 1` or the HPA is on (`routing.enabled`, default `true`).
 
@@ -270,9 +270,7 @@ Two waves. The core changes are sequential (one crate); the rest fan out.
 3. **The queue is on everywhere,** embedded included. Waiting is invisible to callers (see "Where the queue lives").
 4. **`commit_changes` stays out** until the delta-rs integration starts.
 5. **Routing each branch to one replica is part of this design.** It's done **in the server**, not at the ingress ("Several replicas").
-
-## Open questions (for review)
-1. **Forwarding credentials between pods** (the raw request, authenticated again by the owner): approved as described under "Security"?
+6. **Replicas don't trust each other.** A replica forwards the caller's raw request, credentials included, and the owner checks the credentials again ("Security").
 
 ## Alternatives considered
 - **A plain per-branch lock** around the whole merge (the experiment): fair, but about 25% slower, because everything is serialized. Rejected.
