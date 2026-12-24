@@ -22,11 +22,14 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
-arrow = { version = "60", default-features = false, features = ["csv", "json"] }
+# `chrono-tz`: CSV and JSON timestamps with named time zones ("UTC", "Europe/Paris")
+arrow = { version = "60", default-features = false, features = ["csv", "json", "chrono-tz"] }
 bytes = "1"
+futures = "0.3"
 ledge-rs-core.workspace = true
+# `async`: ranged Parquet reads through `Repo::get_range` (`read_table`)
 parquet = { version = "60", default-features = false, features = [
-    "arrow", "snap", "brotli", "flate2-zlib-rs", "lz4", "zstd", "simdutf8",
+    "arrow", "async", "snap", "brotli", "flate2-zlib-rs", "lz4", "zstd", "simdutf8",
 ] }
 serde_json = "1"
 thiserror = "2"
