@@ -28,7 +28,7 @@ The steps that need the owner (Gian) when the repository is made public, collect
 - [x] **The docs site is public:** <https://guarapiche-labs.github.io/ledge-rs/> loads without a sign-in (checked 2026-12-22).
 - [ ] **After v0.1.0:** check that the site's root redirects to `latest/` and that the version selector lists the versions.
 - [ ] **GHCR packages are public too.** A package's visibility is separate from the repository's, so going public doesn't change it. Otherwise `docker pull` and the Helm chart's default image fail with "denied".
-  - [x] **The image `ghcr.io/guarapiche-labs/ledge-rs`:** public (Gian, 2026-12-22). An anonymous pull of `:main` was checked to work on the same day. `k8s.yml` pushes it on every push to `main`.
+  - [x] **The image `ghcr.io/guarapiche-labs/ledge-rs`:** public (Gian, 2026-12-22). An anonymous pull of `:main` was checked to work on the same day. `k8s.yml` pushed it on every push to `main` until v0.1.0; since then it publishes `:main` nightly, and each release tag (#114).
   - [ ] **The chart `charts/ledge`:** set it public under *Organisation → Packages → `charts/ledge` → Package settings → Change visibility* after the first release tag pushes it. Check signed out with `helm show chart oci://ghcr.io/guarapiche-labs/charts/ledge`.
 - [ ] **Expect a release PR.** `release-please` starts once the repository is public and opens the v0.1.0 release PR. Nothing is published until it's merged and the `v*` tag runs `release.yml`. Merge it only after the pre-release audit (#200).
 

@@ -295,7 +295,7 @@ Things to know:
 - **Metrics:** `ledge_http_rate_limited_total{limit="principal"|"auth_failures"}` and `ledge_http_body_too_large_total{kind}`. A limited principal or address is logged once a minute.
 
 ## How this is tested
-Every push to `main`, and every PR that changes packaging, runs `deploy/e2e/run.sh` on a kind cluster (`.github/workflows/k8s.yml`). A PR that changes only the chart, the e2e harness or workflows tests against `main`'s published image instead of rebuilding it:
+A nightly run on `main`, every release tag, and every PR that changes packaging run `deploy/e2e/run.sh` on a kind cluster (`.github/workflows/k8s.yml`; it ran on every push to `main` until v0.1.0, #114). A PR that changes only the chart, the e2e harness or workflows tests against `main`'s published image instead of rebuilding it:
 1. **Storage:** RustFS runs as the S3 store, and the chart installs with 2 replicas and auth on.
 2. **Identities:** the admin creates a `ci` service principal.
 3. **Workflow:** `ci` runs the run-branch workflow with the CLI shipped in the image. The test checks that protection blocks direct writes to `main`.
