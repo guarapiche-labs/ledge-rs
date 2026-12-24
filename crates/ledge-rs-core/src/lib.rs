@@ -52,8 +52,9 @@ pub use model::{BranchState, Commit, RepoConfig};
 pub use range::ByteRange;
 pub use repo::{
     CopyOptions, DataCheck, FsckOptions, FsckProblem, FsckReport, GcOptions, GcReport, HistoryPage,
-    Listing, MergeOptions, MergeStrategy, ObjectOptions, ProblemKind, RepoOptions, Repository,
-    ResetScope, SignatureProblem, SignatureReport,
+    Listing, MergeOptions, MergeQueueOptions, MergeStrategy, ObjectOptions, ProblemKind,
+    QueueObserver, QueueRejection, RepoOptions, Repository, ResetScope, SignatureProblem,
+    SignatureReport,
 };
 pub use signing::{CommitSignature, PublicKey, SigningKey, TrustedKeys, Verification};
 pub use store::{Stats, Store};
