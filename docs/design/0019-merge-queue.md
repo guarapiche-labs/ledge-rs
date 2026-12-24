@@ -1,6 +1,6 @@
 # Merge queue: many merges into one branch, each its own commit, few compare-and-swaps
 
-- **Status:** Accepted (PR #323). Implementation: the slow test store and the targets (#324), `TreeBatch` (#327), the queue in core (PR 3); server, chart, load test and routing to come (PRs 4–6)
+- **Status:** Accepted (PR #323). Implementation: the slow test store and the targets (#324), `TreeBatch` (#327), the queue in core (#334), the load test (#336), server flags, metrics and chart (PR 4) and routing (PR 6)
 - **Date:** 2026-12-24
 - **Crates:** `ledge-rs-core` (`Trees`, `merge`, a new `repo/queue.rs`, errors), `ledge-rs-server` (configuration, metrics, routing between replicas), `ledge-rs-client` (retries; the load test's burst scenario), `deploy/helm/ledge` (values, a headless Service)
 - **Issue:** #135 (F6 of the distributed-systems review). Targets: #264, question 4 (Gian, 2026-12-24). Decisions on this note: PR #323 (Gian, 2026-12-24). Builds on #267 (idempotency keys) for clients that time out.

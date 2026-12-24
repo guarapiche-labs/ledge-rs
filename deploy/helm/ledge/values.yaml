@@ -98,6 +98,12 @@ mergeQueue:
   maxWaitSeconds: 30        # LEDGE_MERGE_QUEUE_MAX_WAIT_SECONDS
   batchMaxMerges: 32        # LEDGE_MERGE_BATCH_MAX_MERGES: merges per compare-and-swap
   batchMaxPaths: 100000     # LEDGE_MERGE_BATCH_MAX_PATHS: a larger merge is published alone
+# Route each branch's merges to one replica, so one queue batches them all
+# (design 0019): a headless Service lists the pods, and a replica forwards a
+# merge to the branch's owner, which authenticates it again. Only applies
+# with more than one replica (or the autoscaler).
+routing:
+  enabled: true
 # Audit log (design 0012): stdout (`ledge::audit`) and MAC-chained batches in
 # `_ledge/audit/` (needs `integrity.existingSecret`). By default, events wait up
 # to `flushSeconds` in memory before being written to storage; set `sync: true`
