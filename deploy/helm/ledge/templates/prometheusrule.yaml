@@ -41,6 +41,12 @@ spec:
             summary: 'Slow ledge requests on {{ "{{" }} $labels.route {{ "}}" }}'
             description: 'p99 latency above {{ . }} s for 15 minutes.'
         {{- end }}
+        - alert: LedgeMergeQueueRejections
+          expr: sum by (repo, reason) (increase(ledge_merge_queue_rejected_total{ {{- $sel }}}[10m])) > 0
+          labels: {severity: info}
+          annotations:
+            summary: 'Merges into {{ "{{" }} $labels.repo {{ "}}" }} were refused ({{ "{{" }} $labels.reason {{ "}}" }})'
+            description: 'The merge queue refused merges in the last 10 minutes (design 0019): full or paths means more merges at once than mergeQueue allows; deadline means a branch publishes slower than merges arrive. Callers got 503 concurrent-update and nothing changed; ledge-rs-client retries it.'
         - alert: LedgeFsckProblems
           expr: max by (repo) (ledge_fsck_problems{ {{- $sel }}}) > 0
           labels: {severity: critical}

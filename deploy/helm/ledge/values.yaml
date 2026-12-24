@@ -88,6 +88,16 @@ logFormat: json
 # repositories (LEDGE_CACHE_MIB). Keep it well below resources.limits.memory;
 # raise both together for large or many repositories.
 cacheMiB: 128
+# Merge queue (design 0019): concurrent merges into one branch wait here and
+# are published in batches, one commit each. A refused merge answers 503
+# concurrent-update (nothing changed; retry). Keep maxWaitSeconds below the
+# ingress or load balancer timeout.
+mergeQueue:
+  maxWaiting: 256           # LEDGE_MERGE_QUEUE_MAX_WAITING: merges waiting per branch
+  maxWaitingPaths: 1000000  # LEDGE_MERGE_QUEUE_MAX_WAITING_PATHS: their changed paths, per branch
+  maxWaitSeconds: 30        # LEDGE_MERGE_QUEUE_MAX_WAIT_SECONDS
+  batchMaxMerges: 32        # LEDGE_MERGE_BATCH_MAX_MERGES: merges per compare-and-swap
+  batchMaxPaths: 100000     # LEDGE_MERGE_BATCH_MAX_PATHS: a larger merge is published alone
 # Audit log (design 0012): stdout (`ledge::audit`) and MAC-chained batches in
 # `_ledge/audit/` (needs `integrity.existingSecret`). By default, events wait up
 # to `flushSeconds` in memory before being written to storage; set `sync: true`

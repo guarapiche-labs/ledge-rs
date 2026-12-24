@@ -111,6 +111,27 @@ struct Args {
     /// all repositories (#148). Keep it well below the pod's memory limit.
     #[arg(long, env = "LEDGE_CACHE_MIB", default_value_t = 128)]
     cache_mib: u64,
+    /// Merges waiting per branch before more are refused with
+    /// `concurrent-update` (design 0019).
+    #[arg(long, env = "LEDGE_MERGE_QUEUE_MAX_WAITING", default_value_t = 256)]
+    merge_queue_max_waiting: usize,
+    /// Changed paths waiting per branch (their sum): bounds the queue's memory.
+    #[arg(
+        long,
+        env = "LEDGE_MERGE_QUEUE_MAX_WAITING_PATHS",
+        default_value_t = 1_000_000
+    )]
+    merge_queue_max_waiting_paths: usize,
+    /// Seconds a merge may wait for its batch; then it fails with
+    /// `concurrent-update`. Keep it below the ingress timeout.
+    #[arg(long, env = "LEDGE_MERGE_QUEUE_MAX_WAIT_SECONDS", default_value_t = 30)]
+    merge_queue_max_wait_seconds: u64,
+    /// Merges per batch (one compare-and-swap).
+    #[arg(long, env = "LEDGE_MERGE_BATCH_MAX_MERGES", default_value_t = 32)]
+    merge_batch_max_merges: usize,
+    /// Changed paths per batch; a larger merge is published alone.
+    #[arg(long, env = "LEDGE_MERGE_BATCH_MAX_PATHS", default_value_t = 100_000)]
+    merge_batch_max_paths: usize,
     /// Emit audit JSON lines on the `ledge::audit` tracing target (stdout; design 0012).
     #[arg(long, env = "LEDGE_AUDIT_LOG", default_value_t = true, action = clap::ArgAction::Set)]
     audit_log: bool,
@@ -269,6 +290,32 @@ async fn auth_on(
     Ok(AuthMode::Enforced(Arc::new(auth)))
 }
 
+/// The merge queue's limits from the flags (design 0019, "Limits").
+fn merge_queue_options(args: &Args) -> Result<ledge_rs_core::MergeQueueOptions, String> {
+    let limits = [
+        ("--merge-queue-max-waiting", args.merge_queue_max_waiting),
+        (
+            "--merge-queue-max-waiting-paths",
+            args.merge_queue_max_waiting_paths,
+        ),
+        ("--merge-batch-max-merges", args.merge_batch_max_merges),
+        ("--merge-batch-max-paths", args.merge_batch_max_paths),
+    ];
+    if let Some((flag, _)) = limits.iter().find(|(_, v)| *v == 0) {
+        return Err(format!("{flag} must be at least 1"));
+    }
+    if args.merge_queue_max_wait_seconds == 0 {
+        return Err("--merge-queue-max-wait-seconds must be at least 1".into());
+    }
+    Ok(ledge_rs_core::MergeQueueOptions {
+        max_waiting: args.merge_queue_max_waiting,
+        max_waiting_paths: args.merge_queue_max_waiting_paths,
+        max_wait: std::time::Duration::from_secs(args.merge_queue_max_wait_seconds),
+        batch_max_merges: args.merge_batch_max_merges,
+        batch_max_paths: args.merge_batch_max_paths,
+    })
+}
+
 async fn shutdown_signal() {
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;
@@ -399,7 +446,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .with_committer("ledge-server")
             .with_signing(signer, trusted)
             .with_cache(ledge_rs_core::Cache::new(args.cache_mib << 20))
-            .with_observer(observer, args.audit_max_paths),
+            .with_observer(observer, args.audit_max_paths)
+            .with_merge_queue(
+                merge_queue_options(&args)?,
+                Some(Arc::new(observability::QueueMetrics::default())),
+            ),
         auth,
     });
     state
