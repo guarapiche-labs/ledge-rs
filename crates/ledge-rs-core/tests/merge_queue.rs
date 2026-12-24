@@ -1,11 +1,11 @@
 //! Many merges into one branch (#135, design 0019): the targets the merge
 //! queue must reach, measured on a store with S3-like latency.
 //!
-//! The target tests are `#[ignore]` until the queue lands (design 0019,
-//! "Implementation plan", PR 3). Run them to see today's numbers:
+//! The burst tests run in CI. The sustained one takes 20 s, so it runs by
+//! hand; `--nocapture` prints every test's latencies:
 //!
 //! ```sh
-//! cargo test --release -p ledge-rs-core --test merge_queue -- --ignored --nocapture
+//! cargo test --release -p ledge-rs-core --test merge_queue -- --include-ignored --nocapture
 //! ```
 
 mod slow_store;
@@ -137,7 +137,6 @@ async fn one_commit_per_merge(r: &Repository, n: usize) {
 /// 50 runs finish together and merge into `main` at once (#264, question 4):
 /// all succeed, p99 under 2 s, one commit each.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "design 0019's target; passes once the merge queue lands (#135)"]
 async fn burst_of_50_merges_into_one_branch() {
     const N: usize = 50;
     let (_store, r) = runs(N).await;
@@ -165,7 +164,7 @@ async fn burst_of_50_merges_into_one_branch() {
 /// Merges arriving at 50/s for 20 s (#264, question 4): none fails, and
 /// latency stays bounded (p99 under 2 s).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "design 0019's target; passes once the merge queue lands (#135)"]
+#[ignore = "20 s; run by hand (see the module docs)"]
 async fn sustained_50_merges_per_second() {
     const RATE: u32 = 50;
     const N: usize = 1000; // 20 s
@@ -195,7 +194,6 @@ async fn sustained_50_merges_per_second() {
 /// Two processes (two separately opened handles, so two queues) share one
 /// branch: a 50-merge burst split between them all succeeds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "design 0019's target; passes once the merge queue lands (#135)"]
 async fn burst_split_across_two_replicas() {
     const N: usize = 50;
     let (store, r) = runs(N).await;
