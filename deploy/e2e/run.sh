@@ -149,7 +149,7 @@ kubectl run merge-burst --image=docker.io/curlimages/curl:8.11.1 --restart=Never
     wait'
 kubectl wait --for=jsonpath='{.status.phase}'=Succeeded pod/merge-burst --timeout=120s
 kubectl logs merge-burst | tee /tmp/burst.txt
-test "$(grep -c '^200$' /tmp/burst.txt)" = 8
+test "$(grep -c '^201$' /tmp/burst.txt)" = 8
 for i in 1 2 3 4 5 6 7 8; do test "$("$LEDGE" cat main "burst/$i.txt")" = "$i"; done
 forwarded=0
 for p in $(kubectl get pods -l app.kubernetes.io/name=ledge -o jsonpath='{.items[*].metadata.name}'); do
