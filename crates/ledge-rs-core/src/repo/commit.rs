@@ -15,7 +15,19 @@ use crate::id::CommitId;
 use crate::model::Commit;
 
 impl Repository {
-    pub(super) async fn write_commit(&self, mut c: Commit) -> Result<CommitId> {
+    pub(super) async fn write_commit(&self, c: Commit) -> Result<CommitId> {
+        let (id, bytes, _) = self.seal_commit(c);
+        self.inner
+            .store
+            .put_if_absent(&commit_key(&id), bytes)
+            .await?;
+        Ok(id)
+    }
+
+    /// A commit as it will be stored: author normalized, signed if this
+    /// repository signs, encoded. Returns its id, bytes and final form;
+    /// nothing is stored (the merge queue stores a batch's commits at once).
+    pub(super) fn seal_commit(&self, mut c: Commit) -> (CommitId, bytes::Bytes, Commit) {
         if c.author.as_deref() == Some(c.committer.as_str()) {
             c.author = None;
         }
@@ -23,12 +35,7 @@ impl Repository {
             c.signature = Some(key.sign(&c));
         }
         let bytes = to_json(&c);
-        let id = CommitId::of(&bytes);
-        self.inner
-            .store
-            .put_if_absent(&commit_key(&id), bytes)
-            .await?;
-        Ok(id)
+        (CommitId::of(&bytes), bytes, c)
     }
 
     /// Read a commit.
