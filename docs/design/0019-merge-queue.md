@@ -269,11 +269,10 @@ Two waves. The core changes are sequential (one crate); the rest fan out.
 2. **The defaults** stand: 256 waiting merges and 1M waiting paths per branch, a 30 s wait, and batches of 32 merges or 100,000 paths.
 3. **The queue is on everywhere,** embedded included. Waiting is invisible to callers (see "Where the queue lives").
 4. **`commit_changes` stays out** until the delta-rs integration starts.
-5. **Routing each branch to one replica is part of this design.** It's done in the server, not at the ingress ("Several replicas"); that choice is open for review below.
+5. **Routing each branch to one replica is part of this design.** It's done **in the server**, not at the ingress ("Several replicas").
 
 ## Open questions (for review)
-1. **Routing in the server** (proposed, for in-cluster clients and any ingress), or a chart option for ingress-level hashing instead?
-2. **Forwarding credentials between pods** (the raw request, authenticated again by the owner): approved as described under "Security"?
+1. **Forwarding credentials between pods** (the raw request, authenticated again by the owner): approved as described under "Security"?
 
 ## Alternatives considered
 - **A plain per-branch lock** around the whole merge (the experiment): fair, but about 25% slower, because everything is serialized. Rejected.
