@@ -379,7 +379,7 @@ interop = [
 [package.metadata]
 requires-dist = [
     { name = "fsspec", marker = "extra == 'fsspec'", specifier = ">=2024.2" },
-    { name = "marimo", marker = "python_full_version >= '3.11' and extra == 'demo'", specifier = ">=0.26" },
+    { name = "marimo", marker = "python_full_version >= '3.11' and extra == 'demo'", specifier = ">=0.26,<1" },
     { name = "polars", marker = "extra == 'demo'", specifier = ">=1.10,<3" },
 ]
 provides-extras = ["demo", "fsspec"]

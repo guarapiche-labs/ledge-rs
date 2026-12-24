@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["ledge-rs-py", "marimo>=0.26", "polars>=1.10,<3"]
+# dependencies = ["ledge-rs-py", "marimo>=0.26,<1", "polars>=1.10,<3"]
 # ///
 """ledgers in five minutes: branch, change, review, merge.
 
