@@ -169,9 +169,63 @@ async fn unchanged_and_stored_nodes_are_not_written_again() {
     assert_eq!(diff[0].right, Some(entry(99)));
 }
 
+/// `Trees::apply` stores what it rewrites in one concurrent round, however
+/// deep the tree (#328): the changed leaf and every inner node above it
+/// together, not one round trip per level.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_apply_stores_its_nodes_in_one_round() {
+    let latency = Duration::from_millis(50);
+    let entries: Vec<_> = (0..5000u64)
+        .map(|i| (format!("k{i:05}"), entry(i + 1)))
+        .collect();
+    let mem: Arc<InMemory> = Arc::new(InMemory::new());
+    let root = Trees::new(Store::new(mem.clone(), ""), SMALL)
+        .build(entries)
+        .await
+        .unwrap();
+    let slow = Store::new(mem, "").with_latency(latency, latency);
+    let trees = Trees::new(slow.clone(), SMALL);
+    trees.scan(root, "").await.unwrap(); // warm the cache: measure writes only
+    let depth = {
+        let mut n = trees.load(root).await.unwrap();
+        let mut depth = 1;
+        while let ledge_rs_core::tree::Node::Inner { children, .. } = &*n {
+            n = trees.load(children[0].id).await.unwrap();
+            depth += 1;
+        }
+        depth
+    };
+    assert!(depth >= 5, "a deep tree: {depth} levels");
+
+    let puts = slow.stats().puts;
+    let t = Instant::now();
+    let changed = trees
+        .apply(
+            root,
+            BTreeMap::from([("k02500".to_owned(), Some(entry(9_999_999)))]),
+        )
+        .await
+        .unwrap();
+    let took = t.elapsed();
+    assert_ne!(changed, root);
+    let written = slow.stats().puts - puts;
+    assert_eq!(written, depth, "one node per level");
+    // One round of writes, where one per level would take `depth` rounds.
+    assert!(
+        took < latency * 2,
+        "{written} nodes in {took:?}: more than one round of {latency:?}"
+    );
+    // And they are stored: a cold handle reads the new tree.
+    let cold = Trees::new(slow, SMALL);
+    assert_eq!(
+        cold.get(changed, "k02500").await.unwrap(),
+        Some(entry(9_999_999))
+    );
+}
+
 /// The point of the batch: a flush is one concurrent round, however many
-/// trees were chained, where applying one by one pays a round trip per
-/// tree level and per change set.
+/// trees were chained, where applying one by one pays a round per change
+/// set (and before #328, one per tree level as well).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_flush_costs_one_round_of_writes() {
     let latency = Duration::from_millis(20);
@@ -179,9 +233,9 @@ async fn a_flush_costs_one_round_of_writes() {
         .map(|i| (format!("k{i:05}"), entry(i + 1)))
         .collect();
     let mut rng = StdRng::seed_from_u64(7);
-    let steps: Vec<BTreeMap<String, Option<Entry>>> = (0..10)
+    let steps: Vec<BTreeMap<String, Option<Entry>>> = (0..30)
         .map(|_| {
-            (0..5)
+            (0..2)
                 .map(|_| {
                     (
                         format!("k{:05}", rng.random_range(0..5000)),
@@ -226,10 +280,11 @@ async fn a_flush_costs_one_round_of_writes() {
         "{stored} nodes: enough for more than one round"
     );
     eprintln!("{stored} nodes: batched {batched:?}, one by one {one_by_one:?}");
-    // The batch pays about one round per 64 nodes (plus CPU, which dominates
-    // in debug builds); one by one pays a round trip per changed node level.
+    // One by one pays at least one round per change set; the batch about one
+    // round per 64 nodes (plus CPU, which dominates in debug builds).
+    assert!(one_by_one >= latency * u32::try_from(steps.len()).unwrap());
     assert!(
-        batched * 4 < one_by_one,
+        batched * 3 < one_by_one * 2,
         "batched {batched:?} vs one by one {one_by_one:?}"
     );
 }

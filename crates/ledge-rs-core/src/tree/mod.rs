@@ -254,12 +254,19 @@ impl Trees {
     ///
     /// A put whose entry has the same identity as the existing one keeps the
     /// existing entry, so no-op writes do not change the tree.
+    ///
+    /// The rewritten nodes, of every level, are stored in one concurrent
+    /// round before it returns (#328): the change is built in a
+    /// [`TreeBatch`] and flushed.
     pub async fn apply(
         &self,
         root: TreeId,
         changes: BTreeMap<String, Option<Entry>>,
     ) -> Result<TreeId> {
-        self.io().apply(root, changes).await
+        let batch = self.batch();
+        let root = batch.apply(root, changes).await?;
+        batch.flush().await?;
+        Ok(root)
     }
 
     /// Differences between two trees, in path order. Leaves present in both
