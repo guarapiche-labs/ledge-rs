@@ -28,6 +28,10 @@
       "section": "Dependencies"
     },
     {
+      "type": "refactor",
+      "section": "Code refactoring"
+    },
+    {
       "type": "chore",
       "section": "Miscellaneous",
       "hidden": true
