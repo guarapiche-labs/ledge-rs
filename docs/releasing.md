@@ -14,7 +14,7 @@ Releases are cut by [release-please](https://github.com/googleapis/release-pleas
 
 Both registries use **trusted publishing**: GitHub's OIDC token, with no API token stored in the repository. The one exception is the very first crates.io publish (below).
 
-The first release is **v0.1.0**. `release-please-config.json` pins it with `"release-as": "0.1.0"`; **remove that line once v0.1.0 is out**, after which versions follow the commits (`feat` bumps the patch and a breaking change bumps the minor version while below 1.0).
+The first release was **v0.1.0** (2026-12-23), pinned with `"release-as": "0.1.0"` in `release-please-config.json` until it was out. Since then, versions follow the commits: `feat` bumps the patch, and a breaking change bumps the minor version while below 1.0.
 
 ## Dry run
 
