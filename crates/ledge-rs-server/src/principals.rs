@@ -107,14 +107,41 @@ static ARGON2_SLOTS: std::sync::LazyLock<tokio::sync::Semaphore> = std::sync::La
     tokio::sync::Semaphore::new(cpus.max(2))
 });
 
+/// Counts one waiter in a gauge for as long as it lives (RC-10).
+struct Waiting(metrics::Gauge);
+
+impl Waiting {
+    fn new(gauge: metrics::Gauge) -> Self {
+        gauge.increment(1.0);
+        Self(gauge)
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.0.decrement(1.0);
+    }
+}
+
+/// A permit from `slots`, counting the wait in `waiting`. The count is undone
+/// however the wait ends: with a permit, an error, or the request being
+/// cancelled while it waits (a client that disconnects), which used to leave
+/// the gauge one too high for good (RC-10).
+async fn acquire_counted(
+    slots: &tokio::sync::Semaphore,
+    waiting: metrics::Gauge,
+) -> Result<tokio::sync::SemaphorePermit<'_>, tokio::sync::AcquireError> {
+    let _waiting = Waiting::new(waiting);
+    slots.acquire().await
+}
+
 /// Run `f` (an Argon2 hash or check) on a blocking thread, at most
 /// [`ARGON2_SLOTS`] at a time.
 async fn argon2<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, Error> {
     let waiting = metrics::gauge!("ledge_auth_verifications_waiting");
-    waiting.increment(1.0);
-    let permit = ARGON2_SLOTS.acquire().await;
-    waiting.decrement(1.0);
-    let _permit = permit.map_err(|e| corrupt("argon2", e))?;
+    let _permit = acquire_counted(&ARGON2_SLOTS, waiting)
+        .await
+        .map_err(|e| corrupt("argon2", e))?;
     tokio::task::spawn_blocking(f)
         .await
         .map_err(|e| corrupt("argon2", e))
@@ -569,5 +596,57 @@ impl PrincipalStore {
         Err(Error::ConcurrentUpdate(format!(
             "bootstrap of principal {name}"
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    use super::*;
+
+    /// A gauge that keeps its value, in thousandths.
+    #[derive(Default)]
+    struct Counter(AtomicI64);
+
+    impl metrics::GaugeFn for Counter {
+        #[allow(clippy::cast_possible_truncation)]
+        fn increment(&self, v: f64) {
+            self.0.fetch_add((v * 1000.0) as i64, Ordering::SeqCst);
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        fn decrement(&self, v: f64) {
+            self.0.fetch_sub((v * 1000.0) as i64, Ordering::SeqCst);
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        fn set(&self, v: f64) {
+            self.0.store((v * 1000.0) as i64, Ordering::SeqCst);
+        }
+    }
+
+    /// RC-10: a request cancelled while it waits for an Argon2 slot used to
+    /// leave `ledge_auth_verifications_waiting` one too high for good.
+    #[tokio::test]
+    async fn a_cancelled_wait_is_uncounted() {
+        let counter = Arc::new(Counter::default());
+        let slots = Arc::new(tokio::sync::Semaphore::new(0)); // every slot busy
+        let task = {
+            let (slots, gauge) = (slots.clone(), metrics::Gauge::from_arc(counter.clone()));
+            tokio::spawn(async move { acquire_counted(&slots, gauge).await.map(|_| ()) })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(counter.0.load(Ordering::SeqCst), 1000, "waiting");
+        task.abort(); // the client went away
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert_eq!(counter.0.load(Ordering::SeqCst), 0, "uncounted");
+
+        // and a wait that gets its permit is uncounted too
+        slots.add_permits(1);
+        let permit = acquire_counted(&slots, metrics::Gauge::from_arc(counter.clone()))
+            .await
+            .unwrap();
+        assert_eq!(counter.0.load(Ordering::SeqCst), 0);
+        drop(permit);
     }
 }
