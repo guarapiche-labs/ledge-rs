@@ -34,6 +34,8 @@ mod history;
 mod keys;
 mod merge;
 mod options;
+mod publish;
+mod queue;
 mod refs;
 mod reset;
 mod settings;
@@ -49,6 +51,7 @@ use keys::{
 };
 pub(crate) use keys::{RETIRED_PREFIX, retired_key};
 pub use options::{MergeOptions, MergeStrategy, ObjectOptions, RepoOptions, ResetScope};
+pub use queue::{MergeQueueOptions, QueueObserver, QueueRejection};
 pub use verify::{SignatureProblem, SignatureReport};
 
 const FORMAT: u32 = 1;
@@ -101,6 +104,8 @@ struct Inner {
     /// Protected-branch patterns, refreshed from `repo.json` at most every
     /// `SETTINGS_TTL` so changes made elsewhere take effect quickly.
     protection: std::sync::Mutex<Option<(std::time::Instant, Vec<String>)>>,
+    /// Merges waiting to be published, per branch (design 0019).
+    queues: queue::Queues,
 }
 
 const SETTINGS_TTL: std::time::Duration = std::time::Duration::from_secs(10);
@@ -233,6 +238,7 @@ impl Repository {
                 cache,
                 ns,
                 protection: std::sync::Mutex::default(),
+                queues: queue::Queues::default(),
             }),
             identity,
         }

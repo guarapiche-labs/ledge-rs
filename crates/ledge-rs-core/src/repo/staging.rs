@@ -311,6 +311,15 @@ impl Repository {
     /// Uncommitted changes on `branch`, relative to its head commit.
     pub async fn uncommitted(&self, branch: &str) -> Result<Vec<Change>> {
         let (state, _) = self.branch(branch).await?;
+        self.uncommitted_at(&state).await
+    }
+
+    /// Whether a branch in `state` has uncommitted changes (merges refuse it).
+    pub(super) async fn is_dirty(&self, state: &BranchState) -> Result<bool> {
+        Ok(!self.uncommitted_at(state).await?.is_empty())
+    }
+
+    async fn uncommitted_at(&self, state: &BranchState) -> Result<Vec<Change>> {
         let tree = self.commit_info(state.commit).await?.tree;
         let staged = self.read_staged(&state.tokens()).await?;
         let mut out = Vec::new();

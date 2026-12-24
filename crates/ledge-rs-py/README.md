@@ -16,6 +16,48 @@ uv sync --project crates/ledge-rs-py --extra fsspec      # builds the extension 
 uv run --project crates/ledge-rs-py --no-sync python     # a Python with ledgers importable
 ```
 
+## DataFrames in, DataFrames out
+
+`write_table` takes a DataFrame and `read_table` gives one back. The file format comes from the path's extension.
+
+```python
+import polars as pl
+import ledgers
+
+repo = ledgers.Repository.in_memory()
+repo.create_branch("run-7")
+
+orders = pl.DataFrame({"order": [7, 8], "customer": [3, 1], "total": [19.5, 4.25]})
+repo.write_table("run-7", "orders/2026-12-24.parquet", orders)
+repo.commit("run-7", "run 7: orders")
+
+# Read it back at any ref: a branch, a tag, a commit id, or main~3.
+back = pl.DataFrame(repo.read_table("run-7", "orders/2026-12-24.parquet", columns=["order", "total"]))
+print(back.shape)                        # (2, 2)
+
+# The same data gives the same bytes, so writing it again changes nothing.
+repo.write_table("run-7", "orders/2026-12-24.parquet", orders)
+print(repo.uncommitted("run-7"))         # []
+```
+
+- **Inputs:** anything that exports an Arrow stream (`__arrow_c_stream__`):
+  - Polars, PyArrow and DuckDB tables;
+  - pandas 2.2+, or older pandas with pyarrow installed. The index is dropped; pass `index=True` to keep it as columns;
+  - a `TableReader`, so a table can be copied without a round trip through Python.
+
+  `put` and `commit_files` take tables too, alongside `bytes`.
+- **Outputs:** `read_table` returns a `TableReader`. Pass it to `pl.DataFrame(...)`, `pyarrow.table(...)` (then `.to_pandas()` for pandas) or `duckdb.from_arrow(...)`.
+  - It reads the commit the ref resolves to, so uncommitted changes aren't included.
+  - It can be consumed once.
+  - With `columns=`, a Parquet read fetches only those columns' bytes.
+- **Formats:**
+  - `.parquet`, which is also the default for any other extension. Snappy-compressed unless you pass `compression=`; `row_group_size=` is optional;
+  - `.csv` and `.tsv`;
+  - `.json`, `.jsonl` and `.ndjson`, all written as JSON lines.
+- **Casts:** when a format can't store a column's type, the column is cast, with a `ledgers.TypeCoercionWarning`. For example, a list column in a CSV becomes JSON text. `strict=True` raises instead. Unions can't be cast, so they raise.
+- **Memory:** tables stream in both directions, one batch at a time, with the GIL released. A 2 GB table writes and reads in well under 100 MB.
+- **Scope:** single files only. Delta Lake and Iceberg tables are delta-rs's job, through [`deltalake-ledge`](https://github.com/guarapiche-labs/ledge-rs/issues/271), and the catalogs' ([#272](https://github.com/guarapiche-labs/ledge-rs/issues/272), [#273](https://github.com/guarapiche-labs/ledge-rs/issues/273)).
+
 ## From a pipeline run to a merged branch
 
 A repository lives in a directory or bucket prefix. This one is in memory, so the example runs anywhere; `Repository.local("/data/lake", create=True)` or `Repository.s3("bucket", "lake", create=True)` work the same way.
@@ -79,7 +121,7 @@ repo = ledgers.Repository.connect(
 
 ## Batch commits, history, files
 
-- `commit_files(branch, {"path": bytes, "gone.csv": None}, message)` writes and commits in one step, without staging: the fast path for a run that knows its whole output.
+- `commit_files(branch, {"path": bytes_or_dataframe, "gone.csv": None}, message)` writes and commits in one step, without staging: the fast path for a run that knows its whole output.
 - `log(ref, path="customers.csv")` lists the commits that changed one file; `stat`, `list(ref, prefix, recursive=False, detail=True)`, `copy`, `move` and `delete(..., recursive=True)` work on files and directories without copying bytes.
 - `get(ref, path, start, end)` reads a byte range; `reset`, `reset_hard` and `revert` undo work like their git namesakes.
 - `fsck()` checks integrity; `verify_signatures()` checks signed commits; `gc(dry_run=False)` removes unreferenced data.
