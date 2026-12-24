@@ -15,7 +15,7 @@
 //! entries rewrites about `k` leaves plus their ancestors; and a diff only
 //! loads leaves that are not shared between the two trees.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -33,6 +33,8 @@ use crate::store::Store;
 const MAGIC: &[u8; 4] = b"LDT1";
 const LEAF: u8 = 0;
 const FETCH_CONCURRENCY: usize = 32;
+/// Concurrent node writes when a [`TreeBatch`] is flushed.
+const WRITE_CONCURRENCY: usize = 64;
 
 /// Chunking parameters. Fixed per repository: changing them changes every
 /// tree's shape, so trees built with different parameters share nothing.
@@ -281,25 +283,6 @@ impl Trees {
         self.ns.store(Cache::namespace(), Ordering::Relaxed);
     }
 
-    /// Load one node.
-    pub async fn load(&self, id: TreeId) -> Result<Arc<Node>> {
-        if let Some(n) = self.cached(&id) {
-            return Ok(n);
-        }
-        let key = node_key(&id);
-        let (bytes, _) = self
-            .store
-            .get(&key)
-            .await?
-            .ok_or_else(|| Error::NotFound(key.clone()))?;
-        if blake3::hash(&bytes).as_bytes() != &id.0 {
-            return Err(Error::corrupt(key, "content hash mismatch"));
-        }
-        let node = Arc::new(Node::decode(&bytes, &key)?);
-        self.remember(id, node.clone());
-        Ok(node)
-    }
-
     /// Read a node from storage, bypassing the cache (for fsck): `Ok(None)`
     /// if missing, `Err(reason)` inside if the bytes don't hash to `id` or
     /// don't decode.
@@ -317,6 +300,275 @@ impl Trees {
         Ok(Some(Node::decode(&bytes, &key).map_err(|e| e.to_string())))
     }
 
+    /// Load one node.
+    pub async fn load(&self, id: TreeId) -> Result<Arc<Node>> {
+        self.io().load(id).await
+    }
+
+    /// The empty tree.
+    pub async fn empty(&self) -> Result<TreeId> {
+        self.io().empty().await
+    }
+
+    /// Build a tree from entries sorted by path with no duplicates.
+    pub async fn build(&self, entries: Vec<(String, Entry)>) -> Result<TreeId> {
+        self.io().build(entries).await
+    }
+
+    /// All leaf references of a tree, in key order (loads every inner node).
+    pub async fn leaf_refs(&self, root: TreeId) -> Result<Vec<ChildRef>> {
+        self.io().leaf_refs(root).await
+    }
+
+    /// Ids of every node in the tree (for experiments and garbage collection).
+    pub async fn node_ids(&self, root: TreeId) -> Result<HashSet<TreeId>> {
+        self.io().node_ids(root).await
+    }
+
+    /// Look up one path.
+    pub async fn get(&self, root: TreeId, path: &str) -> Result<Option<Entry>> {
+        self.io().get(root, path).await
+    }
+
+    /// All entries whose path starts with `prefix`, in order.
+    pub async fn scan(&self, root: TreeId, prefix: &str) -> Result<Vec<(String, Entry)>> {
+        self.io().scan(root, prefix).await
+    }
+
+    /// The children of directory `prefix` (`""` or ending in `/`): files
+    /// directly in it and its sub-directories, in key order, starting after
+    /// `after`. At most `limit`; the flag says whether more follow.
+    ///
+    /// A sub-directory costs one leaf read at most: after emitting `d/` the
+    /// walk jumps to the first key past it ([`after_dir`]), skipping the
+    /// leaves in between (design 0006).
+    pub async fn children(
+        &self,
+        root: TreeId,
+        prefix: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<Child>, bool)> {
+        self.io().children(root, prefix, after, limit).await
+    }
+
+    /// Apply changes (`None` = delete) to a tree, rewriting only the leaves
+    /// they touch and the inner levels above them.
+    ///
+    /// A put whose entry has the same identity as the existing one keeps the
+    /// existing entry, so no-op writes do not change the tree.
+    pub async fn apply(
+        &self,
+        root: TreeId,
+        changes: BTreeMap<String, Option<Entry>>,
+    ) -> Result<TreeId> {
+        self.io().apply(root, changes).await
+    }
+
+    /// Differences between two trees, in path order. Leaves present in both
+    /// trees are skipped without being loaded.
+    pub async fn diff(&self, left: TreeId, right: TreeId) -> Result<Vec<Change>> {
+        self.io().diff(left, right).await
+    }
+
+    fn io(&self) -> Io<'_> {
+        Io {
+            trees: self,
+            pending: None,
+        }
+    }
+
+    async fn load_many(&self, ids: Vec<TreeId>) -> Result<Vec<Arc<Node>>> {
+        self.io().load_many(ids).await
+    }
+
+    /// `true` if any entry under `prefix` differs between the two trees
+    /// (by [`Entry::same_as`], so re-uploading identical bytes is no change).
+    ///
+    /// Compares the ids of the leaves that cover the prefix's key range, so
+    /// an unchanged directory costs no leaf reads; only when those leaves
+    /// differ (a change inside the range, or next to it in a shared leaf) are
+    /// they loaded and their entries in the range compared.
+    pub async fn prefix_changed(&self, left: TreeId, right: TreeId, prefix: &str) -> Result<bool> {
+        if left == right {
+            return Ok(false);
+        }
+        let (lr, rr) = futures::try_join!(self.leaf_refs(left), self.leaf_refs(right))?;
+        let covering = |refs: &[ChildRef]| -> Vec<TreeId> {
+            let start = refs.partition_point(|c| c.last_key.as_str() < prefix);
+            refs[start..]
+                .iter()
+                .take_while({
+                    // every leaf up to (and including) the first one that ends past the range
+                    let mut done = false;
+                    move |c| {
+                        let take = !done;
+                        done = !c.last_key.starts_with(prefix) && c.last_key.as_str() > prefix;
+                        take
+                    }
+                })
+                .map(|c| c.id)
+                .collect()
+        };
+        let (lc, rc) = (covering(&lr), covering(&rr));
+        if lc == rc {
+            return Ok(false);
+        }
+        let (ln, rn) = futures::try_join!(self.load_many(lc), self.load_many(rc))?;
+        let in_range = |nodes: &[Arc<Node>]| -> Vec<(String, Entry)> {
+            nodes
+                .iter()
+                .flat_map(|n| match &**n {
+                    Node::Leaf(e) => e.clone(),
+                    Node::Inner { .. } => Vec::new(),
+                })
+                .filter(|(k, _)| k.starts_with(prefix))
+                .collect()
+        };
+        let (a, b) = (in_range(&ln), in_range(&rn));
+        Ok(a.len() != b.len()
+            || a.iter()
+                .zip(&b)
+                .any(|((ka, ea), (kb, eb))| ka != kb || !ea.same_as(eb)))
+    }
+}
+
+/// Nodes a [`TreeBatch`] built and hasn't stored yet.
+#[derive(Debug, Default)]
+struct Pending {
+    nodes: std::sync::Mutex<HashMap<TreeId, (Bytes, Arc<Node>)>>,
+}
+
+impl Pending {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<TreeId, (Bytes, Arc<Node>)>> {
+        self.nodes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    fn get(&self, id: &TreeId) -> Option<Arc<Node>> {
+        self.lock().get(id).map(|(_, n)| n.clone())
+    }
+    fn add(&self, id: TreeId, bytes: Bytes, node: Arc<Node>) {
+        self.lock().entry(id).or_insert((bytes, node));
+    }
+}
+
+/// Builds trees in memory and stores all their new nodes at once
+/// ([`TreeBatch::flush`]), instead of one storage round trip per tree level
+/// and per applied change set (design 0019, "Deferred node writes").
+///
+/// Trees built in a batch can be read and changed further in the same
+/// batch ([`get`](Self::get), [`apply`](Self::apply), [`diff`](Self::diff)),
+/// so a chain of changes (`T₁ = apply(T₀, Δ₁)`, `T₂ = apply(T₁, Δ₂)`, ...)
+/// costs no writes until the flush. Nothing is stored before it: a root is
+/// readable by others only after `flush` returns. The pending nodes are
+/// held in memory, outside the byte-bounded cache, so none is lost.
+#[derive(Debug)]
+pub struct TreeBatch<'a> {
+    trees: &'a Trees,
+    pending: Pending,
+}
+
+impl Trees {
+    /// Start a batch of tree changes stored together.
+    #[must_use]
+    pub fn batch(&self) -> TreeBatch<'_> {
+        TreeBatch {
+            trees: self,
+            pending: Pending::default(),
+        }
+    }
+}
+
+impl TreeBatch<'_> {
+    fn io(&self) -> Io<'_> {
+        Io {
+            trees: self.trees,
+            pending: Some(&self.pending),
+        }
+    }
+
+    /// Like [`Trees::apply`], storing nothing until [`flush`](Self::flush).
+    /// `root` may be a stored tree or one built in this batch.
+    pub async fn apply(
+        &self,
+        root: TreeId,
+        changes: BTreeMap<String, Option<Entry>>,
+    ) -> Result<TreeId> {
+        self.io().apply(root, changes).await
+    }
+
+    /// Like [`Trees::get`], also on trees built in this batch.
+    pub async fn get(&self, root: TreeId, path: &str) -> Result<Option<Entry>> {
+        self.io().get(root, path).await
+    }
+
+    /// Like [`Trees::diff`], also on trees built in this batch.
+    pub async fn diff(&self, left: TreeId, right: TreeId) -> Result<Vec<Change>> {
+        self.io().diff(left, right).await
+    }
+
+    /// Nodes built and not stored yet.
+    #[must_use]
+    pub fn pending(&self) -> usize {
+        self.pending.lock().len()
+    }
+
+    /// Store every pending node, concurrently, and add them to the cache.
+    /// Returns how many were stored. On an error, some nodes may be stored
+    /// and others not; none of the batch's roots may then be published.
+    pub async fn flush(self) -> Result<usize> {
+        let nodes: Vec<_> = std::mem::take(&mut *self.pending.lock())
+            .into_iter()
+            .collect();
+        let n = nodes.len();
+        let trees = self.trees;
+        futures::stream::iter(nodes.into_iter().map(|(id, (bytes, node))| async move {
+            // Create-only: an existing node with this hash has these exact bytes.
+            trees.store.put_if_absent(&node_key(&id), bytes).await?;
+            trees.remember(id, node);
+            Ok::<_, Error>(())
+        }))
+        .buffer_unordered(WRITE_CONCURRENCY)
+        .try_collect::<()>()
+        .await?;
+        Ok(n)
+    }
+}
+
+/// Where node reads and writes go: straight to storage, or, in a
+/// [`TreeBatch`], to its overlay of nodes not yet stored (design 0019,
+/// "Deferred node writes").
+#[derive(Clone, Copy)]
+struct Io<'a> {
+    trees: &'a Trees,
+    pending: Option<&'a Pending>,
+}
+
+impl Io<'_> {
+    /// Load one node: from the batch's overlay, the cache, or storage.
+    async fn load(&self, id: TreeId) -> Result<Arc<Node>> {
+        if let Some(n) = self.pending.and_then(|p| p.get(&id)) {
+            return Ok(n);
+        }
+        if let Some(n) = self.trees.cached(&id) {
+            return Ok(n);
+        }
+        let key = node_key(&id);
+        let (bytes, _) = self
+            .trees
+            .store
+            .get(&key)
+            .await?
+            .ok_or_else(|| Error::NotFound(key.clone()))?;
+        if blake3::hash(&bytes).as_bytes() != &id.0 {
+            return Err(Error::corrupt(key, "content hash mismatch"));
+        }
+        let node = Arc::new(Node::decode(&bytes, &key)?);
+        self.trees.remember(id, node.clone());
+        Ok(node)
+    }
+
     async fn load_many(&self, ids: Vec<TreeId>) -> Result<Vec<Arc<Node>>> {
         futures::stream::iter(ids.into_iter().map(|id| self.load(id)))
             .buffered(FETCH_CONCURRENCY)
@@ -324,22 +576,33 @@ impl Trees {
             .await
     }
 
-    /// Store one node (skipped if already known), returning its id.
+    /// Store one node (skipped if already known), returning its id. In a
+    /// batch, the node goes to the overlay instead, until the flush.
     async fn write(&self, node: Node) -> Result<TreeId> {
         let bytes = node.encode();
         let id = TreeId::of(&bytes);
-        if !self.cache.has_node(self.ns.load(Ordering::Relaxed), &id) {
-            // Create-only: an existing node with this hash has these exact bytes.
-            self.store
-                .put_if_absent(&node_key(&id), Bytes::from(bytes))
-                .await?;
-            self.remember(id, Arc::new(node));
+        if self
+            .trees
+            .cache
+            .has_node(self.trees.ns.load(Ordering::Relaxed), &id)
+        {
+            return Ok(id); // cached nodes are stored nodes
         }
+        if let Some(p) = self.pending {
+            p.add(id, Bytes::from(bytes), Arc::new(node));
+            return Ok(id);
+        }
+        // Create-only: an existing node with this hash has these exact bytes.
+        self.trees
+            .store
+            .put_if_absent(&node_key(&id), Bytes::from(bytes))
+            .await?;
+        self.trees.remember(id, Arc::new(node));
         Ok(id)
     }
 
     async fn write_leaves(&self, entries: Vec<(String, Entry)>) -> Result<Vec<ChildRef>> {
-        let chunks = chunk(entries, |(k, _)| k, 0, self.cfg.leaf_target);
+        let chunks = chunk(entries, |(k, _)| k, 0, self.trees.cfg.leaf_target);
         futures::stream::iter(chunks.into_iter().map(|c| async move {
             let last_key = c.last().expect("non-empty chunk").0.clone();
             let count = c.len() as u64;
@@ -365,7 +628,7 @@ impl Trees {
             let chunks = if level >= 60 {
                 vec![cur] // unreachable in practice; guarantees termination
             } else {
-                chunk(cur, |c| &c.last_key, level, self.cfg.inner_target)
+                chunk(cur, |c| &c.last_key, level, self.trees.cfg.inner_target)
             };
             let mut next = Vec::with_capacity(chunks.len());
             for children in chunks {
@@ -384,8 +647,7 @@ impl Trees {
         Ok(cur.pop().expect("one root").id)
     }
 
-    /// Build a tree from entries sorted by path with no duplicates.
-    pub async fn build(&self, entries: Vec<(String, Entry)>) -> Result<TreeId> {
+    async fn build(&self, entries: Vec<(String, Entry)>) -> Result<TreeId> {
         debug_assert!(
             entries.windows(2).all(|w| w[0].0 < w[1].0),
             "sorted, unique"
@@ -395,12 +657,12 @@ impl Trees {
     }
 
     /// The empty tree.
-    pub async fn empty(&self) -> Result<TreeId> {
+    async fn empty(&self) -> Result<TreeId> {
         self.write(Node::Leaf(Vec::new())).await
     }
 
     /// All leaf references of a tree, in key order (loads every inner node).
-    pub async fn leaf_refs(&self, root: TreeId) -> Result<Vec<ChildRef>> {
+    async fn leaf_refs(&self, root: TreeId) -> Result<Vec<ChildRef>> {
         let node = self.load(root).await?;
         let mut frontier = match &*node {
             Node::Leaf(entries) => {
@@ -442,7 +704,7 @@ impl Trees {
     }
 
     /// Ids of every node in the tree (for experiments and garbage collection).
-    pub async fn node_ids(&self, root: TreeId) -> Result<HashSet<TreeId>> {
+    async fn node_ids(&self, root: TreeId) -> Result<HashSet<TreeId>> {
         let mut out = HashSet::from([root]);
         let mut frontier = vec![root];
         while !frontier.is_empty() {
@@ -461,7 +723,7 @@ impl Trees {
     }
 
     /// Look up one path.
-    pub async fn get(&self, root: TreeId, path: &str) -> Result<Option<Entry>> {
+    async fn get(&self, root: TreeId, path: &str) -> Result<Option<Entry>> {
         let mut id = root;
         loop {
             let node = self.load(id).await?;
@@ -484,7 +746,7 @@ impl Trees {
     }
 
     /// All entries whose path starts with `prefix`, in order.
-    pub async fn scan(&self, root: TreeId, prefix: &str) -> Result<Vec<(String, Entry)>> {
+    async fn scan(&self, root: TreeId, prefix: &str) -> Result<Vec<(String, Entry)>> {
         let refs = self.leaf_refs(root).await?;
         let start = refs.partition_point(|c| c.last_key.as_str() < prefix);
         let mut out = Vec::new();
@@ -513,7 +775,7 @@ impl Trees {
     /// A sub-directory costs one leaf read at most: after emitting `d/` the
     /// walk jumps to the first key past it ([`after_dir`]), skipping the
     /// leaves in between (design 0006).
-    pub async fn children(
+    async fn children(
         &self,
         root: TreeId,
         prefix: &str,
@@ -565,7 +827,7 @@ impl Trees {
     ///
     /// A put whose entry has the same identity as the existing one keeps the
     /// existing entry, so no-op writes do not change the tree.
-    pub async fn apply(
+    async fn apply(
         &self,
         root: TreeId,
         changes: BTreeMap<String, Option<Entry>>,
@@ -613,7 +875,7 @@ impl Trees {
                 i += 1;
                 let on_boundary = run
                     .last()
-                    .is_some_and(|(k, _)| is_boundary(0, k, self.cfg.leaf_target));
+                    .is_some_and(|(k, _)| is_boundary(0, k, self.trees.cfg.leaf_target));
                 if i >= refs.len() || on_boundary {
                     break;
                 }
@@ -625,7 +887,7 @@ impl Trees {
 
     /// Differences between two trees, in path order. Leaves present in both
     /// trees are skipped without being loaded.
-    pub async fn diff(&self, left: TreeId, right: TreeId) -> Result<Vec<Change>> {
+    async fn diff(&self, left: TreeId, right: TreeId) -> Result<Vec<Change>> {
         if left == right {
             return Ok(Vec::new());
         }
@@ -698,56 +960,6 @@ impl Trees {
             }
         }
         Ok(out)
-    }
-
-    /// `true` if any entry under `prefix` differs between the two trees
-    /// (by [`Entry::same_as`], so re-uploading identical bytes is no change).
-    ///
-    /// Compares the ids of the leaves that cover the prefix's key range, so
-    /// an unchanged directory costs no leaf reads; only when those leaves
-    /// differ (a change inside the range, or next to it in a shared leaf) are
-    /// they loaded and their entries in the range compared.
-    pub async fn prefix_changed(&self, left: TreeId, right: TreeId, prefix: &str) -> Result<bool> {
-        if left == right {
-            return Ok(false);
-        }
-        let (lr, rr) = futures::try_join!(self.leaf_refs(left), self.leaf_refs(right))?;
-        let covering = |refs: &[ChildRef]| -> Vec<TreeId> {
-            let start = refs.partition_point(|c| c.last_key.as_str() < prefix);
-            refs[start..]
-                .iter()
-                .take_while({
-                    // every leaf up to (and including) the first one that ends past the range
-                    let mut done = false;
-                    move |c| {
-                        let take = !done;
-                        done = !c.last_key.starts_with(prefix) && c.last_key.as_str() > prefix;
-                        take
-                    }
-                })
-                .map(|c| c.id)
-                .collect()
-        };
-        let (lc, rc) = (covering(&lr), covering(&rr));
-        if lc == rc {
-            return Ok(false);
-        }
-        let (ln, rn) = futures::try_join!(self.load_many(lc), self.load_many(rc))?;
-        let in_range = |nodes: &[Arc<Node>]| -> Vec<(String, Entry)> {
-            nodes
-                .iter()
-                .flat_map(|n| match &**n {
-                    Node::Leaf(e) => e.clone(),
-                    Node::Inner { .. } => Vec::new(),
-                })
-                .filter(|(k, _)| k.starts_with(prefix))
-                .collect()
-        };
-        let (a, b) = (in_range(&ln), in_range(&rn));
-        Ok(a.len() != b.len()
-            || a.iter()
-                .zip(&b)
-                .any(|((ka, ea), (kb, eb))| ka != kb || !ea.same_as(eb)))
     }
 }
 
