@@ -67,6 +67,10 @@ pub struct RepoOptions {
     pub observer: Option<Arc<dyn crate::RefObserver>>,
     /// Audit events list the changed paths up to this many; above it, only the count.
     pub audit_max_paths: usize,
+    /// Limits of the merge queue (design 0019).
+    pub merge_queue: crate::MergeQueueOptions,
+    /// Told what the merge queue does, for metrics (design 0019).
+    pub queue_observer: Option<Arc<dyn crate::QueueObserver>>,
     /// Disable the write-validation step of the staging protocol.
     ///
     /// **Unsafe.** Exists only so experiments can show the write loss that
@@ -85,6 +89,8 @@ impl Default for RepoOptions {
             name: String::new(),
             observer: None,
             audit_max_paths: 100,
+            merge_queue: crate::MergeQueueOptions::default(),
+            queue_observer: None,
             unsafe_skip_write_validation: false,
         }
     }
