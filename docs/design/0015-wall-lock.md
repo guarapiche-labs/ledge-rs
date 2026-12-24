@@ -26,7 +26,11 @@ The clean-room wall ([CLEAN_ROOM.md](https://github.com/guarapiche-labs/ledge-rs
   - has `mv`/`rm`/`tee`/`touch`/`chmod`/`ln`/`truncate`/`mkdir`/`patch` with a protected argument;
   - has `cp`/`install`/`rsync`/`scp` whose *last* argument is protected;
   - runs `dd of=`, `sed -i`, `perl -i` or `git checkout`/`restore`/`rm`/`mv` on a protected path;
-  - runs an interpreter (`python`, `node`, `sh`, …) whose text both writes files (`open(…, 'w')`, `write_text`, `writeFile`, …) and names a protected path.
+  - runs an interpreter (`python`, `node`, `sh`, …) whose text writes files (`open(…, 'w')`, `write_text`, `writeFile`, …) and names a protected path *where the script could write to it* (#253):
+    - as a whole string literal, including a fragment the script builds a path from (`'clean-room'`, `'CODEOWNERS'`, `f'{root}/.pi/x'`);
+    - or as an argument the interpreter passes to the script (`python3 x.py tools/clean-room/wall.py`).
+
+    A protected path inside a longer string (prose the script writes into some other file), or as the script an interpreter runs (`python3 tools/clean-room/wall.py scan`, next to an unrelated write), doesn't count. Before #253, any mention anywhere in the text counted. That blocked those two cases, yet let path fragments through (`Path('tools').joinpath('clean-room', 'wall.py')`), which now count. A script that reads a protected file by its literal path while writing another file is still blocked: a whole literal can't be told apart from a write target.
 - **Still allowed:** reading, running and copying *out of* the wall (`python3 tools/clean-room/wall.py scan`, `cp tools/clean-room/wall.py /tmp/x`).
 - **Not caught:** indirection such as `cd` followed by a relative path, variables, `eval` or base64. That is what layer 2 is for.
 
