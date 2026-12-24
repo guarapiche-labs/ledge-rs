@@ -43,7 +43,7 @@ use pyo3::IntoPyObjectExt;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyList, PyTuple};
 
-use crate::LedgeError;
+use crate::errors::LedgeError;
 
 /// The rows of `batch` as a list of dicts, column name to value.
 pub(crate) fn to_pylist<'py>(py: Python<'py>, batch: &RecordBatch) -> PyResult<Bound<'py, PyList>> {

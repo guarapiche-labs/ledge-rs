@@ -73,6 +73,70 @@ impl Table {
     }
 }
 
+/// Why a query didn't produce a result (#194). Each kind gets its own label
+/// and hint in the UI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(feature = "sql"), allow(dead_code))] // only the engine builds most kinds
+pub(crate) enum SqlError {
+    /// The query is wrong: it doesn't parse, isn't one read-only statement,
+    /// or names a column or function that doesn't exist.
+    Invalid(String),
+    /// The tables the query needs can't be loaded: none or several files
+    /// match a name, or they're over the UI's size limit ([`MAX_INPUT`]).
+    Input(String),
+    /// A file can't be read as its format (CSV, Parquet, ...).
+    Read(String),
+    /// The query needs more memory than its pool allows.
+    Memory(String),
+    /// Anything else the engine reported while running the query.
+    Execution(String),
+    /// Reading a table from storage failed.
+    Storage(String),
+}
+
+impl SqlError {
+    /// A short label for the kind of error.
+    pub(crate) fn label(&self) -> &'static str {
+        match self {
+            Self::Invalid(_) => "Invalid query",
+            Self::Input(_) => "Can't load the tables",
+            Self::Read(_) => "Can't read a table",
+            Self::Memory(_) => "Out of memory",
+            Self::Execution(_) => "Query failed",
+            Self::Storage(_) => "Storage error",
+        }
+    }
+
+    /// What to try next, if there is a general hint.
+    pub(crate) fn hint(&self) -> Option<&'static str> {
+        match self {
+            Self::Memory(_) => Some(
+                "Select fewer columns, filter rows earlier, or aggregate before joining. \
+                 Larger work belongs in Python (ledgers, or ledge:// with DuckDB or Polars).",
+            ),
+            _ => None,
+        }
+    }
+
+    /// The message itself.
+    pub(crate) fn message(&self) -> &str {
+        match self {
+            Self::Invalid(m)
+            | Self::Input(m)
+            | Self::Read(m)
+            | Self::Memory(m)
+            | Self::Execution(m)
+            | Self::Storage(m) => m,
+        }
+    }
+}
+
+impl std::fmt::Display for SqlError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.label(), self.message())
+    }
+}
+
 /// What the first (or, for Parquet, last) bytes of a file say about its columns.
 #[cfg(feature = "sql")]
 #[derive(Debug)]
@@ -108,9 +172,11 @@ mod engine {
 
     use bytes::Bytes;
 
-    use super::{Format, Peek, Table};
+    use datafusion::error::DataFusionError;
 
-    type Res<T> = Result<T, String>;
+    use super::{Format, Peek, SqlError, Table};
+
+    type Res<T> = Result<T, SqlError>;
 
     /// A table identifier extracted from the SQL AST.
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -122,8 +188,28 @@ mod engine {
         pub(crate) quoted: bool,
     }
 
-    fn err(e: impl std::fmt::Display) -> String {
-        e.to_string()
+    /// An engine failure that isn't about the query's text.
+    fn err(e: impl std::fmt::Display) -> SqlError {
+        SqlError::Execution(e.to_string())
+    }
+
+    /// A file that can't be read as its format.
+    fn read_err(e: impl std::fmt::Display) -> SqlError {
+        SqlError::Read(e.to_string())
+    }
+
+    /// Classify a `DataFusion` error by its root cause (errors arrive wrapped
+    /// in context): the query's own mistakes, the memory pool, or the rest.
+    pub(super) fn df_err(e: &DataFusionError) -> SqlError {
+        let msg = e.to_string();
+        match e.find_root() {
+            DataFusionError::SQL(..)
+            | DataFusionError::Plan(_)
+            | DataFusionError::SchemaError(..)
+            | DataFusionError::NotImplemented(_) => SqlError::Invalid(msg),
+            DataFusionError::ResourcesExhausted(_) => SqlError::Memory(msg),
+            _ => SqlError::Execution(msg),
+        }
     }
 
     fn norm_ident(ident: &Ident) -> (String, bool) {
@@ -170,12 +256,15 @@ mod engine {
 
     /// Parse `sql` and reject anything that is not a single read-only query.
     fn parse_read_only(sql: &str) -> Res<Statement> {
-        let mut stmts = Parser::parse_sql(&GenericDialect {}, sql).map_err(err)?;
+        let mut stmts = Parser::parse_sql(&GenericDialect {}, sql)
+            .map_err(|e| SqlError::Invalid(e.to_string()))?;
         match stmts.as_slice() {
             [Statement::Query(_) | Statement::Explain { .. }] => Ok(stmts.remove(0)),
-            [] => Err("empty query".into()),
-            [_] => Err("only read-only queries (SELECT, WITH, EXPLAIN) are allowed".into()),
-            _ => Err("one statement at a time".into()),
+            [] => Err(SqlError::Invalid("empty query".into())),
+            [_] => Err(SqlError::Invalid(
+                "only read-only queries (SELECT, WITH, EXPLAIN) are allowed".into(),
+            )),
+            _ => Err(SqlError::Invalid("one statement at a time".into())),
         }
     }
 
@@ -192,7 +281,9 @@ mod engine {
                 if let Statement::Query(q) = statement.as_ref() {
                     collect_query(q, &mut ctes, &mut seen, &mut out);
                 } else {
-                    return Err("only read-only queries (SELECT, WITH, EXPLAIN) are allowed".into());
+                    return Err(SqlError::Invalid(
+                        "only read-only queries (SELECT, WITH, EXPLAIN) are allowed".into(),
+                    ));
                 }
             }
             _ => unreachable!("checked in parse_read_only"),
@@ -344,7 +435,8 @@ mod engine {
     }
 
     fn register(ctx: &SessionContext, name: &str, format: Format, bytes: Bytes) -> Res<()> {
-        let t = ledge_rs_tables::read(format, bytes).map_err(|e| format!("{name}: {e}"))?;
+        let t = ledge_rs_tables::read(format, bytes)
+            .map_err(|e| SqlError::Read(format!("{name}: {e}")))?;
         let table = MemTable::try_new(t.schema, vec![t.batches]).map_err(err)?;
         ctx.register_table(TableReference::bare(name), Arc::new(table))
             .map_err(err)?;
@@ -427,14 +519,17 @@ mod engine {
             .with_allow_ddl(false)
             .with_allow_dml(false)
             .with_allow_statements(false);
-        let df = ctx.sql_with_options(sql, opts).await.map_err(err)?;
+        let df = ctx
+            .sql_with_options(sql, opts)
+            .await
+            .map_err(|e| df_err(&e))?;
         let schema: SchemaRef = Arc::new(df.schema().as_arrow().clone());
         let batches = df
             .limit(0, Some(limit + 1))
-            .map_err(err)?
+            .map_err(|e| df_err(&e))?
             .collect()
             .await
-            .map_err(err)?;
+            .map_err(|e| df_err(&e))?;
         render(&batches, &schema, limit)
     }
 
@@ -472,7 +567,7 @@ mod engine {
                     .with_header(true)
                     .with_delimiter(delim)
                     .infer_schema(Cursor::new(lines()), None)
-                    .map_err(err)?;
+                    .map_err(read_err)?;
                 Ok(cols(&schema))
             }
             Format::Json => {
@@ -480,22 +575,22 @@ mod engine {
                     &mut Cursor::new(lines()),
                     None,
                 )
-                .map_err(err)?;
+                .map_err(read_err)?;
                 Ok(cols(&schema))
             }
             Format::Parquet => {
                 let mut reader = ParquetMetaDataReader::new();
                 match reader.try_parse_sized(bytes, size) {
                     Ok(()) => {
-                        let meta = reader.finish().map_err(err)?;
+                        let meta = reader.finish().map_err(read_err)?;
                         let file = meta.file_metadata();
                         let schema =
                             parquet_to_arrow_schema(file.schema_descr(), file.key_value_metadata())
-                                .map_err(err)?;
+                                .map_err(read_err)?;
                         Ok(cols(&schema))
                     }
                     Err(ParquetError::NeedMoreData(n)) => Ok(Peek::NeedTail(n as u64)),
-                    Err(e) => Err(err(e)),
+                    Err(e) => Err(read_err(e)),
                 }
             }
         }
@@ -518,11 +613,54 @@ mod engine {
 #[cfg(all(test, feature = "sql"))]
 mod tests {
     use bytes::Bytes;
+    use datafusion::error::DataFusionError;
 
     use super::*;
 
     fn csv(s: &str) -> (String, Format, Bytes) {
         ("t".into(), Format::Csv, Bytes::from(s.to_owned()))
+    }
+
+    /// #194: errors say what kind of problem they are, so the UI can label
+    /// them and suggest the right next step.
+    #[tokio::test]
+    async fn errors_are_classified() {
+        let t = || vec![csv("id,name\n1,a\n")];
+        let kind = |e: SqlError| match e {
+            SqlError::Invalid(_) => "invalid",
+            SqlError::Input(_) => "input",
+            SqlError::Read(_) => "read",
+            SqlError::Memory(_) => "memory",
+            SqlError::Execution(_) => "execution",
+            SqlError::Storage(_) => "storage",
+        };
+        for (q, want) in [
+            ("SELEC 1", "invalid"),                      // doesn't parse
+            ("SELECT nope FROM t", "invalid"),           // unknown column
+            ("SELECT * FROM missing", "invalid"),        // unknown table
+            ("SELECT no_such_fn(id) FROM t", "invalid"), // unknown function
+            ("DELETE FROM t", "invalid"),                // not read-only
+        ] {
+            let e = query(t(), q, 10).await.unwrap_err();
+            assert_eq!(kind(e.clone()), want, "{q}: {e:?}");
+        }
+        // a file that isn't what its extension says
+        let bad = vec![(
+            "t".to_owned(),
+            Format::Parquet,
+            Bytes::from_static(b"not parquet"),
+        )];
+        let e = query(bad, "SELECT * FROM t", 10).await.unwrap_err();
+        assert_eq!(kind(e.clone()), "read", "{e:?}");
+        // the memory pool, even when the engine wraps the error in context
+        let oom = DataFusionError::ResourcesExhausted("pool".into());
+        assert_eq!(kind(engine::df_err(&oom)), "memory");
+        let wrapped = oom.context("while sorting");
+        let e = engine::df_err(&wrapped);
+        assert!(e.hint().is_some() && e.label() == "Out of memory", "{e:?}");
+        // anything else
+        let other = DataFusionError::Execution("boom".into());
+        assert_eq!(kind(engine::df_err(&other)), "execution");
     }
 
     #[tokio::test]
@@ -665,7 +803,7 @@ mod tests {
             "EXPLAIN COPY t TO '/tmp/ledge-ui-test.csv'",
         ] {
             let e = query(vec![csv("id\n1\n")], q, 10).await.unwrap_err();
-            assert!(!e.is_empty(), "{q}");
+            assert!(matches!(e, SqlError::Invalid(_)), "{q}: {e:?}");
         }
         assert!(!std::path::Path::new("/tmp/ledge-ui-test.csv").exists());
     }

@@ -22,6 +22,10 @@ on:
       - ".claude/**"
       - ".pi/**"
       - ".githooks/**"
+  # release-please dispatches this on each release tag: tags it creates with
+  # GITHUB_TOKEN start no `push` runs (#303). A dispatch on a tag publishes
+  # like a tag push; on a branch it only tests.
+  workflow_dispatch: {}
   pull_request:
     paths:
       - Dockerfile
@@ -171,9 +175,9 @@ jobs:
           tags: ${{ env.IMAGE }}:e2e
           # PRs: the cheap `e2e` profile. main: `ci`, so the publish job reuses
           # these amd64 layers (#114).
-          build-args: CARGO_PROFILE=${{ github.event_name == 'push' && 'ci' || 'e2e' }}
-          cache-from: type=gha,scope=e2e-${{ github.event_name == 'push' && 'ci' || 'e2e' }}
-          cache-to: type=gha,scope=e2e-${{ github.event_name == 'push' && 'ci' || 'e2e' }},mode=max
+          build-args: CARGO_PROFILE=${{ github.event_name != 'pull_request' && 'ci' || 'e2e' }}
+          cache-from: type=gha,scope=e2e-${{ github.event_name != 'pull_request' && 'ci' || 'e2e' }}
+          cache-to: type=gha,scope=e2e-${{ github.event_name != 'pull_request' && 'ci' || 'e2e' }},mode=max
       # kind, kubectl and helm at the versions in mise.toml / mise.lock (#221)
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
@@ -199,7 +203,9 @@ jobs:
 
   publish:
     name: Publish image and chart
-    if: github.event_name == 'push'
+    if: >-
+      github.event_name == 'push'
+      || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v'))
     needs: [chart, e2e]
     runs-on: ubuntu-latest
     permissions:
