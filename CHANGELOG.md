@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.1.1](https://github.com/guarapiche-labs/ledge-rs/compare/v0.1.0...v0.1.1) (2026-12-24)
+
+
+### Features
+
+* **ui:** SQL errors are labelled by kind (invalid query, can't load the tables, can't read a table, out of memory with a hint, query failed, storage error) ([#194](https://github.com/guarapiche-labs/ledge-rs/issues/194)) ([efd372f](https://github.com/guarapiche-labs/ledge-rs/commit/efd372f16339b10e401c016ade5c856073bb087d))
+
+
+### Bug fixes
+
+* **chart:** a PNG icon, since Artifact Hub can't decode SVG logos ([#305](https://github.com/guarapiche-labs/ledge-rs/issues/305)) ([ba6ffdd](https://github.com/guarapiche-labs/ledge-rs/commit/ba6ffdd269fcad7b9632a2d7d5f712f26b4555db))
+* **clean-room:** the wall lock counts protected paths only where a script could write to them ([#253](https://github.com/guarapiche-labs/ledge-rs/issues/253)) ([#319](https://github.com/guarapiche-labs/ledge-rs/issues/319)) ([001aec6](https://github.com/guarapiche-labs/ledge-rs/commit/001aec6cf696e873f1617c42532e9e6355211a2a))
+* **cli:** --help names server URLs for --repo; ledge ui explains it needs storage; gc's description back on gc ([#250](https://github.com/guarapiche-labs/ledge-rs/issues/250)) ([#318](https://github.com/guarapiche-labs/ledge-rs/issues/318)) ([0cd6c8f](https://github.com/guarapiche-labs/ledge-rs/commit/0cd6c8f7543d9b84bff5aa6c5455a9fdae68f080))
+* **client:** release a 429 response, and its connection, before waiting to retry (RC-11) ([951c62f](https://github.com/guarapiche-labs/ledge-rs/commit/951c62f3e303e76e3eed48c1a9c516e6a3e743b9))
+* **server:** a request cancelled while waiting for an Argon2 slot no longer leaves ledge_auth_verifications_waiting one too high (RC-10) ([951c62f](https://github.com/guarapiche-labs/ledge-rs/commit/951c62f3e303e76e3eed48c1a9c516e6a3e743b9))
+
+
+### Documentation
+
+* **design:** 0017 expected head for batch commits ([#266](https://github.com/guarapiche-labs/ledge-rs/issues/266)), 0018 combined commits ([#268](https://github.com/guarapiche-labs/ledge-rs/issues/268)) ([#321](https://github.com/guarapiche-labs/ledge-rs/issues/321)) ([03c5987](https://github.com/guarapiche-labs/ledge-rs/commit/03c59875352d065bb0b06c92eef2fd9b99881ead))
+* status at the end of session 10 (v0.1.0 published, 0.1.1 next, the [#264](https://github.com/guarapiche-labs/ledge-rs/issues/264) decisions) ([#322](https://github.com/guarapiche-labs/ledge-rs/issues/322)) ([d6a1754](https://github.com/guarapiche-labs/ledge-rs/commit/d6a1754e3d2877e7e0aa4e76897f2bd149812f99))
+
+
+### Code refactoring
+
+* **core:** split repo.rs into eight modules; one cache namespace per Repository ([#193](https://github.com/guarapiche-labs/ledge-rs/issues/193)) ([#306](https://github.com/guarapiche-labs/ledge-rs/issues/306)) ([35f2d7b](https://github.com/guarapiche-labs/ledge-rs/commit/35f2d7ba88c79e334795d2d9a066abab82a47b88))
+* **python:** split the bindings' lib.rs into errors, stores, repository, catalog and row_diff ([#195](https://github.com/guarapiche-labs/ledge-rs/issues/195)) ([#310](https://github.com/guarapiche-labs/ledge-rs/issues/310)) ([56279ac](https://github.com/guarapiche-labs/ledge-rs/commit/56279acd34d17024714721fae8e08075c51289c5))
+* **server:** split api.rs into one module per resource ([#192](https://github.com/guarapiche-labs/ledge-rs/issues/192)) ([951c62f](https://github.com/guarapiche-labs/ledge-rs/commit/951c62f3e303e76e3eed48c1a9c516e6a3e743b9))
+* **ui:** split pages.rs by page ([#194](https://github.com/guarapiche-labs/ledge-rs/issues/194)) ([efd372f](https://github.com/guarapiche-labs/ledge-rs/commit/efd372f16339b10e401c016ade5c856073bb087d))
+
 ## [0.1.0](https://github.com/guarapiche-labs/ledge-rs/compare/v0.0.1...v0.1.0) (2026-12-23)
 
 
