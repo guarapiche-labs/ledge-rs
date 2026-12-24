@@ -76,7 +76,8 @@ impl QueueRejection {
 /// Told what the merge queue does, for metrics (design 0019,
 /// "Observability"). Every method has an empty default.
 pub trait QueueObserver: Send + Sync + fmt::Debug {
-    /// `n` merges are now waiting for `branch`.
+    /// `n` merges are now waiting for `branch` (reported when one is queued
+    /// and when a batch is taken, so a gauge goes up and down).
     fn waiting(&self, repo: &str, branch: &str, n: usize) {
         let _ = (repo, branch, n);
     }
@@ -256,6 +257,7 @@ impl Repository {
             paths += p;
             members.push(w);
         }
+        let left = q.waiting.len();
         let batch = if members.is_empty() {
             q.running = false;
             if q.waiting.is_empty() {
@@ -269,6 +271,7 @@ impl Repository {
             })
         };
         drop(all);
+        self.observe_queue(|o, repo| o.waiting(repo, dest, left));
         for w in expired {
             self.observe_queue(|o, repo| o.rejected(repo, dest, QueueRejection::Deadline));
             let _ = w.reply.send(Err(Error::ConcurrentUpdate(dest.into())));
