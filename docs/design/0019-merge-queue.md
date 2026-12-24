@@ -2,8 +2,8 @@
 
 - **Status:** Draft, for review
 - **Date:** 2026-12-24
-- **Crates:** `ledge-rs-core` (`Trees`, `merge`, a new `repo/queue.rs`, errors), `ledge-rs-server` (configuration, metrics), `deploy/helm/ledge` (values), `ledge-rs-client` (the load test's burst scenario)
-- **Issue:** #135 (F6 of the distributed-systems review). Targets: #264, question 4 (Gian, 2026-12-24). Builds on #267 (idempotency keys) for clients that time out.
+- **Crates:** `ledge-rs-core` (`Trees`, `merge`, a new `repo/queue.rs`, errors), `ledge-rs-server` (configuration, metrics, routing between replicas), `ledge-rs-client` (retries; the load test's burst scenario), `deploy/helm/ledge` (values, a headless Service)
+- **Issue:** #135 (F6 of the distributed-systems review). Targets: #264, question 4 (Gian, 2026-12-24). Decisions on this note: PR #323 (Gian, 2026-12-24). Builds on #267 (idempotency keys) for clients that time out.
 
 ## Problem
 
@@ -35,7 +35,7 @@ That is 7–9 round trips, 150–300 ms on S3. Any other merge that lands in tha
 - **v0.2 (this design):**
   - a **burst of 50 concurrent merges** into one branch all succeed, with **p99 under 2 s on S3**;
   - **at least 50 merges/s sustained** per branch.
-- **Later:** 100 merges/s per branch, likely with each branch routed to one replica (see "Several replicas"). Beyond that, the metadata store (#274).
+- **Later:** 100 merges/s per branch. Routing each branch to one replica (see "Several replicas") is part of this design, so that target needs no further structural change. Beyond that, the metadata store (#274).
 - **One commit per merge, chained:** each merge keeps its own message, author, committer and metadata (F5, #268). No combining.
 
 ## Design
@@ -61,6 +61,13 @@ A `BranchQueue` holds:
 - the head the publisher last published, with its store version (see "Publish").
 
 The map drops a branch's entry when its queue is empty and no publisher runs, so idle branches cost nothing.
+
+The queue is **on everywhere**, embedded use included (Gian, PR #323):
+- **The CLI** runs one merge per process. The queue is empty, so the merge publishes at once. The only cost is spawning the publisher task.
+- **Python threads** that share one `Repository` (or `Catalog`) share its queue, and their merges batch together. Separate `Repository(...)` objects or processes each have their own queue and race on the CAS, like replicas: correct, with less batching.
+- **CLI or Python against a server URL** use the server's queue.
+
+**Waiting is invisible to callers**, as today's CAS retries are: the call takes longer, and returns the same result or error as a merge without a queue. When the 30 s wait runs out, the error is `concurrent-update`, which already means nothing changed. There's no Python API for the queue. The core logs at `debug` when a merge waits behind others (`queued behind N`), and Rust embedders can install a `QueueObserver` (see "Observability").
 
 The **publisher is a spawned task** (`tokio::spawn`), not one of the waiting requests. A request that is cancelled (the client disconnects and axum drops the handler future) therefore can't take a batch down with it. The task exits when its queue is empty. Each queued merge waits on a `oneshot` channel for its result. If the publisher panics, the channels close, and every waiter fails with an internal error. Nothing was published, unless the panic came after the CAS; see "Failures".
 
@@ -141,6 +148,8 @@ Every limit has a server flag and a chart value, with these proposed defaults:
 
 `concurrent-update` already means "the branch was too busy; nothing changed; retry after `Retry-After`" (`docs/errors.md`), so callers need no new handling. The metrics tell the causes apart.
 
+**`ledge-rs-client` retries `concurrent-update` automatically**, twice, after its `Retry-After` with jitter, as it does for `429` (design 0014). That is safe without idempotency keys, because the server guarantees that nothing ran. The CLI and Python against a server get this through the client.
+
 Once a merge is in a batch, its deadline no longer applies: it finishes, or fails with the batch.
 
 ### Clients that time out
@@ -150,14 +159,41 @@ A client that gives up while its merge waits:
 
 The second case is F3's: an idempotency key (#267) lets the retry return the original commit. Until then, it is documented as today: a retried merge that already landed returns `nothing-to-merge`, and that means success (`docs/consistency.md`).
 
-### Several replicas
-The queue serializes merges **within** a process. With `n` replicas behind a load balancer, `n` publishers still race on the CAS. That's far fewer contenders than today's one per request, and each lost CAS costs only a cheap rebase, not a full re-merge. Fairness across replicas still comes from backoff.
+### Several replicas: route each branch to one replica
+The queue serializes merges **within** a process. Without routing, `n` replicas behind a load balancer run `n` publishers that race on the CAS. That's still far fewer contenders than today's one per request, and each lost CAS costs only a cheap rebase. But batches are `n` times smaller, and the CAS losses come back. So **the replicas route merges among themselves**: each `(repo, dest)` has one **owner** replica, and the others forward its merges to it. Then one publisher per branch batches every merge into it, whatever replica the request reached. That is what makes 100/s reachable.
 
-The later target of 100/s needs each branch's merges to reach one replica. An ingress can hash on the request path (`/api/v1/repos/{repo}/branches/{dest}/merge`). That is a chart option for a follow-up issue, not part of this design.
+**Why in the server, not the ingress.** An ingress can't do it portably:
+- Ingress paths can't match `/repos/*/branches/*/merge` without controller-specific regular expressions.
+- Hashing on a path is controller-specific (ingress-nginx annotations, and ingress-nginx is retired: no releases since March 2026). Gateway API has no standard consistent hashing.
+- In-cluster clients (Dagster or rivers pods) usually call the Service directly and never pass the ingress.
+
+Routing inside ledge works with any ingress, and for in-cluster clients.
+
+**Membership.**
+- The chart adds a **headless Service** (`<release>-peers`, `clusterIP: None`, ready pods only) over the same pods.
+- Each replica resolves its DNS name every 5 s (`--peers <dns name>`, `LEDGE_PEERS`) to get the peer set. It knows its own address from `POD_IP` (the downward API).
+- No Kubernetes API access, no new RBAC, no coordination service.
+
+**Ownership.** The owner of `(repo, dest)` is chosen by **rendezvous hashing**: the peer with the highest `BLAKE3(repo, dest, peer address)`. Every replica computes it alone from its own peer set. When a replica joins or leaves, only the branches it owns (about `1/n`) change owner.
+
+**Forwarding.** This applies to the merge route (`POST /api/v1/repos/{repo}/branches/{dest}/merge`) and nothing else. Reads stay load-balanced.
+- A replica that isn't the owner forwards the **raw request**, before authenticating it: method, path, body (merge bodies are small and within design 0014's limits) and headers, including `Authorization`. It adds `X-Forwarded-For` and a hop marker, `Ledge-Forwarded: 1`. It relays the owner's response as it is.
+- **The owner authenticates and authorizes the request itself**, as if it had come directly. No replica trusts another's view of the principal, so routing adds no new trust between replicas, and needs no shared secret. The cost is a second credential check. API keys are cached after their Argon2 check (design 0014), and an OIDC token is a signature check.
+- **A request carrying the hop marker is never forwarded again**, so disagreeing peer sets can't loop. A client that sets the marker itself only opts out of routing: its merge is still correct, just not batched with the others.
+- **The owner trusts `X-Forwarded-For` from its peers** (addresses in its peer set) in addition to `audit.trustedProxies`. Audit records and failed-login limits then see the real client.
+- **The owner is unreachable** (connection refused, or no connection within 1 s): the replica handles the merge itself. That is correct (the CAS), just not batched, and it is counted in a metric.
+- **The connection fails after the request was sent:** the merge may have landed. The replica answers `502 storage-error`, which promises nothing, never `concurrent-update`, which promises that nothing ran. This is the lost-response case of #267.
+- The forwarding timeout is `merge_queue.max_wait` + 10 s, so the owner's own deadline answers first.
+
+**Safety.** Routing is an optimization, never a correctness requirement. While peer sets disagree (a rollout, a scale-up), two replicas can both think they own a branch. Their publishers then race on the CAS as without routing, and all the queue's invariants still hold.
+
+**Security.** Forwarding sends the caller's credentials from one ledge pod to another, inside the cluster, to addresses from the release's own headless Service. Those are the same credentials, on the same network path, that the ingress or Service already uses to reach the pods. Where traffic inside the cluster must be encrypted, that's the service mesh's job, as it is today. Because this is a security-relevant change, it waits for Gian's approval of this section before any code (AGENTS.md).
+
+**Off by default outside the chart.** Without `--peers`, a server never forwards. The chart sets `--peers` whenever `replicaCount > 1` or the HPA is on (`routing.enabled`, default `true`).
 
 ### What goes through the queue
 - **`merge`:** always.
-- **`commit_changes`:** joins the queue once #266 (design 0017) lands. Its expected-head check is the batch's per-path conflict check, run against the running head: `Paths(E)` compares its paths between `E` and `Rᵢ`, and `Exact(E)` passes only if `Rᵢ == E`. It has no source, so no retirement check. This follows the decisions on #266.
+- **`commit_changes`:** not in this design. Its interface is still open until the delta-rs integration starts (#271, with #266 and design 0017), so it joins the queue then, in its own change (Gian, PR #323). The shape is known: its expected-head check becomes the batch's per-path conflict check against the running head; `Exact(E)` passes only if `Rᵢ == E`; and it has no source, so there's no retirement check.
 - **`commit` (staged), `reset`, `reset_hard`, `revert`:** stay outside. They keep racing the CAS, which stays correct: the publisher's CAS loses, and its batch rebases. They are rare on a merge target, and `main` is protected by default.
 
 ### Observability
@@ -166,7 +202,8 @@ Core reports to an optional `QueueObserver` (in `RepoOptions`, like `RefObserver
 - `ledge_merge_batch_size{repo}` (histogram, merges per CAS);
 - `ledge_merge_queue_wait_seconds{repo}` (histogram, queued → published);
 - `ledge_ref_cas_retries_total{repo,op}`, the metric the issue asked for, also counted for `commit`, `commit_changes` and `reset`;
-- `ledge_merge_queue_rejected_total{repo,reason}` with `full`, `paths` or `deadline`.
+- `ledge_merge_queue_rejected_total{repo,reason}` with `full`, `paths` or `deadline`;
+- `ledge_merge_forwarded_total{result}` with `forwarded`, `owner-unreachable` or `failed-after-send`, and `ledge_peers` (a gauge: the size of the peer set).
 
 There is no branch label, to keep cardinality low, as in design 0018. The Grafana dashboard gets a panel, and the `PrometheusRule` an informational alert on rejections.
 
@@ -199,6 +236,15 @@ There is no branch label, to keep cardinality low, as in design 0018. The Grafan
 - **Several replicas:** two `Repository` handles opened separately (two queues) on one store, 50 merges split between them. All succeed; across seeds, debug and release.
 - **Audit:** `k` `merge` events with each caller's context, chained `before → after`; none for a backed-out batch.
 - **Server:** the flags, the metrics, and `concurrent-update` with `Retry-After` on rejection.
+- **Client:** `concurrent-update` is retried twice after `Retry-After`, then returned.
+- **Routing:**
+  - rendezvous ownership is stable, and moves only the leaving peer's branches;
+  - three in-process servers with a static peer list: merges sent to any of them for one branch publish on its owner;
+  - a forwarded request is authenticated by the owner (a bad key fails there), and is never forwarded twice;
+  - an unreachable owner leads to local handling;
+  - a failure after sending gives `502`, not `503`;
+  - `X-Forwarded-For` is trusted from peers only.
+- **The kind e2e:** two replicas with routing on; a burst of merges through the Service all succeed, and the forwarding metric is non-zero.
 - **The load test (#63):** a `burst` scenario in `crates/ledge-rs-client/examples/loadtest.rs`. N runs prepare their branches, wait at a barrier, then all merge into `main` at once; it reports per-merge latency and failures. It runs on local disk and on RustFS, and the results go in `docs/verification/`. **S3 costs money: ask Gian before running it there.**
 
 ## Implementation plan (after review)
@@ -209,19 +255,25 @@ Two waves. The core changes are sequential (one crate); the rest fan out.
    - **PR 2:** the test slow store, and the burst and replica tests as they stand on `main` (marked `#[ignore]` until PR 3), to record the baseline.
 2. **Wave 2:**
    - **PR 3:** `repo/queue.rs`; `merge` split into prepare and publish; the limits in `RepoOptions`; `QueueObserver`.
-   - **PR 4:** server flags, metrics, chart values and schema, the dashboard and alert. Docs:
+   - **PR 4:** server flags, metrics, chart values and schema, the dashboard and alert, and the client's `concurrent-update` retries. Docs:
      - `docs/consistency.md`: the throughput limit, with the burst numbers;
      - `docs/deploying.md`: sizing;
      - `docs/errors.md`: `concurrent-update`'s new causes.
    - **PR 5:** the load test's `burst` scenario and a verification note.
-   - **Later:** `commit_changes` through the queue, after #266.
+3. **Wave 3:**
+   - **PR 6:** routing between replicas (the server's peer set, ownership, forwarding, and trusting `X-Forwarded-For` from peers), with the chart's headless Service, `routing.*` values and schema, the kind e2e case, and `docs/deploying.md`. It is a server and chart change only, independent of the core, so it can start once PR 4 has settled the flags.
+   - **Later:** `commit_changes` through the queue, when the delta-rs work (#271) starts.
+
+## Decisions (Gian, PR #323, 2026-12-24)
+1. **Rejections are `concurrent-update`** (503 + `Retry-After`), and `ledge-rs-client` retries them automatically, twice.
+2. **The defaults** stand: 256 waiting merges and 1M waiting paths per branch, a 30 s wait, and batches of 32 merges or 100,000 paths.
+3. **The queue is on everywhere,** embedded included. Waiting is invisible to callers (see "Where the queue lives").
+4. **`commit_changes` stays out** until the delta-rs integration starts.
+5. **Routing each branch to one replica is part of this design.** It's done in the server, not at the ingress ("Several replicas"); that choice is open for review below.
 
 ## Open questions (for review)
-1. **Rejections as `concurrent-update`** (503 + `Retry-After`; proposed, no new error), or a new `queue-full` type? Should `ledge-rs-client` retry them automatically like `429`? It's safe, since nothing ran (proposed: yes, twice).
-2. **The defaults:** 256 waiting merges and 1M waiting paths per branch, 30 s wait, and batches of 32 merges or 100,000 paths. Reasonable?
-3. **Queue on by default everywhere**, embedded included (proposed), or only in the server?
-4. **`commit_changes` in the queue** after #266 (proposed), or only merges for v0.2?
-5. **Per-branch routing** at the ingress, for 100/s: a follow-up issue (proposed), or part of this?
+1. **Routing in the server** (proposed, for in-cluster clients and any ingress), or a chart option for ingress-level hashing instead?
+2. **Forwarding credentials between pods** (the raw request, authenticated again by the owner): approved as described under "Security"?
 
 ## Alternatives considered
 - **A plain per-branch lock** around the whole merge (the experiment): fair, but about 25% slower, because everything is serialized. Rejected.
@@ -230,10 +282,17 @@ Two waves. The core changes are sequential (one crate); the rest fan out.
 - **Lock only the publish step, without batching:** fair and cheaper than the lock, but one CAS per merge caps a branch at about 1 / (publish time): roughly 10–15/s on S3. Batching is what reaches 50/s.
 - **A linger window** (wait a few milliseconds to grow batches): adds latency at low load. Natural batching already grows batches with the load.
 - **The metadata store** (#274): the long-term answer for higher rates (v0.4). This design keeps the zero-dependency object-store mode.
+- **Routing at the ingress** (hashing on the request path): rejected for the reasons in "Several replicas". Deployments can still do it as well; it only makes forwarding rare.
+- **Forwarding an authenticated principal** between replicas (one check, plus a shared secret or mTLS between pods): it saves the owner's credential check, but adds a trust relationship between replicas and a secret to manage. Re-authenticating is simpler and adds no new trust.
+- **A leader per branch through leases on the object store:** it needs clocks or lease renewals in storage, and that is the coordination problem the metadata store (#274) solves properly.
 
 ## Sources
 
-No external sources. This design follows:
+| Source | Accessed | What it informed |
+| --- | --- | --- |
+| <https://kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/> | 2026-12-24 | ingress-nginx gets no releases after March 2026, so path hashing through its annotations isn't a basis for the chart |
+
+Otherwise, this design follows:
 - the distributed-systems review (F6, private);
 - the decisions on #264;
 - the local load test (`docs/verification/2026-12-19-load-test-local.md`) and the lock experiment on #135;
