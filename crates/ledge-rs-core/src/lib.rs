@@ -57,7 +57,7 @@ pub use repo::{
 };
 pub use signing::{CommitSignature, PublicKey, SigningKey, TrustedKeys, Verification};
 pub use store::{Stats, Store};
-pub use tree::{Change, Child, TreeConfig, Trees};
+pub use tree::{Change, Child, TreeBatch, TreeConfig, Trees};
 
 /// Version of this crate, as published.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
