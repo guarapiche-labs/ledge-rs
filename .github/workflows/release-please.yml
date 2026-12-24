@@ -1,7 +1,10 @@
 # Release PRs (#21): release-please keeps one PR open that bumps the version
 # (Cargo workspace, chart) and writes CHANGELOG.md from Conventional Commit
-# subjects. Merging it tags vX.Y.Z and creates the GitHub release; the tag
-# then runs release.yml (crates.io, PyPI) and k8s.yml (image, chart).
+# subjects. Merging it tags vX.Y.Z and creates the GitHub release. That tag
+# is made with GITHUB_TOKEN, so it starts no workflows by itself; this
+# workflow then dispatches release.yml (crates.io, PyPI), k8s.yml (image,
+# chart) and docs.yml (the versioned docs) on it (#303). Dispatches are the
+# one kind of GITHUB_TOKEN event that does start runs.
 #
 # Dormant while the repository is private: nothing is versioned or
 # published before the repository is public (#25).
@@ -14,6 +17,7 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  actions: write # dispatch the publishing workflows on a new release tag (#303)
 
 concurrency:
   group: release-please
@@ -29,6 +33,16 @@ jobs:
         with:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+      - name: Publish the release (dispatch the workflows on the new tag)
+        if: ${{ steps.rp.outputs.release_created }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.rp.outputs.tag_name }}
+        run: |
+          for wf in release.yml k8s.yml docs.yml; do
+            gh workflow run "$wf" --repo "$GITHUB_REPOSITORY" --ref "$TAG"
+            echo "dispatched $wf on $TAG"
+          done
       # release-please bumps the versions in Cargo.toml but not Cargo.lock;
       # CI builds with --locked, so refresh the workspace's own entries.
       - name: Check out the release PR

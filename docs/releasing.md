@@ -6,7 +6,8 @@ Releases are cut by [release-please](https://github.com/googleapis/release-pleas
 
 1. **Release PR.** On every push to `main`, `.github/workflows/release-please.yml` keeps one PR open. That PR bumps the version (the workspace `Cargo.toml` and its internal dependencies, `Cargo.lock`, and the chart's `version` and `appVersion`) and writes `CHANGELOG.md` from the Conventional Commit subjects since the last release. Review it like any other PR.
 2. **Tag.** Merging that PR makes release-please tag `vX.Y.Z` and create the GitHub release.
-3. **Artifacts.** The tag runs:
+3. **Dispatch.** A tag made with `GITHUB_TOKEN` starts no workflows by itself, so release-please then dispatches `release.yml`, `k8s.yml` and `docs.yml` on the new tag (#303). This is what failed for v0.1.0: its tag published nothing until it was re-created by hand.
+4. **Artifacts.** The runs on the tag publish:
    - `.github/workflows/release.yml`:
      - **crates.io:** `ledge-rs-core`, `-tables`, `-client`, `-ui`, `-cli` and `-server`, packaged, verified and published in dependency order (`cargo publish --workspace`). Only crates whose version isn't on crates.io yet are published (`tools/release/crates_to_publish.py`, #297), so the job can be re-run after a partial or manual publish;
      - **PyPI:** `ledge-rs-py` as abi3 wheels for Linux x86_64 and aarch64 (manylinux 2.28), macOS arm64 and x86_64, and Windows x64, plus the sdist;
@@ -18,7 +19,7 @@ The first release was **v0.1.0** (2026-12-23), pinned with `"release-as": "0.1.0
 
 ## Dry run
 
-*Actions → release → Run workflow* packages and verifies every crate and builds every wheel and the sdist. It never publishes, whatever the repository's visibility. It costs CI minutes (about 5 runners, roughly 15–25 minutes each), so run it on purpose: once before the first release, and after changes to the packaging.
+*Actions → release → Run workflow* **on a branch** (`main`) packages and verifies every crate and builds every wheel and the sdist, and publishes nothing. **On a `v*` tag it publishes**, exactly like the tag's own release: choose the branch, not a tag, for a dry run. PyPI still waits for approval of the `pypi` environment either way. It costs CI minutes (about 5 runners, roughly 15–25 minutes each), so run it on purpose: once before the first release, and after changes to the packaging.
 
 ## One-time setup (maintainer, before v0.1.0)
 
