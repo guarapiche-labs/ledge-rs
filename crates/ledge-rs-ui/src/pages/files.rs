@@ -418,7 +418,7 @@ async fn file_query(
     path: &str,
     entry: &Entry,
     query: &str,
-) -> Option<std::result::Result<Table, String>> {
+) -> Option<std::result::Result<Table, sql::SqlError>> {
     #[cfg(feature = "sql")]
     {
         let own = (sql::table_name(path), path.to_owned(), entry.clone());
@@ -431,7 +431,7 @@ async fn file_query(
             let (mut all, truncated) =
                 match discover_tables(repo, reference, MAX_SQL_TABLES, MAX_SQL_SCANNED).await {
                     Ok(t) => t,
-                    Err(e) => return Some(Err(e.to_string())),
+                    Err(e) => return Some(Err(sql::SqlError::Storage(e.to_string()))),
                 };
             all.retain(|(t, p, _)| *t != own.0 || p == path);
             if !all.iter().any(|(_, p, _)| p == path) {

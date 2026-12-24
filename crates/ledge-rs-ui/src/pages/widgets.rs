@@ -2,6 +2,7 @@
 //! the row-diff table, and commit rows.
 
 use super::{Commit, CommitId, Html, ROWS, Table, Ui, ago, author, html, short};
+use crate::sql;
 
 /// A query result: row numbers, column types in the header, numbers
 /// right-aligned (design 0003, layout v1).
@@ -34,7 +35,7 @@ fn data_table(t: &Table) -> Html {
 }
 
 /// The result of a query (nothing for a blank query).
-pub(super) fn result_panel(result: Option<&std::result::Result<Table, String>>) -> Html {
+pub(super) fn result_panel(result: Option<&std::result::Result<Table, sql::SqlError>>) -> Html {
     html! {
         @match result {
             None => {},
@@ -45,7 +46,10 @@ pub(super) fn result_panel(result: Option<&std::result::Result<Table, String>>) 
                 }
                 @if t.rows.is_empty() { div.empty { "No rows." } } @else { (data_table(t)) }
             },
-            Some(Err(e)) => div.notice.error { (e) },
+            Some(Err(e)) => div.notice.error {
+                b { (e.label()) } ": " (e.message())
+                @if let Some(hint) = e.hint() { br; span.muted { (hint) } }
+            },
         }
     }
 }

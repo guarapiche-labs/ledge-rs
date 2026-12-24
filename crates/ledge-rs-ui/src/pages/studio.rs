@@ -329,7 +329,10 @@ pub(super) async fn run_sql(
     tables: &[(String, String, Entry)],
     catalog_truncated: bool,
     query: &str,
-) -> (Option<std::result::Result<Table, String>>, Vec<String>) {
+) -> (
+    Option<std::result::Result<Table, sql::SqlError>>,
+    Vec<String>,
+) {
     if query.trim().is_empty() {
         return (None, Vec::new());
     }
@@ -361,7 +364,9 @@ pub(super) async fn run_sql(
                 match repo.stat(reference, &tr.name).await {
                     Ok(Some(e)) => Some((tr.name.clone(), tr.name.clone(), e)),
                     Ok(None) => None,
-                    Err(e) => return (Some(Err(e.to_string())), Vec::new()),
+                    Err(e) => {
+                        return (Some(Err(sql::SqlError::Storage(e.to_string()))), Vec::new());
+                    }
                 }
             } else {
                 None
@@ -376,11 +381,11 @@ pub(super) async fn run_sql(
                     [] => {
                         if catalog_truncated {
                             return (
-                                Some(Err(format!(
+                                Some(Err(sql::SqlError::Input(format!(
                                     "table '{}' was not found in the first {} discovered tables; quote its exact file path instead (e.g. SELECT * FROM \"dir/file.parquet\")",
                                     tr.name,
                                     tables.len()
-                                ))),
+                                )))),
                                 Vec::new(),
                             );
                         }
@@ -391,12 +396,12 @@ pub(super) async fn run_sql(
                         let files: Vec<String> =
                             many.iter().map(|(_, p, _)| format!("'{p}'")).collect();
                         return (
-                            Some(Err(format!(
+                            Some(Err(sql::SqlError::Input(format!(
                                 "ambiguous table name '{}': matches multiple files ({}); query the exact file path in double quotes, e.g. SELECT * FROM {}",
                                 tr.name,
                                 files.join(", "),
                                 sql::quoted_ident(&many[0].1)
-                            ))),
+                            )))),
                             Vec::new(),
                         );
                     }
@@ -409,12 +414,12 @@ pub(super) async fn run_sql(
             total += entry.size;
             if total > sql::MAX_INPUT {
                 return (
-                    Some(Err(format!(
+                    Some(Err(sql::SqlError::Input(format!(
                         "the tables in this query are over {} in total, the most the UI reads \
                          for one query; query larger files from Python (ledgers, or ledge:// \
                          paths with DuckDB or Polars)",
                         size(sql::MAX_INPUT)
-                    ))),
+                    )))),
                     Vec::new(),
                 );
             }
@@ -424,7 +429,7 @@ pub(super) async fn run_sql(
             let bytes = match repo.get(reference, &path).await {
                 Ok(Some(b)) => b,
                 Ok(None) => continue,
-                Err(e) => return (Some(Err(e.to_string())), Vec::new()),
+                Err(e) => return (Some(Err(sql::SqlError::Storage(e.to_string()))), Vec::new()),
             };
             loaded_paths.push(path);
             inputs.push((reg_name, fmt, bytes));
@@ -437,7 +442,9 @@ pub(super) async fn run_sql(
     {
         let _ = (repo, reference, tables, catalog_truncated);
         (
-            Some(Err("this build has no SQL engine (feature `sql`)".into())),
+            Some(Err(sql::SqlError::Execution(
+                "this build has no SQL engine (feature `sql`)".into(),
+            ))),
             Vec::new(),
         )
     }

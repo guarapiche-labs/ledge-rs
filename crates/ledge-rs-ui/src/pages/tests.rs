@@ -187,6 +187,8 @@ async fn file_view_is_a_query_kept_across_versions() {
     .await;
     assert_eq!(status, 200);
     assert!(html.contains("class=\"notice error\""), "{html}");
+    // a missing table is the query's own mistake, labelled as such (#194)
+    assert!(html.contains("<b>Invalid query</b>"), "{html}");
 }
 
 /// #97 PR 4: SQL Studio is a split view. Every table at the ref is
@@ -632,7 +634,9 @@ async fn sql_loads_only_ast_referenced_tables_and_handles_collisions() {
 
     // 3. Unquoted collided name `a_b_c` errors explicitly; quoted exact path succeeds.
     let (err_res, _) = run_sql(&repo, "main", &tables, false, "SELECT src FROM a_b_c").await;
-    let msg = err_res.unwrap().unwrap_err();
+    let err = err_res.unwrap().unwrap_err();
+    assert!(matches!(err, crate::sql::SqlError::Input(_)), "{err:?}");
+    let msg = err.message();
     assert!(
         msg.contains("ambiguous table name 'a_b_c'")
             && msg.contains("'a/b_c.csv'")
