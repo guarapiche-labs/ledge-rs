@@ -46,7 +46,6 @@
   "packages": {
     ".": {
       "package-name": "ledge-rs",
-      "release-as": "0.1.0",
       "extra-files": [
         {
           "type": "generic",
