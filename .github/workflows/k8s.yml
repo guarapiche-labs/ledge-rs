@@ -1,31 +1,23 @@
 name: Kubernetes
 
 # Image, Helm chart and an end-to-end test on a kind cluster.
-# Cost note (private repo, ~2,000 free Linux minutes/month): on pull requests
-# this only runs when packaging changes; pushes to main (except docs-only) run
-# everything and publish the image. Builds reuse a cached dependency layer
-# (cargo-chef); PR and main images use the `ci` profile (no LTO), tagged
+# When: nightly on main (it ran on every push to main until the first release
+# tag, v0.1.0; Gian, #114), on release tags, and on pull requests that change
+# packaging. The nightly run and tags publish the image. Builds reuse a
+# cached dependency layer (cargo-chef); PR and main images use the `ci`
+# profile (no LTO), tagged
 # releases the full `release` profile (#83). PRs that change only the chart,
 # the e2e harness or workflows reuse main's published image (#114).
 on:
   push:
-    branches: [main]
-    tags: ["v*"]
-    paths-ignore:
-      - "docs/**"
-      - "**/*.md"
-      - "crates/ledge-rs-py/**"
-      - "examples/**"
-      - "tools/**"
-      - "scripts/**"
-      - ".agents/**"
-      - ".claude/**"
-      - ".pi/**"
-      - ".githooks/**"
+    tags: ["v*"] # path filters don't apply to tag pushes
   # release-please dispatches this on each release tag: tags it creates with
   # GITHUB_TOKEN start no `push` runs (#303). A dispatch on a tag publishes
   # like a tag push; on a branch it only tests.
   workflow_dispatch: {}
+  # Nightly on main: the e2e and the `main` image (#114).
+  schedule:
+    - cron: "23 2 * * *"
   pull_request:
     paths:
       - Dockerfile
@@ -205,6 +197,7 @@ jobs:
     name: Publish image and chart
     if: >-
       github.event_name == 'push'
+      || github.event_name == 'schedule'
       || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v'))
     needs: [chart, e2e]
     runs-on: ubuntu-latest
@@ -228,6 +221,7 @@ jobs:
           tags: |
             type=sha,prefix=sha-
             type=ref,event=branch
+            type=raw,value=main,enable=${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
             type=semver,pattern={{version}}
           # metadata-action derives the license from GitHub's detection, which
           # reports only Apache-2.0 for our dual license. Override it (#22).
