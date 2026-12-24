@@ -30,8 +30,9 @@ ledge-rs-client.workspace = true
 ledge-rs-core = { workspace = true, features = ["s3", "azure"] }
 ledge-rs-tables = { workspace = true, optional = true }
 object_store = { version = "0.14", features = ["aws", "azure"] }
-# `chrono`: datetime objects from the chrono values arrow produces (`Rows.to_pylist`)
-pyo3 = { workspace = true, features = ["chrono"] }
+# `chrono`: datetime objects from the chrono values arrow produces (`Rows.to_pylist`).
+# `multiple-pymethods`: `Repository`'s methods live in several files (src/repository/).
+pyo3 = { workspace = true, features = ["chrono", "multiple-pymethods"] }
 tokio = { version = "1", features = ["rt-multi-thread"] }
 
 [lints]

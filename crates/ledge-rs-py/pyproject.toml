@@ -42,8 +42,12 @@ features = ["pyo3/extension-module"]
 [project.optional-dependencies]
 # `pip install "ledge-rs-py[demo]"`: what examples/python/demo.py needs.
 # The notebook needs Python 3.11+ (marimo); ledgers itself supports 3.10+.
-demo = ["marimo>=0.26; python_version >= '3.11'", "polars>=1"]
+# Polars: 1.4–1.9 abort the process when exporting multi-chunk frames over the
+# Arrow C stream (a bug in Polars' exporter; PyArrow crashes on it too) and
+# older ones lack the export; tested 1.10–2.2. Both capped below the next major.
+demo = ["marimo>=0.26,<1; python_version >= '3.11'", "polars>=1.10,<3"]
 # `pip install "ledge-rs-py[fsspec]"`: ledge:// paths for pandas, Polars, PyArrow, DuckDB (ledgers.fs).
+# No upper bound: fsspec versions are dates (2024.2, 2025.12, ...), with no major to cap.
 fsspec = ["fsspec>=2024.2"]
 
 [project.entry-points."fsspec.specs"]
@@ -52,8 +56,8 @@ ledge = "ledgers.fs:LedgeFileSystem"
 [dependency-groups]
 # Development tools; `uv sync` installs this group by default.
 dev = ["maturin>=1.16,<2", "pytest>=8"]
-# Third-party readers the fsspec tests exercise (`uv sync --group interop`).
-interop = ["pandas>=2", "pyarrow>=15"]
+# Third-party readers and writers the fsspec and DataFrame tests exercise (`uv sync --group interop`).
+interop = ["pandas>=2", "pyarrow>=15", "duckdb>=1.1"]
 # The docs site (#71): `mise run docs`. Exact pins; uv.lock holds the hashes.
 # (Python 3.11+; ledgers itself supports 3.10.)
 docs = [
@@ -71,5 +75,7 @@ cache-keys = [
   { file = "../ledge-rs-core/src/**/*.rs" },
   { file = "../ledge-rs-client/Cargo.toml" },
   { file = "../ledge-rs-client/src/**/*.rs" },
+  { file = "../ledge-rs-tables/Cargo.toml" },
+  { file = "../ledge-rs-tables/src/**/*.rs" },
   { file = "../../Cargo.lock" },
 ]
