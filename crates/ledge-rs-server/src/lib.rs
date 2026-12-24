@@ -16,7 +16,8 @@ pub mod observability;
 pub mod oidc;
 pub mod openapi;
 pub mod principals;
+pub mod routing;
 pub mod ui;
 
-pub use api::{AppState, router, router_with_audit, router_with_limits};
+pub use api::{AppState, router, router_with_audit, router_with_limits, router_with_routing};
 pub use ledge_rs_core::Catalog;

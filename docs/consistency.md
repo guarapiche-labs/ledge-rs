@@ -9,7 +9,7 @@ What ledge-rs guarantees when several writers work on the same repository at onc
 - **No split brain, no stale writers.** There is no leader to fail over. A writer working from an outdated branch state is rejected by the conditional write, and a sequence number on every update means an old state can't be mistaken for the current one (no ABA).
 - **Immutable history.** Commits and tree nodes are content-addressed and never rewritten, so a commit ID names the same content for as long as its data exists (see [garbage collection](#garbage-collection-and-old-commit-ids)).
 - **Merges detect write-write conflicts.** A three-way merge compares whole paths. If both sides changed the same path differently, the merge fails with [`merge-conflict`](errors.md#merge-conflict) and lists the paths, unless you choose a `strategy`. A merge into a branch with uncommitted changes fails with [`dirty-branch`](errors.md#dirty-branch).
-- **The client's automatic retries are safe.** The Rust client (and so Python and the CLI) retries only HTTP 429, which the server returns *before* running the request. It never resends streamed uploads.
+- **The client's automatic retries are safe.** The Rust client (and so Python and the CLI) retries only HTTP 429 (up to three times) and HTTP 503 [`concurrent-update`](errors.md#concurrent-update) (up to twice). The server returns both only when nothing ran or changed. It never resends streamed uploads.
 
 ## Limits today
 
@@ -47,7 +47,7 @@ Garbage collection (`ledge gc`, `Repository.gc`) deletes data that no branch or 
 
 Every update to a branch is one conditional write (compare-and-swap), and the object store limits how many of those a branch can do per second.
 
-- **Merges are queued and batched** ([design 0019](design/0019-merge-queue.md)). Merges into the same branch at the same time wait in a queue and are published together, each with its own commit, in one write per batch. On local disk a branch takes about 460 merges/s in bursts; on an S3-like store, 50 merges/s sustained with a p99 under half a second ([measurements](verification/2026-12-24-merge-queue-local.md)). Each replica has its own queue, so several replicas still race each other until routing lands (design 0019, "Several replicas").
+- **Merges are queued and batched** ([design 0019](design/0019-merge-queue.md)). Merges into the same branch at the same time wait in a queue and are published together, each with its own commit, in one write per batch. On local disk a branch takes about 460 merges/s in bursts; on an S3-like store, 50 merges/s sustained with a p99 under half a second ([measurements](verification/2026-12-24-merge-queue-local.md)). With several replicas, each branch's merges are routed to one replica, so one queue batches them all (design 0019, "Several replicas"); while replicas join or leave, two may briefly publish into the same branch, which stays correct.
 - **Commits are not batched yet.** `commit` and `commit_changes` on one branch are one write each: dozens per second on local disk, an estimated ~10 per second on S3.
 
 Beyond those rates, calls wait or retry more, latency grows, and some return [`concurrent-update`](errors.md#concurrent-update) (HTTP 503), which means nothing changed.
