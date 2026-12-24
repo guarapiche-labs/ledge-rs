@@ -11,6 +11,7 @@ mark (say, the node radius) can't reach only some of them.
 """
 
 import re
+import struct
 import unittest
 import xml.dom.minidom
 from pathlib import Path
@@ -49,6 +50,19 @@ class Brand(unittest.TestCase):
     def test_one_node_radius(self):
         radii = re.findall(r'<circle id="node"[^>]* r="([0-9.]+)"', (BRAND / "isotype.svg").read_text())
         self.assertEqual(len(radii), 1, "the node radius is set once")
+
+    def test_the_chart_icon_is_a_square_png(self):
+        # Artifact Hub can't decode SVG logos ("image: unknown format" on
+        # 0.1.0), so the chart's icon is a PNG rendered from
+        # isotype_squared.svg: open the SVG in Chrome at its own 620 x 620
+        # with a transparent background, screenshot, then scale to 512 x 512.
+        chart = (ROOT / "deploy" / "helm" / "ledge" / "Chart.yaml").read_text()
+        url = re.search(r"^icon: >-\n\s+(\S+)", chart, re.M).group(1)
+        self.assertTrue(url.endswith("/docs/assets/brand/isotype_squared.png"), url)
+        png = (BRAND / "isotype_squared.png").read_bytes()
+        self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+        width, height = struct.unpack(">II", png[16:24])  # the IHDR chunk
+        self.assertEqual((width, height), (512, 512))
 
     def test_the_web_ui_copy_matches(self):
         self.assertEqual((UI / "isotype.svg").read_bytes(), (BRAND / "isotype.svg").read_bytes())
