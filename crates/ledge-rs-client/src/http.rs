@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use ledge_rs_core::Error;
+use ledge_rs_core::{Error, Result};
 use reqwest::Response;
 use serde_json::Value;
 
@@ -16,6 +16,10 @@ pub(crate) fn transport(e: &reqwest::Error) -> Error {
 
 /// Times a request refused with `429` is sent again (design 0014).
 pub(crate) const RATE_LIMIT_RETRIES: u32 = 3;
+/// Times a request refused with `503 concurrent-update` is sent again: the
+/// server guarantees nothing changed (a busy branch, or a full merge queue;
+/// design 0019).
+pub(crate) const BUSY_RETRIES: u32 = 2;
 /// The longest wait between those tries, whatever `Retry-After` says.
 pub(crate) const MAX_RETRY_WAIT: Duration = Duration::from_secs(30);
 
@@ -35,6 +39,23 @@ pub(crate) fn retry_after(resp: &Response, attempt: u32) -> Duration {
         .wrapping_add(attempt.wrapping_mul(7_919))
         % 250;
     Duration::from_secs(secs).min(MAX_RETRY_WAIT) + Duration::from_millis(u64::from(jitter))
+}
+
+/// Whether a `503` is `concurrent-update` (the server ran nothing). Reading
+/// the body consumes the response, so it is rebuilt from the same bytes for
+/// a caller that gets it back.
+pub(crate) async fn concurrent_update(resp: Response) -> Result<(Response, bool)> {
+    let status = resp.status();
+    let headers = resp.headers().clone();
+    let body = resp.bytes().await.map_err(|e| transport(&e))?;
+    let busy = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|v| v.get("title").and_then(Value::as_str).map(str::to_owned))
+        .is_some_and(|t| t == "concurrent-update");
+    let mut rebuilt = ::http::Response::new(body);
+    *rebuilt.status_mut() = status;
+    *rebuilt.headers_mut() = headers;
+    Ok((Response::from(rebuilt), busy))
 }
 
 /// Map a problem+json response to the core error it came from.
