@@ -25,6 +25,12 @@ Writes, commits and merges carry no request ID. If a call times out, or its resp
 
 **What to do:** after a timeout, read the branch head (and the path) before retrying, instead of retrying blindly. With a branch per run, repeating a merge that already landed returns [`nothing-to-merge`](errors.md#nothing-to-merge), so treat that as success. Idempotency keys are planned: [#267](https://github.com/guarapiche-labs/ledge-rs/issues/267).
 
+### A stalled write can land twice
+
+A write (`put`, `delete`) stages its change under the branch's current staging token, then re-reads the branch to check that the token is still current. If the writer stalls between the two, a commit can publish its change, and the writer, seeing a new token, stages it again. A newer write to the same path, committed in between, is then overwritten by the old value at the next commit: readers see old, new, old. The write was reported once, as a success. A deterministic test shows it ([`stalled_put.rs`](https://github.com/guarapiche-labs/ledge-rs/blob/main/crates/ledge-rs-core/tests/stalled_put.rs), #270). It needs a pause of the writer at that exact point, longer than two commits of the same path, so it is rare, but a slow or stalled client can cause it.
+
+**What to do:** don't let two writers write the same path on one branch at the same time. A branch per writer avoids it, and so does `commit_changes`, which doesn't stage. The fix comes with idempotency keys ([#267](https://github.com/guarapiche-labs/ledge-rs/issues/267)), which let the retry recognise its own committed change.
+
 ### Merges don't detect stale reads
 
 A merge knows which paths each side *wrote*, not which paths a job *read*. Two jobs where each reads what the other writes can both merge cleanly, giving a result that running them one after the other couldn't produce (write skew).
