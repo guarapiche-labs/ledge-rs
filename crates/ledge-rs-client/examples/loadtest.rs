@@ -3,6 +3,7 @@
 //!
 //! ```sh
 //! cargo run --release -p ledge-rs-client --example loadtest -- http://127.0.0.1:8080 [seconds] [concurrency...]
+//! LEDGE_LOADTEST_SCENARIOS=burst cargo run ...   # only some scenarios (comma-separated)
 //! ```
 //!
 //! Needs a server with `--auth none` (or `LEDGE_ACCESS_KEY_ID` /
@@ -16,7 +17,11 @@
 //! - `commit`: each worker puts 10 objects on its branch and commits;
 //! - `run`:    a pipeline run: create a branch, put 10 objects, commit, merge
 //!   into `main` (all workers merge into the same branch, so this measures
-//!   contention on one ref).
+//!   contention on one ref);
+//! - `burst`:  the end of a partitioned job (#264, question 4): `N` runs are
+//!   prepared (branch, 10 objects, commit), then all `N` merge into `main` at
+//!   the same instant. Rounds repeat for `seconds`; the latency is per merge,
+//!   and ops/s counts merges over the time spent merging (design 0019).
 #![allow(
     clippy::print_stdout,
     clippy::cast_precision_loss,
@@ -43,6 +48,7 @@ enum Scenario {
     Write,
     Commit,
     Run,
+    Burst,
 }
 
 impl Scenario {
@@ -53,6 +59,7 @@ impl Scenario {
             Scenario::Write => "write",
             Scenario::Commit => "commit",
             Scenario::Run => "run",
+            Scenario::Burst => "burst",
         }
     }
 }
@@ -178,6 +185,7 @@ async fn run(repo: Arc<dyn Repo>, scenario: Scenario, workers: usize, secs: u64)
                             .is_ok();
                         ok && repo.delete_branch(&b).await.is_ok()
                     }
+                    Scenario::Burst => unreachable!("bursts run in `burst`"),
                 };
                 if ok {
                     lat.push(t.elapsed());
@@ -200,6 +208,85 @@ async fn run(repo: Arc<dyn Repo>, scenario: Scenario, workers: usize, secs: u64)
         errors: errors.load(Ordering::Relaxed),
         latencies,
         elapsed,
+    }
+}
+
+/// Prepare `n` run branches for burst round `round`: a branch from `main`,
+/// 10 objects, a commit.
+async fn prepare_runs(repo: &Arc<dyn Repo>, round: usize, n: usize) -> Vec<String> {
+    let tasks: Vec<_> = (0..n)
+        .map(|w| {
+            let repo = repo.clone();
+            tokio::spawn(async move {
+                let b = format!("burst-{round}-{w}");
+                repo.create_branch(&b, "main").await.expect("branch");
+                let opts = ObjectOptions::default();
+                for k in 0..10 {
+                    let path = format!("bursts/{round}/{w}/{k}.bin");
+                    repo.put(&b, &path, payload(w + k), &opts)
+                        .await
+                        .expect("put");
+                }
+                repo.commit(&b, "run", BTreeMap::new(), None)
+                    .await
+                    .expect("commit");
+                b
+            })
+        })
+        .collect();
+    let mut out = Vec::new();
+    for t in tasks {
+        out.push(t.await.expect("prepare"));
+    }
+    out
+}
+
+/// The `burst` scenario: rounds of `workers` merges released together.
+async fn burst(repo: Arc<dyn Repo>, workers: usize, secs: u64) -> Result {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    let (mut latencies, mut errors, mut merging) = (Vec::new(), 0, Duration::ZERO);
+    let mut round = 0;
+    loop {
+        let branches = prepare_runs(&repo, round, workers).await;
+        let start = Arc::new(tokio::sync::Barrier::new(workers));
+        let t0 = Instant::now();
+        let tasks: Vec<_> = branches
+            .iter()
+            .cloned()
+            .map(|b| {
+                let (repo, start) = (repo.clone(), start.clone());
+                tokio::spawn(async move {
+                    start.wait().await;
+                    let t = Instant::now();
+                    let res = repo.merge(&b, "main", &MergeOptions::default(), None).await;
+                    if let Err(e) = &res {
+                        eprintln!("burst: merging {b}: {e}");
+                    }
+                    (t.elapsed(), res.is_ok())
+                })
+            })
+            .collect();
+        for t in tasks {
+            match t.await.expect("merge") {
+                (d, true) => latencies.push(d),
+                (_, false) => errors += 1,
+            }
+        }
+        merging += t0.elapsed();
+        for b in branches {
+            let _ = repo.delete_branch(&b).await;
+        }
+        round += 1;
+        if Instant::now() >= deadline {
+            break;
+        }
+    }
+    latencies.sort();
+    Result {
+        ops: latencies.len(),
+        errors,
+        latencies,
+        elapsed: merging,
     }
 }
 
@@ -228,17 +315,33 @@ async fn main() {
     let tag = std::process::id();
     println!("| scenario | clients | ops/s | p50 ms | p95 ms | p99 ms | errors |");
     println!("| --- | ---: | ---: | ---: | ---: | ---: | ---: |");
-    let read_repo = setup(&client, &format!("load-read-{tag}"), true).await;
-    for scenario in [
+    let only = std::env::var("LEDGE_LOADTEST_SCENARIOS").ok();
+    let chosen: Vec<Scenario> = [
         Scenario::Read,
         Scenario::Stat,
         Scenario::Write,
         Scenario::Commit,
         Scenario::Run,
-    ] {
+        Scenario::Burst,
+    ]
+    .into_iter()
+    .filter(|s| {
+        only.as_deref()
+            .is_none_or(|o| o.split(',').any(|n| n.trim() == s.name()))
+    })
+    .collect();
+    let needs_data = chosen
+        .iter()
+        .any(|s| matches!(s, Scenario::Read | Scenario::Stat));
+    let read_repo = if needs_data {
+        Some(setup(&client, &format!("load-read-{tag}"), true).await)
+    } else {
+        None
+    };
+    for scenario in chosen {
         for &workers in &levels {
             let repo = match scenario {
-                Scenario::Read | Scenario::Stat => read_repo.clone(),
+                Scenario::Read | Scenario::Stat => read_repo.clone().expect("populated"),
                 _ => {
                     setup(
                         &client,
@@ -248,7 +351,10 @@ async fn main() {
                     .await
                 }
             };
-            let r = run(repo, scenario, workers, secs).await;
+            let r = match scenario {
+                Scenario::Burst => burst(repo, workers, secs).await,
+                _ => run(repo, scenario, workers, secs).await,
+            };
             println!(
                 "| {} | {workers} | {:.0} | {:.1} | {:.1} | {:.1} | {} |",
                 scenario.name(),
