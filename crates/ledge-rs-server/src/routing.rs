@@ -55,11 +55,15 @@ impl Routing {
     /// be in `peers` for this replica to own any branch.
     ///
     /// # Panics
-    /// If the HTTP client can't be built (no TLS backend), which can't
-    /// happen with the features this crate uses.
+    /// If the HTTP client can't be built. Forwarding is plain HTTP, so the
+    /// client loads no CA certificates: a system without any is fine (#372).
     #[must_use]
     pub fn fixed(me: SocketAddr, peers: Vec<SocketAddr>, timeout: Duration) -> Arc<Self> {
         let http = reqwest::Client::builder()
+            // Peers are reached over plain HTTP inside the cluster: no TLS
+            // roots needed, and none loaded (a minimal image has none).
+            .tls_certs_only([])
+            .https_only(false)
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(timeout)
             // The owner answers; redirects would only hide its status.

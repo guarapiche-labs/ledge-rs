@@ -50,6 +50,36 @@ impl Default for MergeQueueOptions {
     }
 }
 
+impl MergeQueueOptions {
+    /// Check the limits: each must be at least 1 (#371). With a batch of 0
+    /// merges, no merge would ever be published, and with no room or no
+    /// time to wait, every merge would be refused.
+    ///
+    /// # Errors
+    /// [`Error::Invalid`] naming the first limit that is 0.
+    pub fn validate(&self) -> Result<()> {
+        let limits = [
+            ("max_waiting", self.max_waiting),
+            ("max_waiting_paths", self.max_waiting_paths),
+            ("batch_max_merges", self.batch_max_merges),
+            ("batch_max_paths", self.batch_max_paths),
+        ];
+        if let Some((name, _)) = limits.iter().find(|(_, v)| *v == 0) {
+            return Err(Error::Invalid {
+                what: format!("merge queue limit {name} (must be at least 1)").into(),
+                value: "0".into(),
+            });
+        }
+        if self.max_wait.is_zero() {
+            return Err(Error::Invalid {
+                what: "merge queue limit max_wait (must be more than 0)".into(),
+                value: format!("{:?}", self.max_wait),
+            });
+        }
+        Ok(())
+    }
+}
+
 /// Why the queue refused a merge (it then fails with `concurrent-update`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QueueRejection {
