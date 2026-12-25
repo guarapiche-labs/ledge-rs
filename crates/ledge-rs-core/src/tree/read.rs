@@ -169,3 +169,187 @@ impl Io<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Reads the public tests can't reach: every node of a tree, corrupt
+    //! shapes, and a listing resumed before its directory (#348).
+
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use futures::TryStreamExt;
+    use object_store::ObjectStore;
+    use object_store::memory::InMemory;
+
+    use super::super::{Child, ChildRef, Node, TreeConfig, Trees};
+    use crate::entry::Entry;
+    use crate::error::Error;
+    use crate::store::Store;
+
+    /// Small targets, so a few hundred keys make three or more levels.
+    const SMALL: TreeConfig = TreeConfig {
+        leaf_target: 8,
+        inner_target: 4,
+    };
+
+    fn entry(i: u64) -> Entry {
+        Entry {
+            address: format!("data/{i}"),
+            size: i,
+            checksum: format!("{i:064x}"),
+            content_type: None,
+            mtime_ms: 0,
+            metadata: BTreeMap::new(),
+        }
+    }
+
+    fn trees() -> (Arc<InMemory>, Trees) {
+        let raw = Arc::new(InMemory::new());
+        let store = Store::new(raw.clone(), "");
+        (raw, Trees::with_cache(store, SMALL, crate::Cache::new(0)))
+    }
+
+    fn entries(n: u64) -> Vec<(String, Entry)> {
+        (0..n).map(|i| (format!("f{i:05}"), entry(i))).collect()
+    }
+
+    /// One leaf node holding `n` entries (chunking would split it).
+    async fn leaf(t: &Trees, n: u64) -> crate::id::TreeId {
+        t.io().write(Node::Leaf(entries(n))).await.unwrap()
+    }
+
+    async fn stored_nodes(raw: &InMemory) -> usize {
+        raw.list(Some(&"_ledge/nodes".into()))
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap()
+            .len()
+    }
+
+    #[tokio::test]
+    async fn node_ids_are_every_node_of_the_tree() {
+        let (raw, t) = trees();
+        let root = t.build(entries(600)).await.unwrap();
+        let Node::Inner { level, .. } = &*t.load(root).await.unwrap() else {
+            panic!("600 keys make an inner root");
+        };
+        assert!(*level >= 2, "a tree with inner levels below the root");
+        let ids = t.node_ids(root).await.unwrap();
+        assert!(ids.contains(&root));
+        assert_eq!(ids.len(), stored_nodes(&raw).await, "one store, one tree");
+        for leaf in t.leaf_refs(root).await.unwrap() {
+            assert!(ids.contains(&leaf.id));
+        }
+
+        // A single leaf is its own only node.
+        let small = leaf(&t, 3).await;
+        assert_eq!(t.node_ids(small).await.unwrap().len(), 1);
+    }
+
+    /// An inner node above level 1 whose child is a leaf.
+    #[tokio::test]
+    async fn an_unbalanced_tree_is_reported_as_corrupt() {
+        let (_, t) = trees();
+        let leaf = leaf(&t, 3).await;
+        let io = t.io();
+        let mid = io
+            .write(Node::Inner {
+                level: 1,
+                children: vec![ChildRef {
+                    last_key: "f00002".into(),
+                    id: leaf,
+                    count: 3,
+                }],
+            })
+            .await
+            .unwrap();
+        let root = io
+            .write(Node::Inner {
+                level: 2,
+                children: vec![
+                    ChildRef {
+                        last_key: "f00002".into(),
+                        id: leaf,
+                        count: 3,
+                    },
+                    ChildRef {
+                        last_key: "f00003".into(),
+                        id: mid,
+                        count: 3,
+                    },
+                ],
+            })
+            .await
+            .unwrap();
+        let e = t.leaf_refs(root).await.unwrap_err();
+        assert!(
+            matches!(&e, Error::Corrupt { reason, .. } if reason == "unbalanced tree"),
+            "{e}"
+        );
+    }
+
+    /// A level-1 node whose child is not a leaf.
+    #[tokio::test]
+    async fn an_inner_node_where_a_leaf_belongs_is_reported_as_corrupt() {
+        let (_, t) = trees();
+        let leaf = leaf(&t, 3).await;
+        let io = t.io();
+        let below = io
+            .write(Node::Inner {
+                level: 1,
+                children: vec![ChildRef {
+                    last_key: "f00002".into(),
+                    id: leaf,
+                    count: 3,
+                }],
+            })
+            .await
+            .unwrap();
+        let root = io
+            .write(Node::Inner {
+                level: 1,
+                children: vec![ChildRef {
+                    last_key: "f00002".into(),
+                    id: below,
+                    count: 3,
+                }],
+            })
+            .await
+            .unwrap();
+        for e in [
+            t.scan(root, "").await.unwrap_err(),
+            t.children(root, "", None, 10).await.unwrap_err(),
+        ] {
+            assert!(
+                matches!(&e, Error::Corrupt { reason, .. } if reason == "expected leaf"),
+                "{e}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_listing_resumed_before_its_directory_starts_at_the_directory() {
+        let (_, t) = trees();
+        let root = t
+            .build(vec![
+                ("a.csv".into(), entry(1)),
+                ("b/1.csv".into(), entry(2)),
+                ("b/c/2.csv".into(), entry(3)),
+                ("d.csv".into(), entry(4)),
+            ])
+            .await
+            .unwrap();
+        let (got, more) = t.children(root, "b/", Some("a.csv"), 10).await.unwrap();
+        assert!(!more);
+        assert_eq!(
+            got,
+            vec![
+                Child::File("b/1.csv".into(), entry(2)),
+                Child::Dir("b/c/".into())
+            ]
+        );
+        // Looking up a key past the last one finds nothing.
+        assert_eq!(t.get(root, "zzz").await.unwrap(), None);
+    }
+}

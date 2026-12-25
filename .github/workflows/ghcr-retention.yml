@@ -1,0 +1,48 @@
+name: GHCR retention
+
+# Keeps the container package readable (#295): every release tag, `main` and
+# the newest N `sha-*` builds, each with its per-platform images and
+# attestations; older builds and orphans go (tools/release/ghcr_retention.py).
+# The schedule only lists what it would delete. Deleting is a manual run with
+# `delete` ticked, after reading a dry run's summary.
+on:
+  schedule:
+    - cron: "17 4 * * 1" # Mondays, 04:17 UTC
+  workflow_dispatch:
+    inputs:
+      delete:
+        description: Delete (otherwise only list what would be deleted)
+        type: boolean
+        default: false
+      keep:
+        description: Newest sha-* builds to keep
+        type: number
+        default: 20
+
+permissions: {}
+
+concurrency:
+  group: ghcr-retention
+  cancel-in-progress: false
+
+jobs:
+  retention:
+    name: Plan, and delete when asked
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Listing versions needs read; deleting needs write, and the repository
+      # must have the Admin role in the package's "Manage Actions access".
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Retention
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DELETE: ${{ github.event_name == 'workflow_dispatch' && inputs.delete }}
+          KEEP: ${{ inputs.keep || 20 }}
+          PACKAGE: ${{ github.event.repository.name }}
+        run: |
+          args=(--org "$GITHUB_REPOSITORY_OWNER" --package "$PACKAGE" --keep "$KEEP" --summary "$GITHUB_STEP_SUMMARY")
+          if [ "$DELETE" = "true" ]; then args+=(--delete); fi
+          python3 tools/release/ghcr_retention.py "${args[@]}"

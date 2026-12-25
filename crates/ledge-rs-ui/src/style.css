@@ -131,6 +131,7 @@ table.diff tr.del td { background: var(--del-bg); } table.diff tr.del td.sign { 
 table.diff tr.hunk td { background: color-mix(in srgb, var(--secondary) 8%, transparent); color: var(--secondary); padding: 3px 10px; }
 pre.file { background: var(--bg-inset); padding: 14px 18px; font: 12.5px/1.6 var(--mono); overflow-x: auto; }
 tr.row-add td { background: var(--add-bg); } tr.row-del td { background: var(--del-bg); }
+.cols { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 12px; }
 
 /* Split views (Files, file view): a sticky navigation column and the content. */
 .split { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 16px; align-items: start; }
