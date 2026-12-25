@@ -308,3 +308,61 @@ async fn author_and_committer_are_recorded_per_handle() {
         .unwrap();
     assert_eq!((c2.committer.as_str(), c2.author), ("ledge", None));
 }
+
+/// Revert's remaining cases (#348): the root commit, parent numbers out of
+/// range, the other side of a merge, reverting twice, and what the revert
+/// commit records.
+#[tokio::test]
+async fn revert_parents_roots_and_repeats() {
+    let r = repo().await;
+    let root = r.resolve("main").await.unwrap();
+    assert!(matches!(
+        r.revert("main", &root.to_string(), None).await.unwrap_err(),
+        Error::Invalid { what, .. } if what.contains("root commit")
+    ));
+    r.put("main", "a", b("1")).await.unwrap();
+    r.commit("main", "add a\n\nbody", BTreeMap::new())
+        .await
+        .unwrap();
+    // Read the id back, so this test doesn't depend on what `commit`
+    // returns (#268 changes it).
+    let c1 = r.resolve("main").await.unwrap();
+    // A single-parent commit takes parent 1 or none, nothing else.
+    for bad in [0, 2] {
+        assert!(matches!(
+            r.revert("main", &c1.to_string(), Some(bad)).await.unwrap_err(),
+            Error::Invalid { what, .. } if what == "parent number"
+        ));
+    }
+    let rv = r.revert("main", &c1.to_string(), Some(1)).await.unwrap();
+    assert_eq!(read(&r, "main", "a").await, None);
+    let info = r.commit_info(rv).await.unwrap();
+    assert_eq!(
+        info.message,
+        format!("Revert \"add a\"\n\nThis reverts commit {c1}.")
+    );
+    assert_eq!(info.metadata["ledge.revert"], c1.to_string());
+    // Reverting it again finds nothing left to undo.
+    assert!(matches!(
+        r.revert("main", &c1.to_string(), None).await.unwrap_err(),
+        Error::NoChanges(_)
+    ));
+
+    // A merge: parent 2 reverts to the merged side, undoing main's changes.
+    r.create_branch("f", "main").await.unwrap();
+    r.put("f", "feature", b("f")).await.unwrap();
+    r.commit("f", "feature", BTreeMap::new()).await.unwrap();
+    r.put("main", "mainline", b("m")).await.unwrap();
+    r.commit("main", "mainline", BTreeMap::new()).await.unwrap();
+    let m = r
+        .merge("f", "main", &MergeOptions::default())
+        .await
+        .unwrap();
+    assert!(matches!(
+        r.revert("main", &m.to_string(), Some(3)).await.unwrap_err(),
+        Error::Invalid { what, .. } if what == "parent number"
+    ));
+    r.revert("main", &m.to_string(), Some(2)).await.unwrap();
+    assert_eq!(read(&r, "main", "feature").await, Some(b"f".to_vec()));
+    assert_eq!(read(&r, "main", "mainline").await, None);
+}
