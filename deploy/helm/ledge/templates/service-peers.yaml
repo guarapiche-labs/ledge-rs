@@ -1,0 +1,16 @@
+{{- if include "ledge.routing" . }}
+# The replicas, by pod address: each one resolves this name to find the
+# others, and routes merges to the replica that owns their branch
+# (design 0019). Only ready pods are listed.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "ledge.fullname" . }}-peers
+  labels: {{- include "ledge.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: false
+  selector: {{- include "ledge.selectorLabels" . | nindent 4 }}
+  ports:
+    - {name: http, port: 8080, targetPort: http, protocol: TCP}
+{{- end }}

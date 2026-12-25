@@ -192,6 +192,17 @@
       "minimum": 16,
       "description": "Memory budget (MiB) for cached tree nodes and commits (LEDGE_CACHE_MIB)"
     },
+    "routing": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Route each branch's merges to one replica (design 0019)",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Forward merges to the replica that owns their branch, when there is more than one (LEDGE_PEERS, LEDGE_POD_IP)"
+        }
+      }
+    },
     "mergeQueue": {
       "type": "object",
       "additionalProperties": false,
