@@ -1,6 +1,6 @@
 # 0004: Protecting the storage ("the outer layer")
 
-- **Status:** Mostly implemented. Layers 1–3: the storage guide (#33), workload identity in the chart (#34), `fsck` (#35), backup and restore (#64) and isolation levels (#91). Layer 4: signed commits (#111), MACs on principal and role-binding records (#112), and the audit log's stdout sink (#31, #177). Pending: the storage audit sink (#153, v0.1) and Object Lock (#36, v0.2).
+- **Status:** Mostly implemented. Layers 1–3: the storage guide (#33), workload identity in the chart (#34), `fsck` (#35), backup and restore (#64) and isolation levels (#91). Layer 4: signed commits (#111), MACs on principal and role-binding records (#112), and the audit log, both its stdout sink (#31, #177) and its storage sink (#153, #182). Pending: Object Lock (#36, v0.2).
 - **Date:** 2026-12-18
 - **Crates:** none yet. Later: `ledge-rs-core` (fsck, lock-aware GC, signed commits), `ledge-rs-server` (principal integrity, audit log), Helm chart
 

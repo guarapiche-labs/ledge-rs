@@ -1,6 +1,6 @@
 # Request limits: rate limiting and body sizes
 
-- **Status:** Accepted (Gian, 2026-12-22); server part in #222, client retry and chart values to follow
+- **Status:** Accepted (Gian, 2026-12-22). Implemented: the server part (#222), the client's retry after `Retry-After` (#223) and the chart values (#224)
 - **Date:** 2026-12-22
 - **Crates:** `ledge-rs-server` (limits), `ledge-rs-client` and `ledge-rs-py` (retry on 429), Helm chart (values)
 - **Issue:** #45 (pulled into v0.1 by Gian, 2026-12-22)
