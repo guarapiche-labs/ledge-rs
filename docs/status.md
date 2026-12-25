@@ -1,7 +1,7 @@
 # Project status and roadmap
 
 **Start here**, then read [AGENTS.md](../AGENTS.md) (standing operational rules) and [CLEAN_ROOM.md](../CLEAN_ROOM.md) (clean-room policy).
-Active architectural remediation tracker: [architecture-review-2026-12.md](architecture-review-2026-12.md) and [architecture-review-2026-12-21.md](architecture-review-2026-12-21.md). Historical session logs (sessions 2–8; later ones are kept privately): [docs/sessions/](https://github.com/guarapiche-labs/ledge-rs/blob/main/docs/sessions/README.md).
+Active architectural remediation tracker: [architecture-review-2026-12.md](architecture-review-2026-12.md), [architecture-review-2026-12-21.md](architecture-review-2026-12-21.md) and the latest review, [architecture-review-2026-12-25.md](architecture-review-2026-12-25.md) (with its [craftsmanship audit](craftsmanship-audit-2026-12-25.md)). Historical session logs (sessions 2–8; later ones are kept privately): [docs/sessions/](https://github.com/guarapiche-labs/ledge-rs/blob/main/docs/sessions/README.md).
 
 ---
 
