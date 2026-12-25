@@ -21,6 +21,18 @@ The first release was **v0.1.0** (2026-12-23), pinned with `"release-as": "0.1.0
 
 *Actions → release → Run workflow* **on a branch** (`main`) packages and verifies every crate and builds every wheel and the sdist, and publishes nothing. **On a `v*` tag it publishes**, exactly like the tag's own release: choose the branch, not a tag, for a dry run. PyPI still waits for approval of the `pypi` environment either way. It costs CI minutes (about 5 runners, roughly 15–25 minutes each), so run it on purpose: once before the first release, and after changes to the packaging.
 
+## Image retention (GHCR)
+
+Every push to `main` publishes a multi-arch image, and GHCR lists each part as its own package version: the index (`sha-<commit>`), its per-platform images and attestation manifests (untagged), and the provenance attestation (`sha256-<digest>`) with its bundle. **Never delete untagged versions in bulk**: the images of every tagged index are untagged, and deleting them breaks the tag ("manifest unknown").
+
+`.github/workflows/ghcr-retention.yml` runs [`tools/release/ghcr_retention.py`](https://github.com/guarapiche-labs/ledge-rs/blob/main/tools/release/ghcr_retention.py) (#295):
+- **Kept:** every release tag (`X.Y.Z`, `latest`), `main`, and the newest 20 `sha-*` builds, each with every manifest its index lists and its attestation, read from the registry.
+- **Deleted:** older `sha-*` builds with their parts, and orphans. If any kept manifest can't be read, nothing is deleted.
+- **When:** every Monday it only lists what it would delete, in the run's summary. Deleting is a manual run (*Actions → GHCR retention → Run workflow*, tick `delete`), after reading a dry run.
+- **Setup, once:** deleting needs the repository to have the **Admin** role in the package's *Package settings → Manage Actions access*. Listing needs only read.
+
+The first dry run (2026-12-24, locally with the App token) would have kept 140 versions (`0.1.0`, `0.1.1`, `latest`, `main` and 20 `sha-*` builds) and deleted 191. After the first deletion, check that `main`, the release tags and the newest `sha-*` still pull anonymously. The chart repository (`charts/ledge`) gets the same treatment if it accumulates.
+
 ## One-time setup (maintainer, before v0.1.0)
 
 These need the owner's accounts and can't be done by automation:

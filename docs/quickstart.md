@@ -66,6 +66,7 @@ Things to try:
   The **Ref** field takes any branch, tag, commit id or expression such as `main~1`, so you can query an older version.
 - **A file's history**: from a file's page, follow **history**. Every commit that changed the file is listed, with **Query** at that version and **Diff vs previous**. This is how you compare pipeline runs.
 - **silver → Commits**: first-parent history; click a commit for its diff.
+- **Uncommitted changes**: write to a branch without committing (`ledge put …`), and the Overview shows "N uncommitted" next to it. Follow it to the changes' diffs. When a table's columns changed, the diff starts with them (added, removed, retyped in Parquet).
 
 Stop with Ctrl-C. `ledge ui` also works on a single repository, or on `s3://bucket/prefix` (with the usual `AWS_*` variables).
 
