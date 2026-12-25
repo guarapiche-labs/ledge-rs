@@ -219,7 +219,7 @@ ledge-server exports Prometheus metrics on the `metrics` port (9090, `/metrics`)
 
 `ledge_merge_batch_size` shows the queue at work: it grows with the load.
 
-**Several replicas: routing.** Each replica has its own queue. With more than one replica (or the autoscaler), the chart also routes each branch's merges to one replica, its **owner**, so a single queue batches them all (`routing.enabled`, on by default; design 0019, "Several replicas"):
+**Several replicas: routing.** Each replica has its own queue. With more than one replica (or the autoscaler), the chart also routes each branch's merges to one replica, its **owner**, so a single queue batches them all (`routing.enabled`, on by default; design 0019, "Several replicas"). Measured with two replicas on one machine, routing keeps a busy branch's p99 under 1 s, where without it one replica's merges waited up to 11 s behind the other's ([measurements](verification/2026-12-25-merge-queue-two-replicas.md)):
 - A headless Service, `<release>-peers`, lists the ready pods. Each replica resolves it every 5 s (`LEDGE_PEERS`) and knows its own address from the downward API (`LEDGE_POD_IP`). It needs no Kubernetes API access.
 - The owner of a branch is chosen by rendezvous hashing over the pods. When a pod joins or leaves, only its own branches change owner.
 - A replica that receives a merge for a branch it doesn't own forwards the raw request to the owner, inside the cluster, on port 8080. **The owner authenticates and authorizes it again; replicas never trust each other's view of the caller.** It forwards the caller's credentials on the same network path the Service already uses; if traffic inside the cluster must be encrypted, that's the service mesh's job.
