@@ -31,6 +31,12 @@ pub(crate) struct Latency {
 }
 
 impl Latency {
+    /// No delay: only pauses and ambiguous puts.
+    pub(crate) const NONE: Self = Self {
+        read: Duration::ZERO,
+        write: Duration::ZERO,
+        list: Duration::ZERO,
+    };
     /// Roughly S3 in the same region: 15 ms reads, 30 ms writes and listings.
     pub(crate) const S3: Self = Self {
         read: Duration::from_millis(15),
@@ -39,7 +45,7 @@ impl Latency {
     };
 }
 
-/// `InMemory` with latency and ambiguous puts.
+/// `InMemory` with latency, ambiguous puts and paused reads.
 #[derive(Debug)]
 pub(crate) struct SlowStore {
     inner: Arc<InMemory>,
@@ -47,17 +53,55 @@ pub(crate) struct SlowStore {
     enabled: AtomicBool,
     /// The next put whose path contains this is applied, then fails.
     ambiguous: Mutex<Option<String>>,
+    /// A read to pause: path substring, matching reads to let through first.
+    pause: Mutex<Option<(String, usize, Arc<Pause>)>>,
+}
+
+/// A paused read (see [`SlowStore::pause_get`]): `reached` fires when the
+/// read is held, and the read goes on after `release`.
+#[derive(Debug, Default)]
+pub(crate) struct Pause {
+    pub(crate) reached: tokio::sync::Notify,
+    pub(crate) release: tokio::sync::Notify,
 }
 
 impl SlowStore {
     /// A store with `latency`, switched on.
     pub(crate) fn new(latency: Latency) -> Arc<Self> {
+        Self::over(Arc::new(InMemory::new()), latency)
+    }
+
+    /// A store with `latency` over `inner`, which other handles may use
+    /// directly (without the latency or pauses).
+    pub(crate) fn over(inner: Arc<InMemory>, latency: Latency) -> Arc<Self> {
         Arc::new(Self {
-            inner: Arc::new(InMemory::new()),
+            inner,
             latency,
             enabled: AtomicBool::new(true),
             ambiguous: Mutex::new(None),
+            pause: Mutex::new(None),
         })
+    }
+
+    /// Hold a read of a path containing `needle`, after letting `skip` such
+    /// reads through, until the returned pause is released.
+    pub(crate) fn pause_get(&self, needle: &str, skip: usize) -> Arc<Pause> {
+        let p = Arc::new(Pause::default());
+        *self.pause.lock().unwrap() = Some((needle.to_owned(), skip, p.clone()));
+        p
+    }
+
+    fn take_pause(&self, location: &Path) -> Option<Arc<Pause>> {
+        let mut armed = self.pause.lock().unwrap();
+        let (needle, skip, _) = armed.as_mut()?;
+        if !location.as_ref().contains(needle.as_str()) {
+            return None;
+        }
+        if *skip > 0 {
+            *skip -= 1;
+            return None;
+        }
+        armed.take().map(|(_, _, p)| p)
     }
 
     /// Switch the latency on or off (setting up data is faster without it).
@@ -131,6 +175,10 @@ impl ObjectStore for SlowStore {
         options: GetOptions,
     ) -> object_store::Result<GetResult> {
         self.delay(self.latency.read).await;
+        if let Some(p) = self.take_pause(location) {
+            p.reached.notify_one();
+            p.release.notified().await;
+        }
         self.inner.get_opts(location, options).await
     }
 

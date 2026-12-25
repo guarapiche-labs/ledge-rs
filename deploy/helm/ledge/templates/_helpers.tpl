@@ -96,3 +96,13 @@ app.kubernetes.io/component: {{ .component }}
   valueFrom: {secretKeyRef: {name: {{ . }}, key: AZURE_STORAGE_ACCOUNT_KEY}}
 {{- end }}
 {{- end -}}
+
+{{/*
+Whether merges are routed between replicas (design 0019): on by default when
+there can be more than one replica. Empty means off.
+*/}}
+{{- define "ledge.routing" -}}
+{{- if and .Values.routing.enabled (or .Values.autoscaling.enabled (gt (int .Values.replicaCount) 1)) -}}
+true
+{{- end -}}
+{{- end }}
