@@ -1,6 +1,6 @@
 # The wall lock: agents can't change the clean-room wall without a signed override
 
-- **Status:** Draft, for review (#236)
+- **Status:** Implemented (#242); every commit path (cherry-pick, rebase, merge, am) in #247; the protected-path heuristic in #319
 - **Date:** 2026-12-22
 - **Crates:** none (`tools/clean-room/lock.py`, harness adapters, `.githooks/pre-commit`)
 
