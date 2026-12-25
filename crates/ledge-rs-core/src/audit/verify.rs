@@ -74,10 +74,25 @@ pub(super) struct ParsedBatch {
 /// are recorded in [`AuditVerifyReport::problems`].
 pub async fn verify_audit_log(store: &Store, key: &AuditKey) -> Result<AuditVerifyReport> {
     let mut report = AuditVerifyReport::default();
+    // The manifest first, then the batches. A writer stores a batch before
+    // it records its head, so every head read here has its batch in the
+    // listing, even while replicas write. The other way round, a flush in
+    // between looked like a truncated or deleted stream (#383).
+    let mut manifest = store.get(MANIFEST_KEY).await?;
     let mut keys = store.list(AUDIT_PREFIX).await?;
+    if manifest.is_none() && !keys.is_empty() {
+        // Maybe the lake's first flush landed in between: look once more.
+        manifest = store.get(MANIFEST_KEY).await?;
+        keys = store.list(AUDIT_PREFIX).await?;
+    }
     keys.sort();
 
-    let manifest = load_and_verify_manifest(store, key, &keys, &mut report.problems).await?;
+    let manifest = check_manifest(
+        manifest.as_ref().map(|(bytes, _)| bytes.as_ref()),
+        key,
+        &keys,
+        &mut report.problems,
+    );
     let mut by_replica: BTreeMap<String, Vec<(u64, String)>> = BTreeMap::new();
 
     for k in &keys {
@@ -124,14 +139,16 @@ pub async fn verify_audit_log(store: &Store, key: &AuditKey) -> Result<AuditVeri
     Ok(report)
 }
 
-pub(super) async fn load_and_verify_manifest(
-    store: &Store,
+/// The manifest, if `bytes` hold one that can be trusted; what is wrong with
+/// it goes to `problems`.
+fn check_manifest(
+    bytes: Option<&[u8]>,
     key: &AuditKey,
     keys: &[String],
     problems: &mut Vec<AuditProblem>,
-) -> Result<Option<StreamManifest>> {
+) -> Option<StreamManifest> {
     let has_batches = keys.iter().any(|k| k != MANIFEST_KEY);
-    let Some((bytes, _)) = store.get(MANIFEST_KEY).await? else {
+    let Some(bytes) = bytes else {
         if has_batches {
             problems.push(AuditProblem::new(
                 "manifest-missing",
@@ -139,15 +156,15 @@ pub(super) async fn load_and_verify_manifest(
                 "audit batches exist but _ledge/audit/streams.json is missing",
             ));
         }
-        return Ok(None);
+        return None;
     };
-    let Ok(m) = serde_json::from_slice::<StreamManifest>(&bytes) else {
+    let Ok(m) = serde_json::from_slice::<StreamManifest>(bytes) else {
         problems.push(AuditProblem::new(
             "manifest-corrupt",
             MANIFEST_KEY,
             "invalid JSON in _ledge/audit/streams.json",
         ));
-        return Ok(None);
+        return None;
     };
     if m.v != AUDIT_SCHEMA {
         problems.push(AuditProblem::new(
@@ -155,7 +172,7 @@ pub(super) async fn load_and_verify_manifest(
             MANIFEST_KEY,
             format!("unsupported manifest schema version {}", m.v),
         ));
-        return Ok(None);
+        return None;
     }
     if !key.verify(MANIFEST_KEY, &m.canonical_body(), m.mac.as_deref()) {
         problems.push(AuditProblem::new(
@@ -163,9 +180,9 @@ pub(super) async fn load_and_verify_manifest(
             MANIFEST_KEY,
             "manifest MAC is missing or invalid",
         ));
-        return Ok(None);
+        return None;
     }
-    Ok(Some(m))
+    Some(m)
 }
 
 pub(super) async fn verify_replica_stream(
