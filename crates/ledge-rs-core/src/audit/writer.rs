@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bytes::Bytes;
 
@@ -18,6 +19,22 @@ use super::{AUDIT_PREFIX, AUDIT_SCHEMA, CAS_ATTEMPTS, MANIFEST_KEY, MAX_BATCH_EV
 pub(super) struct ChainState {
     seq: u64,
     prev_hash: Option<String>,
+    /// A sealed batch whose put failed: retried as it is, same key and
+    /// bytes, because the failed put may have been applied (#362).
+    unstored: Option<Sealed>,
+    /// The head of a stored batch that the manifest doesn't show yet.
+    unrecorded: Option<StreamHead>,
+}
+
+/// A batch, sealed onto the chain: its key, bytes and hash.
+#[derive(Debug)]
+pub(super) struct Sealed {
+    key: String,
+    bytes: Bytes,
+    hash: String,
+    seq: u64,
+    events: usize,
+    time_ms: i64,
 }
 
 /// Buffered, MAC-chained audit batch writer for one server replica.
@@ -26,6 +43,8 @@ pub struct AuditWriter {
     key: AuditKey,
     replica: String,
     pending: Mutex<Vec<String>>,
+    /// Events of [`ChainState::unstored`], for [`AuditWriter::pending_len`].
+    unstored_events: AtomicUsize,
     chain: tokio::sync::Mutex<ChainState>,
     notify: tokio::sync::Notify,
 }
@@ -51,6 +70,7 @@ impl AuditWriter {
             key,
             replica,
             pending: Mutex::new(Vec::new()),
+            unstored_events: AtomicUsize::new(0),
             chain: tokio::sync::Mutex::new(ChainState::default()),
             notify: tokio::sync::Notify::new(),
         }
@@ -84,17 +104,23 @@ impl AuditWriter {
         self.notify.notified().await;
     }
 
-    /// Number of buffered events awaiting flush.
+    /// Number of buffered events awaiting flush (a batch whose write failed
+    /// included).
     #[must_use]
     pub fn pending_len(&self) -> usize {
         self.pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .len()
+            + self.unstored_events.load(Ordering::Relaxed)
     }
 
     /// Flush up to [`MAX_BATCH_EVENTS`] (and any remaining chunks) to storage,
     /// returning the storage keys written.
+    ///
+    /// A failed flush loses nothing and writes nothing twice (#362): a batch
+    /// whose put failed is retried first, unchanged, and a stored batch whose
+    /// head the manifest missed is recorded first.
     ///
     /// # Errors
     /// Returns an error if storage I/O fails or if `_ledge/audit/streams.json`
@@ -102,6 +128,12 @@ impl AuditWriter {
     pub async fn flush(&self) -> Result<Vec<String>> {
         let mut chain = self.chain.lock().await;
         let mut written = Vec::new();
+        if let Some(sealed) = chain.unstored.take() {
+            written.push(self.store_batch(&mut chain, sealed).await?);
+        }
+        if let Some(head) = chain.unrecorded.take() {
+            self.record_head(&mut chain, head).await?;
+        }
         loop {
             let chunk: Vec<String> = {
                 let mut guard = self
@@ -114,24 +146,14 @@ impl AuditWriter {
                 let take = guard.len().min(MAX_BATCH_EVENTS);
                 guard.drain(..take).collect()
             };
-            match self.write_one_batch(&mut chain, &chunk).await {
-                Ok(key) => written.push(key),
-                Err(e) => {
-                    let mut guard = self
-                        .pending
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let mut restored = chunk;
-                    restored.append(&mut *guard);
-                    *guard = restored;
-                    return Err(e);
-                }
-            }
+            let sealed = self.seal(&chain, &chunk);
+            written.push(self.store_batch(&mut chain, sealed).await?);
         }
         Ok(written)
     }
 
-    async fn write_one_batch(&self, chain: &mut ChainState, lines: &[String]) -> Result<String> {
+    /// Seal `lines` as the chain's next batch.
+    fn seal(&self, chain: &ChainState, lines: &[String]) -> Sealed {
         let now = now_ms();
         let day = format_utc_day(now);
         let next_seq = chain.seq + 1;
@@ -160,26 +182,66 @@ impl AuditWriter {
         payload.push(b'\n');
 
         let bytes = Bytes::from(payload);
-        let batch_hash = blake3::hash(&bytes).to_hex().to_string();
-        if !self.store.put_if_absent(&key, bytes).await? {
-            return Err(Error::Corrupt {
-                key,
-                reason: "audit batch key already exists".into(),
-            });
+        Sealed {
+            hash: blake3::hash(&bytes).to_hex().to_string(),
+            key,
+            bytes,
+            seq: next_seq,
+            events: lines.len(),
+            time_ms: now,
         }
-        chain.seq = next_seq;
-        chain.prev_hash = Some(batch_hash.clone());
-        self.record_stream_head(
-            StreamHead {
-                head_seq: next_seq,
-                head_key: key.clone(),
-                head_hash: batch_hash,
-                updated_ms: now,
-            },
-            now,
-        )
-        .await?;
-        Ok(key)
+    }
+
+    /// Store a sealed batch and move the chain past it, then record its head.
+    /// If the put fails, the batch is kept for the next flush.
+    async fn store_batch(&self, chain: &mut ChainState, sealed: Sealed) -> Result<String> {
+        match self.put_batch(&sealed).await {
+            Ok(()) => self.unstored_events.store(0, Ordering::Relaxed),
+            Err(e) => {
+                self.unstored_events.store(sealed.events, Ordering::Relaxed);
+                chain.unstored = Some(sealed);
+                return Err(e);
+            }
+        }
+        chain.seq = sealed.seq;
+        chain.prev_hash = Some(sealed.hash.clone());
+        let head = StreamHead {
+            head_seq: sealed.seq,
+            head_key: sealed.key.clone(),
+            head_hash: sealed.hash,
+            updated_ms: sealed.time_ms,
+        };
+        self.record_head(chain, head).await?;
+        Ok(sealed.key)
+    }
+
+    /// Create the batch's object. A key that exists with exactly these bytes
+    /// is an earlier attempt of this one whose response was lost.
+    async fn put_batch(&self, sealed: &Sealed) -> Result<()> {
+        if self
+            .store
+            .put_if_absent(&sealed.key, sealed.bytes.clone())
+            .await?
+        {
+            return Ok(());
+        }
+        match self.store.get(&sealed.key).await? {
+            Some((existing, _)) if existing == sealed.bytes => Ok(()),
+            _ => Err(Error::Corrupt {
+                key: sealed.key.clone(),
+                reason: "audit batch key already exists".into(),
+            }),
+        }
+    }
+
+    /// Record `head` in the manifest; if that fails, the next flush does.
+    async fn record_head(&self, chain: &mut ChainState, head: StreamHead) -> Result<()> {
+        let now = head.updated_ms;
+        if let Err(e) = self.record_stream_head(head.clone(), now).await {
+            chain.unrecorded = Some(head);
+            return Err(e);
+        }
+        Ok(())
     }
 
     async fn record_stream_head(&self, head: StreamHead, now: i64) -> Result<()> {
