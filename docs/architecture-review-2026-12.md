@@ -3,6 +3,7 @@
 - **Date:** 2026-12-19
 - **Baseline:** `main` at `7f0a6ba`
 - **Follow-up Review (2026-12-21):** [architecture-review-2026-12-21.md](architecture-review-2026-12-21.md) (`AR-11`–`AR-16` and final `v0.1` Wave 5 blueprint)
+- **Follow-up Review (2026-12-25):** [architecture-review-2026-12-25.md](architecture-review-2026-12-25.md) (progress on every earlier finding, `AR-17`–`AR-21`, `WF-05`–`WF-06`) and [craftsmanship-audit-2026-12-25.md](craftsmanship-audit-2026-12-25.md)
 - **Purpose:** Independent architectural and workflow audit of `ledge-rs`, with a live remediation tracker and a first-principles revision of the `v0.1` milestone.
 
 ---
@@ -20,10 +21,10 @@ Update the status checkboxes and PR links below as items land.
 | `AR-03` | Core, Server, UI | Add streaming byte I/O to `Repo` trait and fix unbounded full-file buffering in `/ui` `raw` downloads (pod OOM) | P1 | M | [#146](https://github.com/guarapiche-labs/ledge-rs/issues/146) | `v0.1` | - [x] Done ([#167](https://github.com/guarapiche-labs/ledge-rs/pull/167)) |
 | `AR-04` | Web UI (SQL) | Extract referenced SQL tables from `sqlparser` AST instead of substring matching; surface name collisions; cap tree scan | P1 | S | [#147](https://github.com/guarapiche-labs/ledge-rs/issues/147) | `v0.1` | - [x] Done ([#162](https://github.com/guarapiche-labs/ledge-rs/pull/162)) |
 | `AR-05` | Core, Server | Replace isolated per-repo `.clear()` caches with a process-wide byte-bounded LRU cache across `Catalog` | P2 | M | [#148](https://github.com/guarapiche-labs/ledge-rs/issues/148) | `v0.1` | - [x] Done ([#169](https://github.com/guarapiche-labs/ledge-rs/pull/169), `moka`) |
-| `AR-06` | Core | Two-tier hot-branch merge contention fix: per-branch local FIFO queue + group-merge commit chaining into one CAS | P2 | M | [#135](https://github.com/guarapiche-labs/ledge-rs/issues/135) | `v0.2` | - [ ] Todo |
-| `AR-07` | Core, Server | Stream `Store::list_meta` in `gc`/`fsck` and add paginated `Repo::list` / `Repo::diff` for 10M+ object lakes | P2 | M | [#149](https://github.com/guarapiche-labs/ledge-rs/issues/149) | `v0.2` | - [ ] Todo |
+| `AR-06` | Core | Two-tier hot-branch merge contention fix: per-branch local FIFO queue + group-merge commit chaining into one CAS | P2 | M | [#135](https://github.com/guarapiche-labs/ledge-rs/issues/135) | `v0.2` | - [x] Done ([#334](https://github.com/guarapiche-labs/ledge-rs/pull/334), [#337](https://github.com/guarapiche-labs/ledge-rs/pull/337), [#339](https://github.com/guarapiche-labs/ledge-rs/pull/339), [#340](https://github.com/guarapiche-labs/ledge-rs/pull/340); design 0019) |
+| `AR-07` | Core, Server | Stream `Store::list_meta` in `gc`/`fsck` and add paginated `Repo::list` / `Repo::diff` for 10M+ object lakes | P2 | M | [#149](https://github.com/guarapiche-labs/ledge-rs/issues/149) | `v0.2` | - [ ] Design 0023 in review ([#358](https://github.com/guarapiche-labs/ledge-rs/pull/358)) |
 | `AR-08` | Core, UI, Compat | Pull `object_store::ObjectStore` branch adapter and ranged Parquet DataFusion reads forward from `v0.3` to `v0.2` | P2 | M | [#55](https://github.com/guarapiche-labs/ledge-rs/issues/55), [#51](https://github.com/guarapiche-labs/ledge-rs/issues/51) | `v0.2` | - [x] Moved to `v0.2` |
-| `AR-09` | CLI | Feature-gate `ui` (DataFusion) and `tables` (Arrow/Parquet) in `ledge-rs-cli` for optional lean CLI builds | P2 | S | [#150](https://github.com/guarapiche-labs/ledge-rs/issues/150) | `v0.1` (pulled forward by Gian, 2026-12-22) | - [ ] In review |
+| `AR-09` | CLI | Feature-gate `ui` (DataFusion) and `tables` (Arrow/Parquet) in `ledge-rs-cli` for optional lean CLI builds | P2 | S | [#150](https://github.com/guarapiche-labs/ledge-rs/issues/150) | `v0.1` (pulled forward by Gian, 2026-12-22) | - [x] Done |
 | `AR-10` | Core | Freeze `FORMAT = 1` contract ([ADR 0010](adr/0010-storage-format-v1.md)), add golden compatibility fixtures, remove prototype banner | P1 | S | [#154](https://github.com/guarapiche-labs/ledge-rs/issues/154) | `v0.1` | - [x] Done ([#157](https://github.com/guarapiche-labs/ledge-rs/pull/157), [#171](https://github.com/guarapiche-labs/ledge-rs/pull/171)) |
 
 ### Open Design Draft Refinements

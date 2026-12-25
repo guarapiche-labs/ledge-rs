@@ -8,8 +8,8 @@ The **Sources** section is required. It is how ledge-rs shows that its behavior 
 | --- | --- | --- |
 | [0001](0001-core-data-model.md) | Core data model and protocols (prolly tree, staging, commit, merge) | Implemented; `FORMAT = 1` frozen (ADR 0010, golden fixture #154) |
 | [0002](0002-service.md) | The service: git-style HTTP API, OIDC, clients, Kubernetes packaging | Accepted and implemented (API, OIDC including in-cluster service-account tokens #20, clients, chart) |
-| [0003](0003-web-ui.md) | Web UI: browse, git-style and row-level diffs, SQL (DataFusion), sessions | Implemented (v0, read-only); layout v1: PR 1 (frame) done, PRs 2–5 pending (#97) |
-| [0004](0004-storage-protection.md) | Protecting the storage: isolation, immutability, fsck, signed commits | Mostly implemented; storage audit sink (#153) and Object Lock (#36) pending |
+| [0003](0003-web-ui.md) | Web UI: browse, git-style and row-level diffs, SQL (DataFusion), sessions | Implemented (read-only); layout v1 shipped (#97, PRs 1–5) |
+| [0004](0004-storage-protection.md) | Protecting the storage: isolation, immutability, fsck, signed commits | Mostly implemented; Object Lock (#36) pending |
 | [0005](0005-rbac.md) | Authorization (RBAC): roles, scopes, enforcement | Accepted (ADR 0008); steps 1–3 implemented |
 | [0006](0006-filesystem-operations.md) | Filesystem operations: metadata-only copy, move, recursive delete, directory listing | Implemented |
 | [0007](0007-fsck.md) | `ledge fsck`: integrity checking of refs, commits, trees, staging and data | Implemented |
@@ -19,10 +19,11 @@ The **Sources** section is required. It is how ledge-rs shows that its behavior 
 | [0011](0011-zero-copy-import.md) | Zero-copy import: register existing objects as a commit | Draft, for review |
 | [0012](0012-audit-log.md) | Audit log: who moved which ref (events, sinks, hash-chained batches) | Implemented (#177, storage sink #182) |
 | [0013](0013-cli-login.md) | `ledge login`: OIDC device flow and token cache for the CLI | Draft, for review |
-| [0014](0014-request-limits.md) | Request limits: failed-authentication and per-principal rate limits, body sizes (#45) | Accepted |
-| [0015](0015-wall-lock.md) | The wall lock: agents can't change the clean-room wall without Gian's signed override (#236) | Draft, for review |
+| [0014](0014-request-limits.md) | Request limits: failed-authentication and per-principal rate limits, body sizes (#45) | Accepted and implemented (server #222, client retry #223, chart #224) |
+| [0015](0015-wall-lock.md) | The wall lock: agents can't change the clean-room wall without Gian's signed override (#236) | Implemented (#242; every commit path #247; heuristic #319) |
 | [0016](0016-collected-commits.md) | Collected commits: no branch from a commit whose data GC deleted (#262) | Implemented |
 | [0017](0017-expected-head.md) | Expected head for batch commits: no silent overwrite between concurrent writers (#266, F2) | Draft, for review |
 | [0018](0018-combined-commits.md) | Combined commits: report them, count them (#268, F5) | Draft, for review |
 | [0019](0019-merge-queue.md) | Merge queue: many merges into one branch, each its own commit, few compare-and-swaps (#135, F6) | Accepted; implemented (core, server, chart, routing) |
 | [0020](0020-object-store-adapter.md) | `object_store` adapter: exposing a ref or branch as an `ObjectStore` (#55) | Implemented (#55) |
+| [0024](0024-recovery-window.md) | A recovery window for deleted branches: tombstones GC keeps as roots for 7 days (#279) | Draft, for review |

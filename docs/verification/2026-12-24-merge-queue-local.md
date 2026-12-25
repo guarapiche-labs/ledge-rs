@@ -54,5 +54,5 @@ What the merge queue ([design 0019](../design/0019-merge-queue.md), #135) change
 ## Not covered yet
 
 - AWS S3, RustFS and Azure.
-- Several replicas: each replica has its own queue, and they race on the compare-and-swap until routing (design 0019, PR 6) sends each branch to one replica.
+- Several replicas: each replica has its own queue, and they race on the compare-and-swap until routing (design 0019, PR 6) sends each branch to one replica. Measured since: [two replicas, with and without routing](2026-12-25-merge-queue-two-replicas.md).
 - The server's metrics and limits as flags (PR 4).

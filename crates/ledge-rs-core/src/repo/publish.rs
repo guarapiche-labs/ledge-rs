@@ -51,6 +51,9 @@ impl Repository {
         let Batch { members, head } = batch;
         let mut head = head;
         let mut last_err = None;
+        // An attempt whose compare-and-swap failed and couldn't be checked:
+        // it may have landed, so later attempts look for it first (#370).
+        let mut unverified: Option<Unverified> = None;
         for attempt in 0..MERGE_ATTEMPTS {
             if attempt > 0 {
                 backoff(attempt).await;
@@ -65,6 +68,21 @@ impl Repository {
                     }
                 },
             };
+            if let Some(u) = unverified.take() {
+                match self.contains(state.commit, u.tip).await {
+                    Ok(true) => {
+                        return self
+                            .finish(dest, members, u.before, (state, version), u.outcomes)
+                            .await;
+                    }
+                    Ok(false) => {} // it didn't land: build again on this head
+                    Err(e) => {
+                        last_err = Some(e);
+                        unverified = Some(u);
+                        continue;
+                    }
+                }
+            }
             match self.attempt(dest, &members, &state, &version).await {
                 Ok(Attempt::Published(next, outcomes)) => {
                     return self.finish(dest, members, state, next, outcomes).await;
@@ -76,19 +94,36 @@ impl Repository {
                 Ok(Attempt::Lost) => {
                     self.observe_queue(|o, repo| o.cas_retried(repo, dest));
                 }
+                Ok(Attempt::Unverified(u, e)) => {
+                    last_err = Some(e);
+                    unverified = Some(u);
+                }
                 Err(e) => last_err = Some(e),
             }
         }
-        let why = last_err.unwrap_or_else(|| Error::ConcurrentUpdate(dest.into()));
-        let msg = why.to_string();
-        let mut first = Some(why);
-        for w in members {
-            let e = first
-                .take()
-                .unwrap_or_else(|| Error::Io(std::io::Error::other(msg.clone())));
-            let _ = w.reply.send(Err(e));
+        // Every member gets the same kind of error (#370): `ConcurrentUpdate`
+        // only if every attempt lost (nothing ran), and an outcome unknown
+        // if one of them may have landed.
+        let why = match (last_err, unverified) {
+            (_, Some(_)) => unknown_outcome(format!(
+                "publishing merges into {dest} failed, and whether they landed is unknown"
+            )),
+            (Some(e), None) => e,
+            (None, None) => Error::ConcurrentUpdate(dest.into()),
+        };
+        let mut members = members.into_iter();
+        if let Some(first) = members.next() {
+            for w in members {
+                let _ = w.reply.send(Err(same_kind(&why)));
+            }
+            let _ = first.reply.send(Err(why));
         }
         (None, Vec::new())
+    }
+
+    /// Whether `head` is `tip` or descends from it.
+    async fn contains(&self, head: CommitId, tip: CommitId) -> Result<bool> {
+        Ok(head == tip || self.merge_base(tip, head).await? == Some(tip))
     }
 
     /// One attempt: build the chain on `state`, store it, and CAS.
@@ -157,13 +192,22 @@ impl Repository {
             Err(e) => {
                 // The put may or may not have been applied: look (design
                 // 0019, "Failures"; #270).
-                let (now, v) = self.branch(dest).await?;
-                if now.commit == tip.id
-                    || self.merge_base(tip.id, now.commit).await? == Some(tip.id)
-                {
-                    Ok(Attempt::Published((now, v), outcomes))
-                } else {
-                    Err(e)
+                let landed = match self.branch(dest).await {
+                    Ok((now, v)) => self.contains(now.commit, tip.id).await.map(|c| (c, now, v)),
+                    Err(check) => Err(check),
+                };
+                match landed {
+                    Ok((true, now, v)) => Ok(Attempt::Published((now, v), outcomes)),
+                    Ok((false, _, _)) => Err(e),
+                    // Couldn't look: the next attempt looks again (#370).
+                    Err(_) => Ok(Attempt::Unverified(
+                        Unverified {
+                            tip: tip.id,
+                            before: state.clone(),
+                            outcomes,
+                        },
+                        e,
+                    )),
                 }
             }
         }
@@ -279,7 +323,14 @@ impl Repository {
                 }
             }))
             .await;
-        if checks.iter().any(|r| matches!(r, Ok(true))) {
+        // Moving the branch back is only safe from this batch's own tip. A
+        // head found past it (after an ambiguous compare-and-swap) holds
+        // other writers' commits, which moving back would drop (#370).
+        let tip = outcomes.iter().rev().find_map(|o| match o {
+            Outcome::Built { id, .. } => Some(*id),
+            Outcome::Failed(_) => None,
+        });
+        if checks.iter().any(|r| matches!(r, Ok(true))) && tip == Some(next.0.commit) {
             let undone = self
                 .undo_branch_move(dest, &next.0, before)
                 .await
@@ -338,12 +389,71 @@ impl Repository {
     }
 }
 
+/// A built batch whose compare-and-swap may have landed: its tip, the head
+/// it was built on, and its members' outcomes.
+struct Unverified {
+    tip: CommitId,
+    before: BranchState,
+    outcomes: Vec<Outcome>,
+}
+
 enum Attempt {
     Published((BranchState, Version), Vec<Outcome>),
+    /// The compare-and-swap failed, and the branch couldn't be read to see
+    /// whether it had been applied anyway.
+    Unverified(Unverified, Error),
     /// Nothing was published: every member failed (or the branch is dirty).
     AllFailed(Vec<Outcome>),
     /// The compare-and-swap lost: rebase onto the new head and try again.
     Lost,
+}
+
+/// An error that promises nothing about whether the merge landed
+/// (`502 storage-error` over HTTP), unlike `ConcurrentUpdate`.
+pub(super) fn unknown_outcome(msg: String) -> Error {
+    Error::Store(object_store::Error::Generic {
+        store: "merge queue",
+        source: msg.into(),
+    })
+}
+
+/// A copy of `e` of the same kind, for each member of a batch that gave up
+/// (`Error` isn't `Clone`). The kind decides the HTTP status, the CLI's exit
+/// code and the Python exception, so it must survive; the source of a
+/// storage error survives as its message.
+fn same_kind(e: &Error) -> Error {
+    match e {
+        Error::Store(_) | Error::Io(_) => unknown_outcome(e.to_string()),
+        Error::Corrupt { key, reason } => Error::Corrupt {
+            key: key.clone(),
+            reason: reason.clone(),
+        },
+        Error::NotFound(s) => Error::NotFound(s.clone()),
+        Error::AlreadyExists(s) => Error::AlreadyExists(s.clone()),
+        Error::Invalid { what, value } => Error::Invalid {
+            what: what.clone(),
+            value: value.clone(),
+        },
+        Error::ConcurrentUpdate(s) => Error::ConcurrentUpdate(s.clone()),
+        Error::NoChanges(s) => Error::NoChanges(s.clone()),
+        Error::NothingToMerge(s) => Error::NothingToMerge(s.clone()),
+        Error::DestinationDirty(s) => Error::DestinationDirty(s.clone()),
+        Error::BranchProtected(s) => Error::BranchProtected(s.clone()),
+        Error::Unauthenticated(s) => Error::Unauthenticated(s.clone()),
+        Error::Forbidden(s) => Error::Forbidden(s.clone()),
+        Error::RangeNotSatisfiable { size } => Error::RangeNotSatisfiable { size: *size },
+        Error::Remote {
+            status,
+            kind,
+            detail,
+        } => Error::Remote {
+            status: *status,
+            kind: kind.clone(),
+            detail: detail.clone(),
+        },
+        Error::Conflict(p) => Error::Conflict(p.clone()),
+        Error::CommitCollected(id) => Error::CommitCollected(*id),
+    }
 }
 
 /// Answer every member with its failure.

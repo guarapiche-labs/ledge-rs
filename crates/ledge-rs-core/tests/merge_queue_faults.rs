@@ -37,14 +37,28 @@ struct Pause {
     release: oneshot::Receiver<()>,
 }
 
-/// `InMemory` that can hold one put before it is applied, hold one read, and
-/// fail puts to a path without applying them (a request that never arrived).
+/// How a put goes wrong (see [`Faults::break_puts`]).
+#[derive(Clone, Copy, Debug)]
+enum Broken {
+    /// Applied, but the caller sees an error (a lost response).
+    Applied,
+    /// Refused as if another writer had moved the key (a lost CAS).
+    Lost,
+    /// The task making the request panics.
+    Panic,
+}
+
+/// `InMemory` that can hold one put before it is applied, hold one read,
+/// fail puts to a path without applying them (a request that never
+/// arrived), break puts in other ways, and fail reads.
 #[derive(Debug, Default)]
 struct Faults {
     inner: InMemory,
     put: Mutex<Option<Pause>>,
     get: Mutex<Option<Pause>>,
     fail: Mutex<Option<(String, usize, usize)>>,
+    broken: Mutex<Option<(String, Broken, usize)>>,
+    fail_get: Mutex<Option<(String, usize)>>,
 }
 
 /// Arm `slot` for `needle`: (reached, release).
@@ -96,6 +110,38 @@ impl Faults {
         *self.fail.lock().unwrap() = Some((needle.to_owned(), skip, n));
     }
 
+    /// Break the next `n` puts to a path containing `needle`, as `how` says.
+    fn break_puts(&self, needle: &str, how: Broken, n: usize) {
+        *self.broken.lock().unwrap() = Some((needle.to_owned(), how, n));
+    }
+
+    /// Fail the next `n` reads of a path containing `needle`.
+    fn fail_gets(&self, needle: &str, n: usize) {
+        *self.fail_get.lock().unwrap() = Some((needle.to_owned(), n));
+    }
+
+    fn take_broken(&self, location: &Path) -> Option<Broken> {
+        let mut armed = self.broken.lock().unwrap();
+        match armed.as_mut() {
+            Some((needle, how, n)) if *n > 0 && location.as_ref().contains(needle.as_str()) => {
+                *n -= 1;
+                Some(*how)
+            }
+            _ => None,
+        }
+    }
+
+    fn take_get_failure(&self, location: &Path) -> bool {
+        let mut armed = self.fail_get.lock().unwrap();
+        match armed.as_mut() {
+            Some((needle, n)) if *n > 0 && location.as_ref().contains(needle.as_str()) => {
+                *n -= 1;
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn take_failure(&self, location: &Path) -> bool {
         let mut armed = self.fail.lock().unwrap();
         match armed.as_mut() {
@@ -133,7 +179,21 @@ impl ObjectStore for Faults {
                 source: "connection refused before the put was sent".into(),
             });
         }
-        self.inner.put_opts(location, payload, opts).await
+        match self.take_broken(location) {
+            None => self.inner.put_opts(location, payload, opts).await,
+            Some(Broken::Applied) => {
+                self.inner.put_opts(location, payload, opts).await?;
+                Err(object_store::Error::Generic {
+                    store: "Faults",
+                    source: "connection reset after the put was applied".into(),
+                })
+            }
+            Some(Broken::Lost) => Err(object_store::Error::Precondition {
+                path: location.to_string(),
+                source: "another writer moved it".into(),
+            }),
+            Some(Broken::Panic) => panic!("Faults: a put to {location} panics"),
+        }
     }
     async fn put_multipart_opts(
         &self,
@@ -148,6 +208,12 @@ impl ObjectStore for Faults {
         options: GetOptions,
     ) -> object_store::Result<GetResult> {
         hold(&self.get, location).await;
+        if self.take_get_failure(location) {
+            return Err(object_store::Error::Generic {
+                store: "Faults",
+                source: "connection refused before the read was sent".into(),
+            });
+        }
         self.inner.get_opts(location, options).await
     }
     fn delete_stream(
@@ -304,10 +370,11 @@ async fn a_store_that_keeps_failing_fails_every_member() {
         .into_iter()
         .map(Result::unwrap)
         .collect();
-    assert!(results.iter().all(Result::is_err), "{results:?}");
+    // Every member gets a storage error (#370: all but the first used to
+    // get `Io`, a 400 over HTTP).
     assert!(
-        matches!(results[0], Err(Error::Store(_))),
-        "the first member gets the store's error: {results:?}"
+        results.iter().all(|r| matches!(r, Err(Error::Store(_)))),
+        "{results:?}"
     );
     store.fail_puts(MAIN_REF, 0, 0);
     assert_eq!(r.resolve("main").await.unwrap(), before, "nothing moved");
@@ -516,5 +583,124 @@ async fn a_batch_the_branch_moved_past_stays_and_its_collected_source_fails() {
     let merges = merges_on_main(&r).await;
     assert_eq!(merges.len(), 3, "held's, the orphan's and n's: {merges:?}");
     assert!(merges.contains(&n));
+    assert_eq!(r.get("main", "other.csv").await.unwrap().unwrap(), "other");
+}
+
+#[tokio::test]
+async fn a_batch_that_lost_every_compare_and_swap_answers_concurrent_update_to_all() {
+    let store = Arc::new(Faults::default());
+    let (r, seen) = repo(store.clone()).await;
+    for b in ["held", "a", "b", "c"] {
+        branch(&r, b, "main", &[(&format!("{b}.csv"), b)]).await;
+    }
+    let (held, release) = hold_main(&store, &r, "held").await;
+    let queued: Vec<_> = ["a", "b", "c"].iter().map(|b| spawn_merge(&r, b)).collect();
+    seen.until_waiting(3).await;
+    // The held CAS too: every attempt loses, so nothing ran, for anyone.
+    store.break_puts(MAIN_REF, Broken::Lost, usize::MAX);
+    release.send(()).unwrap();
+    assert!(matches!(
+        held.await.unwrap(),
+        Err(Error::ConcurrentUpdate(_))
+    ));
+    for q in queued {
+        let res = q.await.unwrap();
+        assert!(
+            matches!(res, Err(Error::ConcurrentUpdate(_))),
+            "#370: every member promises nothing ran: {res:?}"
+        );
+    }
+    store.break_puts(MAIN_REF, Broken::Lost, 0);
+    r.merge("a", "main", &MergeOptions::default())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_publisher_that_panics_promises_nothing_and_the_queue_goes_on() {
+    let store = Arc::new(Faults::default());
+    let (r, _) = repo(store.clone()).await;
+    branch(&r, "a", "main", &[("a.csv", "a")]).await;
+    branch(&r, "b", "main", &[("b.csv", "b")]).await;
+    store.break_puts(MAIN_REF, Broken::Panic, 1);
+    let res = r.merge("a", "main", &MergeOptions::default()).await;
+    // Not `ConcurrentUpdate` ("nothing ran"): the batch may have landed.
+    assert!(matches!(res, Err(Error::Store(_))), "{res:?}");
+    r.merge("b", "main", &MergeOptions::default())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_landed_compare_and_swap_that_could_not_be_checked_is_a_success() {
+    let store = Arc::new(Faults::default());
+    let (r, _) = repo(store.clone()).await;
+    branch(&r, "a", "main", &[("a.csv", "a")]).await;
+    let (reached, release) = store.pause_put(MAIN_REF);
+    let merge = spawn_merge(&r, "a");
+    reached.await.unwrap();
+    // The CAS lands but reports an error, and the read that checks it fails.
+    store.break_puts(MAIN_REF, Broken::Applied, 1);
+    store.fail_gets(MAIN_REF, 1);
+    release.send(()).unwrap();
+    let id = merge.await.unwrap();
+    // It used to be `nothing-to-merge`: the retry found its own commit.
+    let id = id.unwrap();
+    assert_eq!(r.resolve("main").await.unwrap(), id);
+    assert_eq!(merges_on_main(&r).await, vec![id], "published once");
+}
+
+#[tokio::test]
+async fn a_batch_found_past_its_tip_is_never_moved_back() {
+    // GC collects the batch's source just before its CAS, which lands but
+    // reports an error; while the publisher checks, another process
+    // commits on top.
+    // Moving back would drop that commit: the batch stays, and the
+    // collected source fails (#370).
+    let store = Arc::new(Faults::default());
+    let (r, _) = repo(store.clone()).await;
+    let other = Repository::open(store.clone(), "", RepoOptions::default())
+        .await
+        .unwrap();
+    branch(&r, "tmp", "main", &[("orphan.csv", "precious")]).await;
+    let orphan = r.resolve("tmp").await.unwrap();
+    r.delete_branch("tmp").await.unwrap();
+
+    let (reached, release) = store.pause_put(MAIN_REF);
+    let merge = spawn_merge(&r, &orphan.to_string());
+    reached.await.unwrap();
+    // GC runs before the CAS lands, so it collects the orphan.
+    let gc = r
+        .gc(GcOptions {
+            grace: Duration::ZERO,
+            dry_run: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(gc.data_deleted, 1, "{gc:?}");
+    store.break_puts(MAIN_REF, Broken::Applied, 1);
+    let (checking, release_check) = store.pause_get(MAIN_REF);
+    release.send(()).unwrap();
+    checking.await.unwrap();
+    other
+        .put("main", "other.csv", Bytes::from_static(b"other"))
+        .await
+        .unwrap();
+    other
+        .commit("main", "other", BTreeMap::new())
+        .await
+        .unwrap();
+    let theirs = other.resolve("main").await.unwrap();
+    release_check.send(()).unwrap();
+
+    assert!(
+        matches!(merge.await.unwrap(), Err(Error::CommitCollected(id)) if id == orphan),
+        "the collected source fails"
+    );
+    assert_eq!(
+        r.resolve("main").await.unwrap(),
+        theirs,
+        "the other process's commit is still main's head"
+    );
     assert_eq!(r.get("main", "other.csv").await.unwrap().unwrap(), "other");
 }
