@@ -544,6 +544,7 @@ fn remote_repository_over_http() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // one end-to-end story
 fn cli_audit_log_and_verify() {
     use std::sync::Arc;
     use std::time::Duration;
@@ -638,4 +639,159 @@ fn cli_audit_log_and_verify() {
         .assert()
         .failure()
         .code(7);
+
+    // 4. The same, read from storage directly, as text and JSON (#348).
+    let ledge_dir = |args: &[&str]| {
+        let mut c = Command::cargo_bin("ledge").unwrap();
+        c.env("LEDGE_INTEGRITY_KEY", secret)
+            .arg("--repo")
+            .arg(dir.path())
+            .args(args);
+        c.assert()
+    };
+    let text = ledge_dir(&["audit", "log", "--repository", "audited"]).success();
+    let text = String::from_utf8(text.get_output().stdout.clone()).unwrap();
+    assert!(
+        text.lines()
+            .any(|l| l.contains("\tadmin") && l.contains("repo.create audited")),
+        "{text}"
+    );
+    let text = ledge_dir(&["audit", "log", "--kind", "request", "--since", "1h"]).success();
+    let text = String::from_utf8(text.get_output().stdout.clone()).unwrap();
+    assert!(
+        text.lines().all(|l| l.contains("\trequest")) && text.contains("-> 200"),
+        "{text}"
+    );
+    let out = ledge_dir(&["--json", "audit", "verify"]).success();
+    let report: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert!(report["events"].as_u64().unwrap() >= 2, "{report}");
+    let text = ledge_dir(&["audit", "verify"]).success();
+    let text = String::from_utf8(text.get_output().stdout.clone()).unwrap();
+    assert!(
+        text.starts_with("Verified 1 replica stream(s)") && text.contains("No problems found."),
+        "{text}"
+    );
+
+    // 5. The text form of the server's log.
+    let out = Command::cargo_bin("ledge")
+        .unwrap()
+        .args([
+            "audit",
+            "--server",
+            &server,
+            "log",
+            "--repository",
+            "audited",
+        ])
+        .assert()
+        .success();
+    let text = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+    assert!(text.contains("repo.create audited"), "{text}");
+
+    // 6. Refused: no key, and a server instead of storage.
+    let err = Command::cargo_bin("ledge")
+        .unwrap()
+        .env_remove("LEDGE_INTEGRITY_KEY")
+        .arg("--repo")
+        .arg(dir.path())
+        .args(["audit", "verify"])
+        .assert()
+        .failure();
+    let msg = String::from_utf8(err.get_output().stderr.clone()).unwrap();
+    assert!(msg.contains("needs --integrity-key"), "{msg}");
+    let err = Command::cargo_bin("ledge")
+        .unwrap()
+        .env("LEDGE_INTEGRITY_KEY", secret)
+        .args(["--repo", &remote_repo, "audit", "verify"])
+        .assert()
+        .failure();
+    let msg = String::from_utf8(err.get_output().stderr.clone()).unwrap();
+    assert!(msg.contains("checks object storage directly"), "{msg}");
+}
+
+/// `ledge ui` serves a local repository, and an empty directory as an empty
+/// catalog; a server URL is refused (#348).
+#[cfg(feature = "ui")]
+#[test]
+fn ledge_ui_serves_storage_and_refuses_servers() {
+    use std::io::{Read, Write};
+    use std::process::{Command as Std, Stdio};
+
+    let get = |port: u16, path: &str| -> Option<String> {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
+        write!(
+            s,
+            "GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+        )
+        .ok()?;
+        let mut out = String::new();
+        s.read_to_string(&mut out).ok()?;
+        Some(out)
+    };
+    let serve = |repo: &std::path::Path| {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let child = Std::new(assert_cmd::cargo::cargo_bin("ledge"))
+            .arg("--repo")
+            .arg(repo)
+            .args(["ui", "--listen", &format!("127.0.0.1:{port}")])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        for _ in 0..100 {
+            if let Some(page) = get(port, "/ui/") {
+                return (child, port, page);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let mut child = child;
+        let _ = child.kill();
+        let out = child.wait_with_output().unwrap();
+        panic!(
+            "ledge ui didn't start: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    let r = Repo::new();
+    r.ok(&["branch", "dev"]);
+    let (mut child, port, page) = serve(r.0.path());
+    let home = get(port, "/").unwrap();
+    assert!(
+        home.starts_with("HTTP/1.1 303") || home.contains("location: /ui"),
+        "{home}"
+    );
+    assert!(
+        page.contains("HTTP/1.1 200") || page.contains("308"),
+        "{page}"
+    );
+    let name = r.0.path().file_name().unwrap().to_str().unwrap().to_owned();
+    let overview = get(port, &format!("/ui/r/{name}")).unwrap();
+    assert!(
+        overview.contains("HTTP/1.1 200") && overview.contains("dev"),
+        "{overview}"
+    );
+    assert!(get(port, "/ui/r/other").unwrap().contains("HTTP/1.1 404"));
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    let empty = tempfile::tempdir().unwrap();
+    let (mut child, port, _) = serve(empty.path());
+    assert!(get(port, "/ui").unwrap().contains("No repositories yet"));
+    child.kill().unwrap();
+    let out = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("serving an empty catalog"), "{stderr}");
+
+    let err = Command::cargo_bin("ledge")
+        .unwrap()
+        .args(["--repo", "https://ledge.example.com/sales", "ui"])
+        .assert()
+        .failure();
+    let msg = String::from_utf8(err.get_output().stderr.clone()).unwrap();
+    assert!(msg.contains("serves the UI itself at /ui"), "{msg}");
 }
