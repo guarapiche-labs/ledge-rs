@@ -69,7 +69,7 @@ The queue is **on everywhere**, embedded use included (Gian, PR #323):
 
 **Waiting is invisible to callers**, as today's CAS retries are: the call takes longer, and returns the same result or error as a merge without a queue. When the 30 s wait runs out, the error is `concurrent-update`, which already means nothing changed. There's no Python API for the queue. The core logs at `debug` when a merge waits behind others (`queued behind N`), and Rust embedders can install a `QueueObserver` (see "Observability").
 
-The **publisher is a spawned task** (`tokio::spawn`), not one of the waiting requests. A request that is cancelled (the client disconnects and axum drops the handler future) therefore can't take a batch down with it. The task exits when its queue is empty. Each queued merge waits on a `oneshot` channel for its result. If the publisher panics, the channels close, and every waiter fails with an internal error. Nothing was published, unless the panic came after the CAS; see "Failures".
+The **publisher is a spawned task** (`tokio::spawn`), not one of the waiting requests. A request that is cancelled (the client disconnects and axum drops the handler future) therefore can't take a batch down with it. The task exits when its queue is empty. Each queued merge waits on a `oneshot` channel for its result. If the publisher panics, the channels close, and every waiter fails with `storage-error`, which promises nothing: the panic may have come after the CAS (see "Failures").
 
 ### Prepare (per merge, concurrent)
 Exactly what `merge` does today up to the build, against the head `Hₚ` it reads:
@@ -130,10 +130,10 @@ The overlay is useful outside the queue too. Since #328, `Trees::apply` itself b
 | What fails | Effect |
 | --- | --- |
 | A merge conflicts in step 2 | only that merge fails, with `merge-conflict`; the chain continues without it |
-| A storage error in step 1 or 3 (before the CAS) | nothing is published. The batch retries up to 3 times, then each merge in it fails with that error (`storage-error`). Clients can retry: the branch didn't move |
-| **Ambiguous CAS** (the put timed out or the connection dropped, so the store may or may not have applied it) | re-read the branch. If the head is `cₖ`, or has `cₖ` in its history, the CAS won. Otherwise treat it as lost and retry. A put that stalls and lands later (#270, F10) makes the retry's CAS fail. The retry re-reads the branch, finds `cₖ` in its history, and reports success instead of publishing the batch twice |
-| The publisher panics or the process stops | waiting merges fail (internal error, or the connection is gone). A batch whose CAS already succeeded is on the branch, and its clients don't know: as for any lost response, #267 |
-| `MERGE_ATTEMPTS` lost CASes | each merge in the batch fails with `concurrent-update`, nothing published |
+| A storage error in step 1 or 3 (before the CAS) | nothing is published. The batch retries, then **every** merge in it fails with that error's kind (`storage-error`), not only the first (#370). Clients can retry: the branch didn't move |
+| **Ambiguous CAS** (the put timed out or the connection dropped, so the store may or may not have applied it) | re-read the branch. If the head is `cₖ`, or has `cₖ` in its history, the CAS won. Otherwise treat it as lost and retry. If the re-read fails too, the next attempt looks again before building anything, so a batch that landed is reported as a success, not as `nothing-to-merge` (#370). If no attempt can tell, every merge fails with `storage-error` (outcome unknown). A head found **past** `cₖ` holds other writers' commits, so a batch with a collected source (design 0016) is never moved back from there; its collected sources still fail. A put that stalls and lands later (#270, F10) makes the retry's CAS fail. The retry re-reads the branch, finds `cₖ` in its history, and reports success instead of publishing the batch twice |
+| The publisher panics or the process stops | waiting merges fail (`storage-error`, never `concurrent-update`, or the connection is gone). A batch whose CAS already succeeded is on the branch, and its clients don't know: as for any lost response, #267 |
+| `MERGE_ATTEMPTS` lost CASes | each merge in the batch fails with `concurrent-update` (every member, #370), nothing published |
 
 ### Limits
 Every limit has a server flag and a chart value, with these proposed defaults:

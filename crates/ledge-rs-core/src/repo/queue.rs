@@ -200,8 +200,11 @@ impl Repository {
         match result.await {
             Ok(r) => r,
             // The publisher stopped without answering (it panicked). Its
-            // last batch may or may not have been published.
-            Err(_) => Err(Error::ConcurrentUpdate(dest.into())),
+            // last batch may or may not have been published, so promise
+            // nothing: not `ConcurrentUpdate`, which says nothing ran (#370).
+            Err(_) => Err(super::publish::unknown_outcome(format!(
+                "the merge queue of branch {dest} stopped before answering; the merge may have landed"
+            ))),
         }
     }
 
