@@ -228,3 +228,76 @@ async fn through_a_repository() {
         Error::Read { .. }
     ));
 }
+
+/// #48: column changes are reported with the diff, whether or not the rows
+/// can still be compared.
+#[test]
+fn column_changes_are_described() {
+    use ledge_rs_tables::{ColumnDiff, diff_tables};
+    let csv = |s: &str| Some(Bytes::from(s.to_owned()));
+    let d = diff_tables(
+        "t.csv",
+        Format::Csv,
+        csv("id,name\n1,a\n"),
+        csv("id,name,city\n1,a,x\n"),
+    )
+    .unwrap();
+    assert_eq!(d.columns.added, [("city".to_owned(), "Utf8".to_owned())]);
+    assert!(d.columns.removed.is_empty() && !d.columns.reordered);
+    assert!(matches!(d.rows, Err(Error::SchemaChanged { .. })));
+
+    let d = diff_tables(
+        "t.csv",
+        Format::Csv,
+        csv("id,name\n1,a\n"),
+        csv("name,id\na,1\n"),
+    )
+    .unwrap();
+    assert!(d.columns.reordered && d.columns.added.is_empty());
+
+    // Inferred types aren't schema changes in the text formats.
+    let d = diff_tables(
+        "t.csv",
+        Format::Csv,
+        csv("id,v\n1,1\n"),
+        csv("id,v\n1,1.5\n"),
+    )
+    .unwrap();
+    assert_eq!(d.columns, ColumnDiff::default());
+    assert_eq!(d.rows.unwrap().added.num_rows(), 1);
+
+    // Parquet's types are declared: a type change is reported.
+    let ints = parquet(&[1, 2], &["a", "b"]);
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Utf8, false),
+        Field::new("v", DataType::Utf8, false),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema.clone(),
+        vec![
+            Arc::new(StringArray::from(vec!["1", "2"])),
+            Arc::new(StringArray::from(vec!["a", "b"])),
+        ],
+    )
+    .unwrap();
+    let mut buf = Vec::new();
+    let mut w = parquet::arrow::ArrowWriter::try_new(&mut buf, schema, None).unwrap();
+    w.write(&batch).unwrap();
+    w.close().unwrap();
+    let d = diff_tables(
+        "t.parquet",
+        Format::Parquet,
+        Some(ints),
+        Some(Bytes::from(buf)),
+    )
+    .unwrap();
+    assert_eq!(
+        d.columns.retyped,
+        [("id".to_owned(), "Int64".to_owned(), "Utf8".to_owned())]
+    );
+    assert!(!d.columns.is_empty());
+
+    // One side missing: no column diff.
+    let d = diff_tables("t.csv", Format::Csv, None, csv("id\n1\n")).unwrap();
+    assert!(d.columns.is_empty());
+}

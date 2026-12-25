@@ -25,3 +25,4 @@ The **Sources** section is required. It is how ledge-rs shows that its behavior 
 | [0017](0017-expected-head.md) | Expected head for batch commits: no silent overwrite between concurrent writers (#266, F2) | Draft, for review |
 | [0018](0018-combined-commits.md) | Combined commits: report them, count them (#268, F5) | Draft, for review |
 | [0019](0019-merge-queue.md) | Merge queue: many merges into one branch, each its own commit, few compare-and-swaps (#135, F6) | Accepted; implemented (core, server, chart, routing) |
+| [0020](0020-object-store-adapter.md) | `object_store` adapter: exposing a ref or branch as an `ObjectStore` (#55) | Implemented (#55) |
