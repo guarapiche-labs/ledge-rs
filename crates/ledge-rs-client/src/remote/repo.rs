@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 use bytes::Bytes;
 use ledge_rs_core::{
-    ByteRange, ByteStream, Change, Commit, CommitId, CopyOptions, DataCheck, Entry, Error,
-    FsckOptions, FsckReport, GcOptions, GcReport, Listing, MergeOptions, MergeStrategy,
+    ByteRange, ByteStream, Change, Commit, CommitId, Committed, CopyOptions, DataCheck, Entry,
+    Error, FsckOptions, FsckReport, GcOptions, GcReport, Listing, MergeOptions, MergeStrategy,
     ObjectOptions, Repo, ResetScope, Result, SignatureReport, UploadStream,
 };
 use reqwest::{Method, StatusCode};
@@ -366,12 +366,19 @@ impl Repo for RemoteRepository {
         message: &str,
         metadata: BTreeMap<String, String>,
         author: Option<String>,
-    ) -> Result<CommitId> {
-        self.commit_call(
-            &["branches", branch, "commits"],
-            json!({"message": message, "metadata": metadata, "author": author}),
-        )
-        .await
+    ) -> Result<Committed> {
+        let v = self
+            .call(
+                Method::POST,
+                &["branches", branch, "commits"],
+                Some(json!({"message": message, "metadata": metadata, "author": author})),
+            )
+            .await?;
+        Ok(Committed {
+            id: commit_from(&v)?.0,
+            // design 0018: absent from older servers
+            combined: v["combined"].as_bool().unwrap_or(false),
+        })
     }
 
     async fn upload(&self, bytes: Bytes, opts: &ObjectOptions) -> Result<Entry> {

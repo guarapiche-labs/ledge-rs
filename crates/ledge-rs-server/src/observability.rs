@@ -73,6 +73,13 @@ pub fn record_cache(s: &ledge_rs_core::CacheStats) {
     metrics::counter!("ledge_cache_misses_total").absolute(s.misses);
 }
 
+/// `ledge_commits_combined_total{repo}`: commits whose staged changes were
+/// published, in part or whole, by another commit (design 0018). Labelled by
+/// repository only, to keep cardinality low.
+pub fn commit_combined(repo: &str) {
+    metrics::counter!("ledge_commits_combined_total", "repo" => repo.to_owned()).increment(1);
+}
+
 /// The merge queue's metrics (design 0019, "Observability"), labelled by
 /// repository only, to keep cardinality low:
 /// - `ledge_merge_queue_waiting{repo}`: merges waiting, over all branches;

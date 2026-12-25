@@ -23,7 +23,7 @@ The **Sources** section is required. It is how ledge-rs shows that its behavior 
 | [0015](0015-wall-lock.md) | The wall lock: agents can't change the clean-room wall without Gian's signed override (#236) | Implemented (#242; every commit path #247; heuristic #319) |
 | [0016](0016-collected-commits.md) | Collected commits: no branch from a commit whose data GC deleted (#262) | Implemented |
 | [0017](0017-expected-head.md) | Expected head for batch commits: no silent overwrite between concurrent writers (#266, F2) | Draft, for review |
-| [0018](0018-combined-commits.md) | Combined commits: report them, count them (#268, F5) | Draft, for review |
+| [0018](0018-combined-commits.md) | Combined commits: report them, count them (#268, F5) | Accepted; implemented for 0.2.0 |
 | [0019](0019-merge-queue.md) | Merge queue: many merges into one branch, each its own commit, few compare-and-swaps (#135, F6) | Accepted; implemented (core, server, chart, routing) |
 | [0020](0020-object-store-adapter.md) | `object_store` adapter: exposing a ref or branch as an `ObjectStore` (#55) | Implemented (#55) |
 | [0024](0024-recovery-window.md) | A recovery window for deleted branches: tombstones GC keeps as roots for 7 days (#279) | Draft, for review |

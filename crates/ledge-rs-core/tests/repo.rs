@@ -76,7 +76,7 @@ async fn staged_writes_are_visible_on_the_branch_only() {
 async fn commit_then_branch_isolation() {
     let r = repo().await;
     r.put("main", "a.txt", b("1")).await.unwrap();
-    let c1 = r.commit("main", "first", BTreeMap::new()).await.unwrap();
+    let c1 = r.commit("main", "first", BTreeMap::new()).await.unwrap().id;
     assert_eq!(r.uncommitted("main").await.unwrap(), vec![]);
     assert_eq!(
         read(&r, &c1.to_string(), "a.txt").await.as_deref(),

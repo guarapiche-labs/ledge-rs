@@ -153,6 +153,7 @@ All errors derive from `ledgers.LedgeError`. Four of them are also the matching 
 | `BranchProtectedError` | Writing to a protected branch (by default `main`; merge into it instead) |
 | `NoChangesError`, `NothingToMergeError` | Nothing to commit, nothing to merge |
 | `ConcurrentUpdateError` | The branch kept moving under heavy contention; retry |
+| `CommitCombinedWarning` (a warning, not an error) | `commit` succeeded, but another commit published changes staged before it, possibly yours, so your message may be missing from history (design 0018). Use a branch per run, or `commit_files`. `warnings.simplefilter("error", ledgers.CommitCombinedWarning)` makes it an error |
 | `LedgeError` with `rate-limited` (429) | The server's rate limit (design 0014). The client already waited and retried three times; slow down, or ask the operator about the limits |
 | `AuthenticationError`, `PermissionDeniedError` | Server only: bad credentials, or a missing role |
 

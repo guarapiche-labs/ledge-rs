@@ -3444,6 +3444,13 @@
             "type": "string",
             "description": "Who authored the change (defaults to the committer)."
           },
+          "combined": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Staged commits only, present when `true` (design 0018): another commit\npublished changes staged on the branch before this one, possibly\nincluding the caller's, so this is the commit whose history holds them."
+          },
           "committer": {
             "type": "string",
             "description": "The authenticated principal that made the commit."

@@ -21,13 +21,20 @@ pub(crate) async fn run(
             message,
             metadata,
         } => {
-            let c = r
+            let done = r
                 .commit(&branch, &message, metadata.into_iter().collect(), author)
                 .await?;
+            let c = done.id;
+            if done.combined {
+                // design 0018: committed, but maybe not under this message
+                eprintln!(
+                    "note: your changes were committed together with another writer's, in or before {c}"
+                );
+            }
             outln!(
                 "{}",
                 if json_out {
-                    json!({"commit": c.to_string()}).to_string()
+                    json!({"commit": c.to_string(), "combined": done.combined}).to_string()
                 } else {
                     c.to_string()
                 }

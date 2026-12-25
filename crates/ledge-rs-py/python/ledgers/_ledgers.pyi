@@ -31,6 +31,9 @@ class PermissionDeniedError(LedgeError, PermissionError):
 class CommitCollectedError(NotFoundError):
     """The commit was garbage-collected: some of its data was deleted, so it can't be read in full or used for a branch, tag, reset or merge. A NotFoundError."""
 
+class CommitCombinedWarning(UserWarning):
+    """`commit` succeeded, but another commit published changes staged on the branch before this one, possibly including yours, so your message, author and metadata may not be in history (design 0018). The returned id's history holds your changes. Give each run its own branch, or use `commit_files`, for exact lineage; turn this into an error with `warnings` filters."""
+
 class TypeCoercionWarning(UserWarning):
     """A table's column was cast because the file format can't store its type (for example a list column written to CSV becomes JSON text). Silence it, or turn it into an error, with `warnings` filters; `write_table(..., strict=True)` refuses the cast instead."""
 
@@ -388,7 +391,11 @@ class Repository:
     def commit(
         self, branch: str, message: str, metadata: dict[str, str] | None = None, *, author: str | None = None
     ) -> str:
-        """Commit uncommitted changes on `branch`. Returns the commit id."""
+        """Commit uncommitted changes on `branch`. Returns the commit id.
+
+        If another commit published changes staged on the branch before this
+        one, possibly including yours, it warns with `CommitCombinedWarning`
+        and returns the commit whose history holds them (design 0018)."""
     def commit_files(
         self,
         branch: str,

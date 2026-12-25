@@ -43,7 +43,7 @@ async fn every_ref_move_is_reported_with_context_and_paths() {
 
     let base = r.create_branch("run", "main").await.unwrap();
     r.put("run", "a.csv", Bytes::from("1")).await.unwrap();
-    let c1 = r.commit("run", "one", BTreeMap::new()).await.unwrap();
+    let c1 = r.commit("run", "one", BTreeMap::new()).await.unwrap().id;
     let c2 = r
         .commit_changes(
             "run",

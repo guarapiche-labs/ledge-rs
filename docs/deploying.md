@@ -201,6 +201,7 @@ ledge-server exports Prometheus metrics on the `metrics` port (9090, `/metrics`)
 | `ledge_http_request_duration_seconds` | same | Histogram |
 | `ledge_authz_denied_total` | `needed` (the role that was missing) | Requests refused by RBAC |
 | `ledge_fsck_problems`, `ledge_fsck_last_run_timestamp_seconds` | `repo` | From the fsck CronJob (above) |
+| `ledge_commits_combined_total` | `repo` | Staged commits whose changes another commit of the same branch published first ([design 0018](design/0018-combined-commits.md)): writers share a branch. Alert `LedgeCommitsCombined` (info) |
 | `ledge_audit_storage_enabled`, `ledge_audit_flush_window_seconds` | | `1` when `_ledge/audit/` MAC-chained batches are active (`0` without `LEDGE_INTEGRITY_KEY`), and the configured crash window (`0` with `sync=true`) |
 | `ledge_audit_batches_written_total`, `ledge_audit_flush_errors_total` | | Storage audit sink writes and errors |
 | `ledge_cache_bytes`, `ledge_cache_max_bytes`, `ledge_cache_entries`, `ledge_cache_hits_total`, `ledge_cache_misses_total` | | The tree-node and commit cache shared by all repositories |

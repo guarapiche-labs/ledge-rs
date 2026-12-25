@@ -13,7 +13,7 @@ use crate::error::Result;
 use crate::id::CommitId;
 use crate::model::Commit;
 use crate::repo::{
-    CopyOptions, FsckOptions, FsckReport, GcOptions, GcReport, Listing, MergeOptions,
+    Committed, CopyOptions, FsckOptions, FsckReport, GcOptions, GcReport, Listing, MergeOptions,
     ObjectOptions, Repository, ResetScope, SignatureReport,
 };
 use crate::tree::Change;
@@ -125,14 +125,15 @@ pub trait Repo: Send + Sync + std::fmt::Debug {
     /// Committed differences between two refs.
     async fn diff(&self, left: &str, right: &str) -> Result<Vec<Change>>;
 
-    /// Commit staged changes.
+    /// Commit staged changes. The result says whether another commit
+    /// published changes staged here first (design 0018).
     async fn commit(
         &self,
         branch: &str,
         message: &str,
         metadata: BTreeMap<String, String>,
         author: Option<String>,
-    ) -> Result<CommitId>;
+    ) -> Result<Committed>;
     /// Upload bytes for a later [`Repo::commit_changes`].
     async fn upload(&self, bytes: Bytes, opts: &ObjectOptions) -> Result<Entry>;
     /// Like [`Repo::upload`], from a byte stream (constant memory for any size).
@@ -312,7 +313,7 @@ impl Repo for Repository {
         message: &str,
         metadata: BTreeMap<String, String>,
         author: Option<String>,
-    ) -> Result<CommitId> {
+    ) -> Result<Committed> {
         self.as_author(author)
             .commit(branch, message, metadata)
             .await

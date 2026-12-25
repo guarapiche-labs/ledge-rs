@@ -75,6 +75,10 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
             py.get_type::<errors::TypeCoercionWarning>(),
         )?;
     }
+    m.add(
+        "CommitCombinedWarning",
+        py.get_type::<errors::CommitCombinedWarning>(),
+    )?;
     for (name, ty) in [
         ("LedgeError", py.get_type::<LedgeError>()),
         ("ConflictError", py.get_type::<ConflictError>()),

@@ -41,6 +41,7 @@ mod reset;
 mod settings;
 mod staging;
 mod verify;
+pub use commit::Committed;
 pub use fs::{CopyOptions, Listing};
 pub use fsck::{DataCheck, FsckOptions, FsckProblem, FsckReport, ProblemKind};
 pub use gc::{GcOptions, GcReport};
@@ -293,6 +294,19 @@ impl Repository {
         after: Option<CommitId>,
         paths: Option<Vec<String>>,
     ) {
+        self.emit_with(reference, op, before, after, paths, |_| {});
+    }
+
+    /// [`emit`](Self::emit), with `more` filling the event's optional fields.
+    fn emit_with(
+        &self,
+        reference: String,
+        op: &'static str,
+        before: Option<CommitId>,
+        after: Option<CommitId>,
+        paths: Option<Vec<String>>,
+        more: impl FnOnce(&mut crate::RefEvent),
+    ) {
         let Some(observer) = &self.inner.opts.observer else {
             return;
         };
@@ -305,7 +319,7 @@ impl Repository {
             }
             None => (None, None, false),
         };
-        observer.ref_moved(&crate::RefEvent {
+        let mut event = crate::RefEvent {
             repo: self.inner.opts.name.clone(),
             reference,
             op,
@@ -317,7 +331,10 @@ impl Repository {
             paths,
             changed,
             paths_truncated,
-        });
+            token: None,
+        };
+        more(&mut event);
+        observer.ref_moved(&event);
     }
 
     /// Committer recorded by this handle.
