@@ -353,7 +353,7 @@ async fn suite(r: Arc<dyn Repo>) {
     assert!(sigs.is_clean() && sigs.commits > 1, "{sigs:?}");
 
     streaming(&*r).await;
-    branch_store(r).await;
+    ref_store(r).await;
 }
 
 /// Streaming reads and writes (#146): a body above the 8 MiB single-PUT
@@ -450,14 +450,14 @@ async fn streaming(r: &dyn Repo) {
     );
 }
 
-/// `BranchStore` adapter (#55) behaves identically on embedded and remote backends.
-async fn branch_store(r: Arc<dyn Repo>) {
-    use ledge_rs_core::BranchStore;
+/// `RefStore` adapter (#55) behaves identically on embedded and remote backends.
+async fn ref_store(r: Arc<dyn Repo>) {
+    use ledge_rs_core::RefStore;
     use object_store::path::Path as ObjPath;
     use object_store::{MultipartUpload, ObjectStoreExt};
 
     r.create_branch("adapter", "main").await.unwrap();
-    let rw = BranchStore::writable(r.clone(), "adapter");
+    let rw = RefStore::writable(r.clone(), "adapter");
     let p1 = ObjPath::from("dir/one.txt");
     let p2 = ObjPath::from("dir/two.txt");
     let p3 = ObjPath::from("dir/three.txt");
@@ -504,20 +504,27 @@ async fn branch_store(r: Arc<dyn Repo>) {
     );
 
     let c = r
-        .commit("adapter", "branch store commit", BTreeMap::new(), None)
+        .commit("adapter", "ref store commit", BTreeMap::new(), None)
         .await
         .unwrap();
-    let pinned = BranchStore::at_commit(r.clone(), c);
+    let ro = RefStore::read_only(r.clone(), "adapter").await.unwrap();
+    let pinned = RefStore::at_commit(r.clone(), c);
+    let live = RefStore::following(r.clone(), "adapter");
+    assert_eq!(ro.reference(), c.to_string());
     assert!(matches!(
         pinned.put(&p1, Bytes::from_static(b"x").into()).await,
         Err(object_store::Error::NotSupported { .. })
     ));
-    let ro = BranchStore::read_only(r.clone(), "adapter");
     assert_eq!(
         ro.get(&p1).await.unwrap().bytes().await.unwrap().as_ref(),
         b"0123456789"
     );
     rw.delete(&p3).await.unwrap();
+    // Both `read_only` (resolved at open) and `at_commit` stay pinned to `c`.
+    assert_eq!(
+        ro.get(&p3).await.unwrap().bytes().await.unwrap().as_ref(),
+        b"0123456789"
+    );
     assert_eq!(
         pinned
             .get(&p3)
@@ -530,7 +537,7 @@ async fn branch_store(r: Arc<dyn Repo>) {
         b"0123456789"
     );
     assert!(matches!(
-        ro.get(&p3).await,
+        live.get(&p3).await,
         Err(object_store::Error::NotFound { .. })
     ));
 }

@@ -18,20 +18,21 @@ We need an `object_store::ObjectStore` implementation (targeting `object_store =
 
 ### Placement and constructors
 
-Add a module in `ledge-rs-core` (e.g. `crates/ledge-rs-core/src/branch_store.rs`, re-exported from `lib.rs` as `BranchStore` — naming open for confirmation below). It holds:
+Implemented as the `ref_store` module in `ledge-rs-core` (`crates/ledge-rs-core/src/ref_store/{mod,convert,read,list,write,multipart}.rs`, mirroring `audit/` and `tree/`), re-exported from `lib.rs` as `RefStore`. It holds:
 
 - `repo: Arc<dyn Repo>`
-- `reference: String` (branch name, tag, commit ID, or ref expression such as `main~1`)
-- `writable: bool` (read-only by default unless constructed for writes)
+- `reference: String` (resolved commit ID, ref expression, or branch name)
+- `mode: Mode` (`Pinned`, `Following`, or `Writable`)
 
 Constructors:
 
-- `BranchStore::read_only(repo: Arc<dyn Repo>, reference: impl Into<String>) -> Self` — pins reads to any ref expression (branch, tag, commit ID, `ref~N`). Every mutating method returns `Error::NotSupported`.
-- `BranchStore::at_commit(repo: Arc<dyn Repo>, commit: CommitId) -> Self` — convenience wrapper around `read_only` that pins reads to an immutable `CommitId`.
-- `BranchStore::writable(repo: Arc<dyn Repo>, branch: impl Into<String>) -> Self` — reads include uncommitted changes on `branch`; writes stage uncommitted changes on `branch`. The caller commits explicitly via `Repo::commit` (or manages branch lifecycle separately).
+- `RefStore::read_only(repo: Arc<dyn Repo>, reference: &str) -> Result<Self>` *(async)* — resolves `reference` once via `repo.resolve` and returns a read-only view pinned to that `CommitId`, matching `read_table` and the `ledge://` `fsspec` filesystem so multi-request reads (e.g. Parquet footer then column chunks) never mix bytes from different commits. Every mutating method returns `Error::NotSupported`.
+- `RefStore::at_commit(repo: Arc<dyn Repo>, commit: CommitId) -> Self` — synchronous pinned read-only view when the caller already has a `CommitId`.
+- `RefStore::following(repo: Arc<dyn Repo>, reference: impl Into<String>) -> Self` — explicit live-following read-only view that resolves `reference` on every request (sees new commits and uncommitted changes on a branch; multi-request reads are not snapshot-isolated).
+- `RefStore::writable(repo: Arc<dyn Repo>, branch: impl Into<String>) -> Self` — reads include uncommitted changes on `branch`; writes stage uncommitted changes on `branch`. The caller commits explicitly via `Repo::commit` (or manages branch lifecycle separately).
 - `reference(&self) -> &str` and `is_writable(&self) -> bool` accessors.
 
-`Display` formats as `BranchStore(<reference>)` (or `BranchStore(<branch>, rw)`). It implements `Debug`, `Send`, and `Sync` automatically since `Repo: Send + Sync + Debug`.
+`Display` formats as `RefStore(<commit>)` when pinned, `RefStore(<reference>, following)` when live-following, or `RefStore(<branch>, rw)` when writable. It implements `Debug`, `Send`, and `Sync` automatically since `Repo: Send + Sync + Debug`.
 
 ### Path normalization
 
@@ -56,7 +57,7 @@ Constructors:
 
 `object_store = "0.14"` requires the following `ObjectStore` methods (matching `crates/ledge-rs-core/src/local.rs`):
 
-| `ObjectStore` method | Behavior on `BranchStore` |
+| `ObjectStore` method | Behavior on `RefStore` |
 | --- | --- |
 | `get_opts(location, options)` | Reject `options.version`. If `options.head` is true, call `repo.stat(ref, path)`, validate preconditions via `GetOptions::check_preconditions`, resolve `options.range` if present, and return `GetResultPayload::Stream(empty)` with `meta` and `attributes`. Otherwise translate `GetRange::{Bounded, Offset, Suffix}` to `ByteRange::{Bounded, From, Suffix}` and call `repo.read_stream` / `repo.read_range` (handling `Suffix(0)` and `Suffix(n)` on 0-byte objects as empty ranges `len..len` to match `object_store` semantics), then call `options.check_preconditions(&meta)`. `read_stream` / `read_range` return `BoxStream` directly, so large files never buffer in RAM. |
 | `get_ranges(location, ranges)` | Fetch each range with `repo.get_range(ref, path, ByteRange::Bounded { start, end })` via `stream::iter(...).buffered(8)` so order is preserved and at most 8 range requests are in flight at once. |
@@ -92,7 +93,7 @@ Therefore, this adapter should **not** silently fake `PutMode::Create` or `PutMo
 | `Error::Forbidden(_)` | `Error::PermissionDenied { path, source }` |
 | `Error::RangeNotSatisfiable { .. }` | `Error::Generic { store, source }` (or `Invalid` range error) |
 | `Error::Store(e)` | pass through `e` directly |
-| all other variants (`Invalid`, `ConcurrentUpdate`, `BranchProtected`, `Remote`, `Io`, `Corrupt`, …) | `Error::Generic { store: "BranchStore", source: Box::new(err) }` |
+| all other variants (`Invalid`, `ConcurrentUpdate`, `BranchProtected`, `Remote`, `Io`, `Corrupt`, …) | `Error::Generic { store: "RefStore", source: Box::new(err) }` |
 
 ### Range translation
 
@@ -107,18 +108,18 @@ Note: `object_store::GetResult` requires `range: Range<u64>`, which `repo.read_r
 ### Failure modes and resource bounds
 
 - **Memory:** `get_opts` uses `repo.read_stream` / `repo.read_range` (constant memory for any file size). `put_multipart_opts` streams parts in call order via `mpsc::unbounded_channel` + `oneshot` handoffs into `repo.put_stream` (note: an eagerly polled `put_part` may hold its payload until preceding parts drain).
-- **Concurrency:** `BranchStore` holds no internal mutable state or locks. Concurrent `get_ranges` calls should cap in-flight requests (e.g. 8) so a wide Parquet projection does not overwhelm the remote server's rate limit (design 0014: 200 rps / burst 1,000 per principal).
+- **Concurrency:** `RefStore` holds no internal mutable state or locks. Concurrent `get_ranges` calls cap in-flight requests at 8 so a wide Parquet projection does not overwhelm the remote server's rate limit (design 0014: 200 rps / burst 1,000 per principal).
 - **GC race on long-lived readers:** If `reference` is a commit ID or deleted branch whose data GC later deletes, `read_stream` / `read_range` return `Error::CommitCollected`, which surfaces as `object_store::Error::NotFound`.
-- **Uncommitted visibility:** A `read_only` store pointed at a branch sees uncommitted writes (matching `Repo::stat` / `Repo::list` / `Repo::read_stream`). Callers that want a snapshot pin `reference` to a commit ID (`repo.resolve("main").await?.to_string()`).
+- **Uncommitted visibility:** `RefStore::read_only` pins to the resolved commit at open and never sees later commits or uncommitted writes. Only `RefStore::following` and `RefStore::writable` resolve a branch on each request and see uncommitted writes (matching `Repo::stat` / `Repo::list` / `Repo::read_stream`).
 
 ### Testing
 
 - Covered against **both**:
-  - embedded `Repository` (over `InMemory`) in `crates/ledge-rs-core/tests/branch_store.rs`, and
+  - embedded `Repository` (over `InMemory`) in `crates/ledge-rs-core/tests/ref_store.rs`, and
   - `RemoteRepository` (HTTP, with and without auth) in `crates/ledge-rs-client/tests/conformance.rs`.
 - Cases verified:
-  1. `read_only` rejects all writes (`put`, `put_multipart`, `delete`, `delete_stream`, `copy`, `rename`) with `NotSupported`.
-  2. `read_only` vs `at_commit` snapshot isolation.
+  1. `read_only` (async, pinned to commit), `read_only` on a missing ref (`NotFound`), and `following` (live) all reject writes (`put`, `put_multipart`, `delete`, `delete_stream`, `copy`, `rename`) with `NotSupported`.
+  2. `read_only` vs `at_commit` vs `following` snapshot isolation (new commits and uncommitted writes).
   3. `get`, `head`, `get_opts` with `Bounded` / `Offset` / `Suffix` / `Suffix(0)` / empty-object `Suffix(n)`, `if_match` / `if_none_match` / `if_modified_since` / `if_unmodified_since`, `version` rejection, and `get_ranges` (>8 ranges in exact order, empty slice on existing/missing path).
   4. `collected_commit_surfaces_as_not_found`: a retired/GC'd commit surfaces as `object_store::Error::NotFound`.
   5. `list`, `list_with_offset`, `list_with_delimiter` (directory boundaries, nested prefixes, sorted `common_prefixes`, and >1,000-entry `list_dir` pagination).
@@ -133,12 +134,13 @@ Note: `object_store::GetResult` requires `range: Range<u64>`, which `repo.read_r
 3. **Auto-committing every `put` / `delete`.** Rejected: creates one commit per file (catastrophic for multi-file writes and Parquet partitions) and breaks atomic commits. Staging on a branch keeps `put` cheap and leaves commit boundaries to the caller.
 4. **Emulating `PutMode::Create` with `stat` + `put`.** Rejected: non-atomic under concurrency, which would silently corrupt tables for callers like `delta-rs` that depend on conditional puts for correctness.
 
-## Decisions (2026-12-24)
+## Decisions (2026-12-24 – 2026-12-25)
 
-1. **Type name:** `BranchStore` (`crates/ledge-rs-core/src/branch_store.rs`, re-exported from `lib.rs`).
-2. **`writable` scope:** Ship both `read_only` and `writable` (uncommitted staging; `PutMode::Create`/`Update`, `CopyMode::Create`, and `RenameTargetMode::Create` return `NotSupported`).
+1. **Type name (updated per PR #331 review):** `RefStore` (`crates/ledge-rs-core/src/ref_store/`, re-exported from `lib.rs`), because read-only stores can target any ref (branch, tag, or commit ID).
+2. **`writable` scope:** Ship read-only (`read_only`, `at_commit`, `following`) and `writable` (uncommitted staging on a branch; `PutMode::Create`/`Update`, `CopyMode::Create`, and `RenameTargetMode::Create` return `NotSupported`).
 3. **`get_ranges` concurrency cap:** Bounded concurrency of **8** in-flight range requests per call.
-4. **Snapshot pinning:** Provide both `BranchStore::read_only(repo, ref_expr)` and `BranchStore::at_commit(repo, commit_id: CommitId)`.
+4. **Snapshot pinning (updated per PR #331 review):** `RefStore::read_only(repo, reference)` is async and resolves `reference` once to pin an immutable commit by default (matching `read_table` and `ledge://` `fsspec`). `RefStore::at_commit(repo, commit_id)` provides the synchronous constructor when the caller already has a `CommitId`, and `RefStore::following(repo, reference)` opts into live resolution on every request.
+5. **Module layout (PR #331 review):** Split into `ref_store/{mod,convert,read,list,write,multipart}.rs` to keep each file small and cohesive (mirroring `audit/` and `tree/`).
 
 ## Sources
 

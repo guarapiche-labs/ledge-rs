@@ -17,7 +17,6 @@
 
 pub mod api;
 pub mod audit;
-pub mod branch_store;
 pub mod cache;
 pub mod catalog;
 mod encoding;
@@ -31,6 +30,7 @@ pub mod local;
 pub mod location;
 pub mod model;
 pub mod range;
+pub mod ref_store;
 pub mod repo;
 pub mod signing;
 pub mod store;
@@ -42,7 +42,6 @@ pub use audit::{
     AuditWriter, MAX_BATCH_EVENTS, MIN_AUDIT_SECRET_LEN, RefEvent, RefObserver, format_utc_day,
     parse_since_ms, read_audit_events, verify_audit_log,
 };
-pub use branch_store::BranchStore;
 pub use cache::{Cache, CacheStats};
 pub use catalog::Catalog;
 pub use entry::Entry;
@@ -52,6 +51,7 @@ pub use id::{CommitId, TreeId};
 pub use local::LocalStore;
 pub use model::{BranchState, Commit, RepoConfig};
 pub use range::ByteRange;
+pub use ref_store::RefStore;
 pub use repo::{
     CopyOptions, DataCheck, FsckOptions, FsckProblem, FsckReport, GcOptions, GcReport, HistoryPage,
     Listing, MergeOptions, MergeQueueOptions, MergeStrategy, ObjectOptions, ProblemKind,

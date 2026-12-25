@@ -1,4 +1,4 @@
-//! Integration tests for [`BranchStore`] against an embedded [`Repository`].
+//! Integration tests for [`RefStore`] against an embedded [`Repository`].
 #![allow(clippy::too_many_lines)]
 
 use std::collections::BTreeMap;
@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
 use futures::{StreamExt, TryStreamExt, future, stream};
-use ledge_rs_core::{BranchStore, GcOptions, RepoOptions, Repository, TreeConfig};
+use ledge_rs_core::{GcOptions, RefStore, RepoOptions, Repository, TreeConfig};
 use object_store::memory::InMemory;
 use object_store::path::Path;
 use object_store::{
@@ -40,69 +40,132 @@ async fn new_repo_with_branch(branch: &str) -> Arc<Repository> {
 #[tokio::test]
 async fn read_only_rejects_all_mutations() {
     let repo = new_repo_with_branch("feat").await;
-    let store = BranchStore::read_only(repo, "feat");
+    let c0 = repo.resolve("feat").await.unwrap();
+    let store = RefStore::read_only(repo.clone(), "feat").await.unwrap();
     assert!(!store.is_writable());
-    assert_eq!(store.reference(), "feat");
-    assert_eq!(store.to_string(), "BranchStore(feat)");
+    assert_eq!(store.reference(), c0.to_string());
+    assert_eq!(store.to_string(), format!("RefStore({c0})"));
+
+    assert!(matches!(
+        RefStore::read_only(repo.clone(), "no-such-ref").await,
+        Err(ledge_rs_core::Error::NotFound(_))
+    ));
+
+    let live = RefStore::following(repo, "feat");
+    assert!(!live.is_writable());
+    assert_eq!(live.reference(), "feat");
+    assert_eq!(live.to_string(), "RefStore(feat, following)");
 
     let p = Path::from("a.txt");
     let p2 = Path::from("b.txt");
-    assert!(matches!(
-        store.put(&p, Bytes::from_static(b"hi").into()).await,
-        Err(Error::NotSupported { .. })
-    ));
-    assert!(matches!(
-        store.put_multipart(&p).await,
-        Err(Error::NotSupported { .. })
-    ));
-    assert!(matches!(
-        store.delete(&p).await,
-        Err(Error::NotSupported { .. })
-    ));
-    let dels: Vec<_> = store
-        .delete_stream(stream::iter([Ok(p.clone())]).boxed())
-        .collect()
-        .await;
-    assert!(matches!(dels.as_slice(), [Err(Error::NotSupported { .. })]));
-    assert!(matches!(
-        store.copy(&p, &p2).await,
-        Err(Error::NotSupported { .. })
-    ));
-    assert!(matches!(
-        store.rename(&p, &p2).await,
-        Err(Error::NotSupported { .. })
-    ));
+    for ro in [&store, &live] {
+        assert!(matches!(
+            ro.put(&p, Bytes::from_static(b"hi").into()).await,
+            Err(Error::NotSupported { .. })
+        ));
+        assert!(matches!(
+            ro.put_multipart(&p).await,
+            Err(Error::NotSupported { .. })
+        ));
+        assert!(matches!(
+            ro.delete(&p).await,
+            Err(Error::NotSupported { .. })
+        ));
+        let dels: Vec<_> = ro
+            .delete_stream(stream::iter([Ok(p.clone())]).boxed())
+            .collect()
+            .await;
+        assert!(matches!(dels.as_slice(), [Err(Error::NotSupported { .. })]));
+        assert!(matches!(
+            ro.copy(&p, &p2).await,
+            Err(Error::NotSupported { .. })
+        ));
+        assert!(matches!(
+            ro.rename(&p, &p2).await,
+            Err(Error::NotSupported { .. })
+        ));
+    }
 }
 
 #[tokio::test]
 async fn read_only_and_at_commit_isolation() {
     let repo = new_repo_with_branch("feat").await;
-    let rw = BranchStore::writable(repo.clone(), "feat");
+    let rw = RefStore::writable(repo.clone(), "feat");
     assert!(rw.is_writable());
-    assert_eq!(rw.to_string(), "BranchStore(feat, rw)");
+    assert_eq!(rw.to_string(), "RefStore(feat, rw)");
 
     let p = Path::from("data.txt");
     rw.put(&p, Bytes::from_static(b"v1").into()).await.unwrap();
     let c1 = repo.commit("feat", "v1", BTreeMap::new()).await.unwrap();
 
-    let pinned = BranchStore::at_commit(repo.clone(), c1);
-    let live = BranchStore::read_only(repo.clone(), "feat");
+    // Stage an uncommitted file before opening `read_only`: the pinned view must exclude it.
+    let pre_staged = Path::from("pre-staged.txt");
+    rw.put(&pre_staged, Bytes::from_static(b"uncommitted").into())
+        .await
+        .unwrap();
+
+    let ro = RefStore::read_only(repo.clone(), "feat").await.unwrap();
+    let pinned = RefStore::at_commit(repo.clone(), c1);
+    let live = RefStore::following(repo.clone(), "feat");
+    assert_eq!(ro.reference(), c1.to_string());
     assert_eq!(pinned.reference(), c1.to_string());
+    assert!(!ro.is_writable());
     assert!(!pinned.is_writable());
+    assert!(matches!(
+        ro.get(&pre_staged).await,
+        Err(Error::NotFound { .. })
+    ));
+    assert_eq!(
+        live.get(&pre_staged)
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap()
+            .as_ref(),
+        b"uncommitted"
+    );
 
     rw.put(&p, Bytes::from_static(b"v2").into()).await.unwrap();
     repo.commit("feat", "v2", BTreeMap::new()).await.unwrap();
 
-    let v1 = pinned.get(&p).await.unwrap().bytes().await.unwrap();
-    let v2 = live.get(&p).await.unwrap().bytes().await.unwrap();
-    assert_eq!(v1.as_ref(), b"v1");
-    assert_eq!(v2.as_ref(), b"v2");
+    // `read_only` resolved and pinned at open, matching `at_commit`.
+    assert_eq!(
+        ro.get(&p).await.unwrap().bytes().await.unwrap().as_ref(),
+        b"v1"
+    );
+    assert_eq!(
+        pinned
+            .get(&p)
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap()
+            .as_ref(),
+        b"v1"
+    );
+    // `following` tracks new commits and uncommitted changes.
+    assert_eq!(
+        live.get(&p).await.unwrap().bytes().await.unwrap().as_ref(),
+        b"v2"
+    );
+
+    rw.put(&p, Bytes::from_static(b"v3").into()).await.unwrap();
+    assert_eq!(
+        ro.get(&p).await.unwrap().bytes().await.unwrap().as_ref(),
+        b"v1"
+    );
+    assert_eq!(
+        live.get(&p).await.unwrap().bytes().await.unwrap().as_ref(),
+        b"v3"
+    );
 }
 
 #[tokio::test]
 async fn get_head_ranges_and_preconditions() {
     let repo = new_repo_with_branch("feat").await;
-    let store = BranchStore::writable(repo.clone(), "feat");
+    let store = RefStore::writable(repo.clone(), "feat");
 
     let p = Path::from("notes/sample.txt");
     let mut attrs = Attributes::new();
@@ -368,7 +431,7 @@ async fn get_head_ranges_and_preconditions() {
 #[tokio::test]
 async fn collected_commit_surfaces_as_not_found() {
     let repo = new_repo_with_branch("ephemeral").await;
-    let rw = BranchStore::writable(repo.clone(), "ephemeral");
+    let rw = RefStore::writable(repo.clone(), "ephemeral");
     let p = Path::from("gone.txt");
     rw.put(&p, Bytes::from_static(b"temporary").into())
         .await
@@ -387,14 +450,14 @@ async fn collected_commit_surfaces_as_not_found() {
     .await
     .unwrap();
 
-    let pinned = BranchStore::at_commit(repo, cid);
+    let pinned = RefStore::at_commit(repo, cid);
     assert!(matches!(pinned.get(&p).await, Err(Error::NotFound { .. })));
 }
 
 #[tokio::test]
 async fn list_directory_boundaries_offset_and_delimiter() {
     let repo = new_repo_with_branch("feat").await;
-    let store = BranchStore::writable(repo, "feat");
+    let store = RefStore::writable(repo, "feat");
 
     let p1 = Path::from("foo/x.json");
     let p2 = Path::from("foo.bar/y.json");
@@ -478,7 +541,7 @@ async fn list_directory_boundaries_offset_and_delimiter() {
 #[tokio::test]
 async fn list_with_delimiter_paginates_past_page_size() {
     let repo = new_repo_with_branch("many").await;
-    let store = BranchStore::writable(repo, "many");
+    let store = RefStore::writable(repo, "many");
 
     // Insert 1,050 files into one directory (> LIST_DIR_PAGE_SIZE = 1,000).
     let count = 1050usize;
@@ -509,8 +572,8 @@ async fn list_with_delimiter_paginates_past_page_size() {
 async fn writable_staging_put_copy_rename_delete() {
     let repo = new_repo_with_branch("feat").await;
     let base = repo.resolve("feat").await.unwrap();
-    let store = BranchStore::writable(repo.clone(), "feat");
-    let base_store = BranchStore::at_commit(repo.clone(), base);
+    let store = RefStore::writable(repo.clone(), "feat");
+    let base_store = RefStore::at_commit(repo.clone(), base);
 
     // Multi-chunk PutPayload.
     let p_a = Path::from("a.txt");
@@ -655,11 +718,11 @@ async fn writable_staging_put_copy_rename_delete() {
 
     // Commit explicitly and verify clean state.
     let c = repo
-        .commit("feat", "staged via BranchStore", BTreeMap::new())
+        .commit("feat", "staged via RefStore", BTreeMap::new())
         .await
         .unwrap();
     assert_eq!(repo.uncommitted("feat").await.unwrap(), vec![]);
-    let committed = BranchStore::at_commit(repo, c);
+    let committed = RefStore::at_commit(repo, c);
     assert_eq!(
         committed
             .get(&p_a)
@@ -676,7 +739,7 @@ async fn writable_staging_put_copy_rename_delete() {
 #[tokio::test]
 async fn multipart_upload_parallel_order_abort_and_drop() {
     let repo = new_repo_with_branch("mp").await;
-    let store = BranchStore::writable(repo, "mp");
+    let store = RefStore::writable(repo, "mp");
 
     // Parallel parts must concatenate in put_part call order and stay invisible until complete.
     let loc = Path::from("joined.bin");
