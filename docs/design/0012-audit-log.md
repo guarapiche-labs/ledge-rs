@@ -45,7 +45,7 @@ Both sinks are on by default, and both ship in **v0.1** (#31 and #153; decided 2
 ### Reading and verifying
 
 - `GET /api/v1/audit?since=…&repo=…&kind=…` (global **admin** only) and `ledge audit log [--repo r] [--since 24h] [--json]` read the storage sink.
-- `ledge audit verify` checks every replica's chain and MACs and reports gaps and forgeries.
+- `ledge audit verify` checks every replica's chain and MACs and reports gaps and forgeries. It can run while replicas write: it reads the manifest first and lists the batches after, and a writer stores a batch before recording its head, so a flush in between never looks like tampering (#383).
 - **`fsck` (#108):** replays the `ref` events per ref. A ref whose current commit differs from the last audited `after` is reported as `ref-moved-outside-ledge`, with both commit ids. Only refs created while the audit log was on are checked.
 
 ### Chart
