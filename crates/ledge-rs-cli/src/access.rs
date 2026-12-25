@@ -12,12 +12,15 @@ pub(crate) async fn access(
 ) -> Result<(), Failure> {
     let base = match server {
         Some(s) => s.trim_end_matches('/').to_owned(),
-        None if cli.repo.starts_with("http://") || cli.repo.starts_with("https://") => cli
-            .repo
-            .trim_end_matches('/')
-            .rsplit_once('/')
-            .map(|(b, _)| b.to_owned())
-            .ok_or_else(|| format!("expected <server URL>/<repository>, got {}", cli.repo))?,
+        None if cli.repo.starts_with("http://") || cli.repo.starts_with("https://") => {
+            // Drop the last path segment, never part of the scheme or host:
+            // `http://host` names no repository.
+            let url = cli.repo.trim_end_matches('/');
+            let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+            rest.rsplit_once('/')
+                .map(|(server, _)| format!("{scheme}://{server}"))
+                .ok_or_else(|| format!("expected <server URL>/<repository>, got {}", cli.repo))?
+        }
         None => {
             return Err(
                 "`ledge access` needs a ledge-server: pass --server or LEDGE_SERVER"

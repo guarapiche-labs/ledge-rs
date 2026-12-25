@@ -219,4 +219,86 @@ mod tests {
         missing_time.as_object_mut().unwrap().remove("time_ms");
         assert!(commit_from(&missing_time).is_err());
     }
+
+    fn decode_detail(e: Error) -> String {
+        match e {
+            Error::Remote {
+                status: 200,
+                kind,
+                detail,
+            } if kind == "decode" => detail,
+            other => panic!("expected a decode error, got {other:?}"),
+        }
+    }
+
+    /// Malformed responses are decode errors, never panics (#348).
+    #[test]
+    fn missing_fields_are_decode_errors() {
+        assert_eq!(count(&json!({"count": 3})).unwrap(), 3);
+        assert_eq!(
+            decode_detail(count(&json!({})).unwrap_err()),
+            "missing field count"
+        );
+        assert_eq!(
+            decode_detail(str_field(&json!({"a": 1}), "a").unwrap_err()),
+            "missing field a"
+        );
+        let e = change_from(&json!({"left": null})).unwrap_err();
+        assert!(decode_detail(e).starts_with("change: "));
+        let c = change_from(&json!({"path": "p"})).unwrap();
+        assert_eq!((c.path.as_str(), c.left, c.right), ("p", None, None));
+        let e = parse::<Vec<u32>>(json!("x"), "list").unwrap_err();
+        assert!(decode_detail(e).starts_with("list: "));
+    }
+
+    #[test]
+    fn reports_read_their_counts_and_refuse_unknown_kinds() {
+        let f = fsck_report(&json!({
+            "refs": 2, "commits": 3, "nodes": 4, "staged_records": 1,
+            "data_objects": 5, "data_verified": 5, "rescanned": true,
+            "problems": [{"kind": "data-missing", "key": "data/x", "detail": "gone"}],
+        }))
+        .unwrap();
+        assert_eq!((f.refs, f.commits, f.nodes, f.data_verified), (2, 3, 4, 5));
+        assert!(f.rescanned && f.problems.len() == 1);
+        assert_eq!(f.problems[0].key, "data/x");
+        let e = fsck_report(&json!({"problems": [{"kind": "gremlins", "key": "k", "detail": ""}]}))
+            .unwrap_err();
+        assert_eq!(decode_detail(e), "unknown problem kind gremlins");
+        let e = fsck_report(&json!({"problems": [{"kind": "data-missing"}]})).unwrap_err();
+        assert_eq!(decode_detail(e), "missing field key");
+        let empty = fsck_report(&json!({})).unwrap();
+        assert!(empty.problems.is_empty() && empty.refs == 0 && !empty.rescanned);
+
+        let id = "ab".repeat(32);
+        let s = signature_report(&json!({
+            "commits": 3, "signed": 2, "verified": 1, "trusted_keys": 1,
+            "problems": [{"commit": id, "kind": "commit-unsigned", "detail": "after a signed one"}],
+        }))
+        .unwrap();
+        assert_eq!(
+            (s.commits, s.signed, s.verified, s.trusted_keys),
+            (3, 2, 1, 1)
+        );
+        assert_eq!(s.problems[0].kind, "commit-unsigned");
+        let e =
+            signature_report(&json!({"problems": [{"commit": id, "kind": "odd", "detail": ""}]}))
+                .unwrap_err();
+        assert_eq!(decode_detail(e), "unknown signature problem odd");
+        let bad_id = signature_report(
+            &json!({"problems": [{"commit": "xyz", "kind": "signature-invalid", "detail": ""}]}),
+        );
+        assert!(matches!(bad_id, Err(Error::Invalid { .. })), "{bad_id:?}");
+
+        let g =
+            gc_report(&json!({"data_deleted": 4, "data_bytes_deleted": 4096, "dry_run": false}));
+        assert_eq!(
+            (g.data_deleted, g.data_bytes_deleted, g.dry_run),
+            (4, 4096, false)
+        );
+        assert!(
+            gc_report(&json!({})).dry_run,
+            "a report without the flag is a dry run"
+        );
+    }
 }

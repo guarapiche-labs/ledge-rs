@@ -216,7 +216,7 @@ pub(crate) async fn repo(State(ui): St, who: Who, Path(name): Path<String>) -> U
                                 td.mono {
                                     a href=(ui.tree_url(&name, b, "")) { (b) }
                                     @if *prot { " " span.chip.plain.prot { "protected" } }
-                                    @if *dirty > 0 { " " span.chip.changed title="uncommitted changes" { (dirty) " uncommitted" } }
+                                    @if *dirty > 0 { " " a.chip.changed href=(ui.changes_url(&name, b)) title="uncommitted changes" { (dirty) " uncommitted" } }
                                 }
                                 td { a.sha href=(ui.commit_url(&name, &id)) { (short(&id)) } }
                                 td.x title={ (c.message) " (" (author(c)) ")" } { (c.message) }

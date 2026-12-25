@@ -157,6 +157,7 @@ impl Repository {
         opts: RepoOptions,
     ) -> Result<Self> {
         validate_name("branch name", default_branch)?;
+        opts.merge_queue.validate()?;
         if store.get(REPO_KEY).await?.is_some() {
             return Err(Error::AlreadyExists("repository".into()));
         }
@@ -204,6 +205,7 @@ impl Repository {
 
     /// Like [`Repository::open`], on an already-configured [`Store`].
     pub async fn open_on(store: Store, opts: RepoOptions) -> Result<Self> {
+        opts.merge_queue.validate()?;
         let (bytes, _) = store
             .get(REPO_KEY)
             .await?
