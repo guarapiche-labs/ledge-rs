@@ -27,6 +27,10 @@ impl Ui {
         }
         url
     }
+    /// A branch's uncommitted changes (#48).
+    pub(super) fn changes_url(&self, repo: &str, branch: &str) -> String {
+        self.repo_url(repo, &format!("/changes?ref={}", enc(branch)))
+    }
     pub(super) fn commit_url(&self, repo: &str, id: &str) -> String {
         self.repo_url(repo, &format!("/commit/{id}"))
     }
