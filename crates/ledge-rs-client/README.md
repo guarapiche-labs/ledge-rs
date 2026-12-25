@@ -64,6 +64,8 @@ Every method returns `ledge_rs_core::Result`. The server answers with RFC 9457 p
 
 A server over its rate limit answers `429` without running the request ([design 0014](https://github.com/guarapiche-labs/ledge-rs/blob/main/docs/design/0014-request-limits.md)). The client waits for `Retry-After` (at most 30 s, with jitter) and sends it again, up to three times. A streamed upload (`put_stream`, `upload_stream`) can't be sent twice, so its `429` is returned. After the retries, the error is `Error::Remote { status: 429, kind: "rate-limited", .. }`.
 
+A `503` with the problem type `concurrent-update` also means nothing changed: the branch kept moving, or the merge queue was full ([design 0019](https://github.com/guarapiche-labs/ledge-rs/blob/main/docs/design/0019-merge-queue.md)). The client retries it twice, after `Retry-After`, under the same rules. Any other `503` is returned at once.
+
 ## Admin
 
 `Client` also manages repositories (`list_repos`, `create_repo`, `delete_repo`) and, for global admins, role bindings (`list_access`, `grant_access`, `revoke_access`); see [ADR 0008](https://github.com/guarapiche-labs/ledge-rs/blob/main/docs/adr/0008-rbac-roles-and-scopes.md).
