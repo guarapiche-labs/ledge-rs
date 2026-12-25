@@ -59,6 +59,17 @@ pub fn router_with_limits(
     audit: Arc<crate::audit::Audit>,
     body: BodyLimits,
 ) -> Router {
+    router_with_routing(state, audit, body, None)
+}
+
+/// Like [`router_with_limits`], routing merges to their branch's owner among
+/// the replicas (design 0019, "Several replicas").
+pub fn router_with_routing(
+    state: Arc<AppState>,
+    audit: Arc<crate::audit::Audit>,
+    body: BodyLimits,
+    routing: Option<Arc<crate::routing::Routing>>,
+) -> Router {
     let api = Router::new()
         .route("/whoami", get(whoami))
         .route("/signing-keys", get(signing_keys))
@@ -124,15 +135,20 @@ pub fn router_with_limits(
         .layer(Extension(body))
         .layer(middleware::from_fn_with_state(body, problem_for_too_large));
 
-    Router::new()
+    let mut app = Router::new()
         .nest("/api/v1", api)
         .route("/healthz", get(|| async { "ok" }))
         .route("/readyz", get(readyz))
         .fallback(not_found)
         .route_layer(middleware::from_fn(crate::observability::track))
         .route_layer(middleware::from_fn(crate::audit::requests))
-        .layer(crate::audit::layer(audit))
-        .layer(PropagateRequestIdLayer::x_request_id())
+        .layer(crate::audit::layer(audit));
+    // Outside authentication and audit (the owner does both), inside the
+    // request id (forwarded with the request).
+    if let Some(r) = routing {
+        app = app.layer(middleware::from_fn_with_state(r, crate::routing::route));
+    }
+    app.layer(PropagateRequestIdLayer::x_request_id())
         .layer(TraceLayer::new_for_http())
         .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
         .with_state(state)

@@ -130,6 +130,42 @@ kubectl logs oidc-client | tee /tmp/oidc.txt
 grep -q '^OK .*"name":"system:serviceaccount:default:e2e-client"' /tmp/oidc.txt
 grep -q '^WRONG_AUDIENCE 401$' /tmp/oidc.txt
 
+step "merges reach their branch's owner through any replica (design 0019)"
+# As admin (maintainer of the protected main). The merges go through the
+# Service from inside the cluster, so they land on both replicas.
+export LEDGE_ACCESS_KEY_ID="$ADMIN_ID" LEDGE_SECRET_ACCESS_KEY="$ADMIN_SECRET"
+for i in 1 2 3 4 5 6 7 8; do
+  "$LEDGE" branch "burst-$i"
+  printf '%s' "$i" | "$LEDGE" put "burst-$i" - "burst/$i.txt"
+  "$LEDGE" commit "burst-$i" -m "burst $i"
+done
+kubectl run merge-burst --image=docker.io/curlimages/curl:8.11.1 --restart=Never \
+  --env="ID=$ADMIN_ID" --env="SECRET=$ADMIN_SECRET" --command -- sh -c '
+    for i in 1 2 3 4 5 6 7 8; do
+      curl -s -o /dev/null -w "%{http_code}\n" -u "$ID:$SECRET" -XPOST \
+        -H "content-type: application/json" -d "{\"source\":\"burst-$i\"}" \
+        http://ledge:8080/api/v1/repos/e2e/branches/main/merge &
+    done
+    wait'
+kubectl wait --for=jsonpath='{.status.phase}'=Succeeded pod/merge-burst --timeout=120s
+kubectl logs merge-burst | tee /tmp/burst.txt
+test "$(grep -c '^201$' /tmp/burst.txt)" = 8
+for i in 1 2 3 4 5 6 7 8; do test "$("$LEDGE" cat main "burst/$i.txt")" = "$i"; done
+forwarded=0
+for p in $(kubectl get pods -l app.kubernetes.io/name=ledge -o jsonpath='{.items[*].metadata.name}'); do
+  kubectl port-forward "pod/$p" 19091:9090 >/dev/null 2>&1 &
+  ppf=$!
+  sleep 2
+  curl -sf localhost:19091/metrics -o "/tmp/metrics-$p.txt"
+  kill $ppf
+  grep -q '^ledge_peers 2$' "/tmp/metrics-$p.txt"   # each replica sees both
+  n="$(awk '/^ledge_merge_forwarded_total\{result="forwarded"\}/ {print $2}' "/tmp/metrics-$p.txt")"
+  forwarded=$((forwarded + ${n:-0}))
+done
+echo "forwarded merges: $forwarded"
+# 8 merges over 2 replicas: all landing on the owner has odds of 1 in 256
+test "$forwarded" -ge 1
+
 step "metrics"
 kubectl port-forward svc/ledge 19090:9090 >/dev/null 2>&1 &
 mpf=$!

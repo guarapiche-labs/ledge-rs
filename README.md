@@ -117,7 +117,7 @@ mise install                         # once: uv, cargo-deny, actionlint, … at 
 cargo test --workspace               # Rust
 cargo clippy --workspace --all-targets -- -D warnings
 cargo deny check                     # license policy: permissive dependencies only
-python3 -m unittest discover -s tools/clean-room   # the wall's own tests
+mise run tools:test                  # the wall's own tests, and the other tools/ suites (pytest)
 
 # experiments backing docs/design/0001 (results: docs/verification/)
 cargo run --release -p ledge-rs-core --example exp_tree

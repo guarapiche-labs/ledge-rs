@@ -55,9 +55,13 @@ ledge = "ledgers.fs:LedgeFileSystem"
 
 [dependency-groups]
 # Development tools; `uv sync` installs this group by default.
-dev = ["maturin>=1.16,<2", "pytest>=8"]
+dev = ["maturin>=1.16,<2", "pytest>=8", "pytest-cov>=7"]
 # Third-party readers and writers the fsspec and DataFrame tests exercise (`uv sync --group interop`).
 interop = ["pandas>=2", "pyarrow>=15", "duckdb>=1.1"]
+# The repository's tool tests (tools/, #316): `mise run tools:test`. Exact
+# pins; uv.lock holds the hashes. The wall's engines themselves never import
+# these (tools/test_engines_stdlib.py).
+tools = ["pytest==9.2.0", "pytest-cov==7.1.0"]
 # The docs site (#71): `mise run docs`. Exact pins; uv.lock holds the hashes.
 # (Python 3.11+; ledgers itself supports 3.10.)
 docs = [
