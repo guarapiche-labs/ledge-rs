@@ -126,7 +126,10 @@ impl Catalog {
     }
 
     /// Merge-queue limits for every repository, and an observer for its
-    /// metrics (design 0019).
+    /// metrics (design 0019). Limits that [`MergeQueueOptions::validate`]
+    /// refuses make opening or creating a repository fail.
+    ///
+    /// [`MergeQueueOptions::validate`]: crate::MergeQueueOptions::validate
     #[must_use]
     pub fn with_merge_queue(
         mut self,
