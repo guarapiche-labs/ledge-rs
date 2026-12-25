@@ -424,6 +424,102 @@ pub fn diff_bytes(
     old: Option<Bytes>,
     new: Option<Bytes>,
 ) -> Result<RowDiff> {
+    diff_tables(path, format, old, new)?.rows
+}
+
+/// How a table's columns changed between two versions (#48).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ColumnDiff {
+    /// Columns only in the new version: name and type.
+    pub added: Vec<(String, String)>,
+    /// Columns only in the old version: name and type.
+    pub removed: Vec<(String, String)>,
+    /// Columns in both whose type changed: name, old type, new type.
+    /// Parquet only: the text formats' types are inferred from the values,
+    /// so a column of `1` becoming `1.5` is not a schema change.
+    pub retyped: Vec<(String, String, String)>,
+    /// The columns both versions have are in another order.
+    pub reordered: bool,
+}
+
+impl ColumnDiff {
+    /// `true` if the columns are the same.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty()
+            && self.removed.is_empty()
+            && self.retyped.is_empty()
+            && !self.reordered
+    }
+}
+
+/// The column changes from `old` to `new` (see [`ColumnDiff`]).
+#[must_use]
+pub fn column_diff(format: Format, old: &Schema, new: &Schema) -> ColumnDiff {
+    let field = |s: &Schema, name: &str| s.fields().iter().find(|f| f.name() == name).cloned();
+    let described = |f: &Field| (f.name().clone(), f.data_type().to_string());
+    let added = new
+        .fields()
+        .iter()
+        .filter(|f| field(old, f.name()).is_none())
+        .map(|f| described(f))
+        .collect();
+    let removed = old
+        .fields()
+        .iter()
+        .filter(|f| field(new, f.name()).is_none())
+        .map(|f| described(f))
+        .collect();
+    let retyped = if format == Format::Parquet {
+        old.fields()
+            .iter()
+            .filter_map(|o| {
+                let n = field(new, o.name())?;
+                (n.data_type() != o.data_type()).then(|| {
+                    (
+                        o.name().clone(),
+                        o.data_type().to_string(),
+                        n.data_type().to_string(),
+                    )
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let common = |a: &Schema, b: &Schema| -> Vec<String> {
+        a.fields()
+            .iter()
+            .filter(|f| field(b, f.name()).is_some())
+            .map(|f| f.name().clone())
+            .collect()
+    };
+    ColumnDiff {
+        added,
+        removed,
+        retyped,
+        reordered: common(old, new) != common(new, old),
+    }
+}
+
+/// A table's diff: its columns, and its rows if they can be compared.
+#[derive(Debug)]
+pub struct TableDiff {
+    /// Column changes (empty if a version is missing).
+    pub columns: ColumnDiff,
+    /// The row diff, or why rows can't be compared (for example
+    /// [`Error::SchemaChanged`]).
+    pub rows: Result<RowDiff>,
+}
+
+/// Like [`diff_bytes`], with the column changes too (#48). Fails only if a
+/// version doesn't parse as `format`.
+pub fn diff_tables(
+    path: &str,
+    format: Format,
+    old: Option<Bytes>,
+    new: Option<Bytes>,
+) -> Result<TableDiff> {
     let read_err = |reason| Error::Read {
         path: path.to_owned(),
         reason,
@@ -432,7 +528,28 @@ pub fn diff_bytes(
         b.map(|b| read(format, b.clone()).map(|t| (t, b)).map_err(read_err))
             .transpose()
     };
-    let (old, new) = match (parse(old)?, parse(new)?) {
+    let (old, new) = (parse(old)?, parse(new)?);
+    let columns = match (&old, &new) {
+        (Some((o, _)), Some((n, _))) => column_diff(format, &o.schema, &n.schema),
+        _ => ColumnDiff::default(),
+    };
+    Ok(TableDiff {
+        columns,
+        rows: rows_of(path, format, old, new),
+    })
+}
+
+fn rows_of(
+    path: &str,
+    format: Format,
+    old: Option<(Table, Bytes)>,
+    new: Option<(Table, Bytes)>,
+) -> Result<RowDiff> {
+    let read_err = |reason| Error::Read {
+        path: path.to_owned(),
+        reason,
+    };
+    let (old, new) = match (old, new) {
         (Some((o, ob)), Some((n, nb))) if format != Format::Parquet => {
             match text_schema(&o.schema, &n.schema) {
                 Some(schema) => (

@@ -37,6 +37,7 @@ Until the first release, install from a checkout: `helm install ledge deploy/hel
 | `gc.enabled`, `gc.repositories`, `gc.schedule`, `gc.grace` | off | Nightly garbage collection per repository |
 | `fsck.enabled`, `fsck.repositories`, `fsck.schedule`, `fsck.sample` | off | Nightly integrity check per repository (below) |
 | `mergeQueue.*` | 256 merges and 1,000,000 paths waiting per branch, 30 s, batches of 32 merges or 100,000 paths | [Merge queue](#merge-throughput) limits |
+| `routing.enabled` | on (with more than one replica) | Route each branch's merges to one replica ([routing](#merge-throughput)) |
 
 ### Workload identity
 Storage credentials should belong to **ledge-server's ServiceAccount only**: storage then only ever sees ledge's identity ([securing the storage](securing-storage.md)). The chart sets this up from `workloadIdentity.*`. It annotates the ServiceAccount it creates (named after the release: `ledge` for a release called `ledge`; `serviceAccount.name` overrides it) and, for Azure, labels ledge-server's pods for the webhook.
@@ -207,6 +208,7 @@ ledge-server exports Prometheus metrics on the `metrics` port (9090, `/metrics`)
 | `ledge_merge_batch_size`, `ledge_merge_queue_wait_seconds` | `repo` | Histograms: merges per compare-and-swap, and time from queued to published |
 | `ledge_merge_queue_rejected_total` | `repo`, `reason` (`full`, `paths`, `deadline`) | Merges the queue refused with `503 concurrent-update` |
 | `ledge_ref_cas_retries_total` | `repo`, `op` (`merge`) | Lost compare-and-swaps on a branch, retried |
+| `ledge_merge_forwarded_total`, `ledge_peers` | `result` | Merges forwarded to their branch's owner, and the size of the peer set ([routing](#merge-throughput)) |
 
 **Memory.** Tree nodes and commits are cached in one budget for all repositories, `LEDGE_CACHE_MIB` (chart: `cacheMiB`, default 128). Entries are weighed by their size in memory, and the least useful ones are evicted first. Keep the budget well below `resources.limits.memory` (512 Mi by default) and raise both together. A low hit ratio (`ledge_cache_hits_total` against `ledge_cache_misses_total`) under steady load means the budget is too small for the working set.
 
@@ -215,7 +217,17 @@ ledge-server exports Prometheus metrics on the `metrics` port (9090, `/metrics`)
 - **`maxWaitSeconds`** (30) is how long a merge may wait for its batch. Keep it below your ingress or load balancer's timeout (often 60 s), so callers get the answer rather than a gateway error.
 - **`batchMaxMerges`** and **`batchMaxPaths`** bound one batch; a larger merge is published alone.
 
-`ledge_merge_batch_size` shows the queue at work: it grows with the load. Each replica has its own queue, so with several replicas their batches still race on the compare-and-swap; routing each branch to one replica is planned ([design 0019](design/0019-merge-queue.md), "Several replicas").
+`ledge_merge_batch_size` shows the queue at work: it grows with the load.
+
+**Several replicas: routing.** Each replica has its own queue. With more than one replica (or the autoscaler), the chart also routes each branch's merges to one replica, its **owner**, so a single queue batches them all (`routing.enabled`, on by default; design 0019, "Several replicas"):
+- A headless Service, `<release>-peers`, lists the ready pods. Each replica resolves it every 5 s (`LEDGE_PEERS`) and knows its own address from the downward API (`LEDGE_POD_IP`). It needs no Kubernetes API access.
+- The owner of a branch is chosen by rendezvous hashing over the pods. When a pod joins or leaves, only its own branches change owner.
+- A replica that receives a merge for a branch it doesn't own forwards the raw request to the owner, inside the cluster, on port 8080. **The owner authenticates and authorizes it again; replicas never trust each other's view of the caller.** It forwards the caller's credentials on the same network path the Service already uses; if traffic inside the cluster must be encrypted, that's the service mesh's job.
+- The owner records the original client in the audit log (from `X-Forwarded-For`, believed from peers only).
+- If the owner can't be reached within 1 s, the receiving replica merges it itself. That is correct, just not batched.
+- If the connection fails after the request was sent, the answer is `502 storage-error`, because the merge may have landed.
+- **NetworkPolicies** must allow ledge pods to reach each other on port 8080.
+- Metrics: `ledge_merge_forwarded_total{result}` (`forwarded`, `owner-unreachable`, `failed-after-send`) and `ledge_peers`, the size of the peer set.
 
 With the Prometheus Operator (e.g. kube-prometheus-stack), the chart ships the rest:
 

@@ -141,3 +141,89 @@ async fn repository_on_disk_with_concurrent_commits() {
         Some(&b"y"[..])
     );
 }
+
+/// The methods `LocalStore` passes through to the filesystem store (#348):
+/// ranges, listings, copy, rename, delete and multipart, plus its name.
+#[tokio::test]
+async fn pass_through_operations() {
+    use futures::TryStreamExt;
+    use object_store::path::Path;
+    use object_store::{ObjectStore, ObjectStoreExt, PutPayload};
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = LocalStore::new(dir.path()).unwrap();
+    assert!(s.to_string().starts_with("LocalStore("), "{s}");
+    let p = |k: &str| Path::from(k);
+    s.put(&p("a/one"), PutPayload::from_static(b"0123456789"))
+        .await
+        .unwrap();
+    s.put(&p("a/b/two"), PutPayload::from_static(b"2"))
+        .await
+        .unwrap();
+
+    let ranges = s.get_ranges(&p("a/one"), &[0..2, 5..8]).await.unwrap();
+    assert_eq!(
+        ranges,
+        [Bytes::from_static(b"01"), Bytes::from_static(b"567")]
+    );
+
+    let level = s.list_with_delimiter(Some(&p("a"))).await.unwrap();
+    assert_eq!(level.objects.len(), 1);
+    assert_eq!(level.common_prefixes, [p("a/b")]);
+    let after: Vec<_> = s
+        .list_with_offset(Some(&p("a")), &p("a/b/two"))
+        .map_ok(|m| m.location.to_string())
+        .try_collect()
+        .await
+        .unwrap();
+    assert_eq!(after, ["a/one"]);
+
+    s.copy(&p("a/one"), &p("c/copy")).await.unwrap();
+    s.rename(&p("c/copy"), &p("c/moved")).await.unwrap();
+    assert!(s.head(&p("c/copy")).await.is_err());
+    assert_eq!(
+        s.get(&p("c/moved")).await.unwrap().bytes().await.unwrap(),
+        Bytes::from_static(b"0123456789")
+    );
+    s.delete(&p("c/moved")).await.unwrap();
+    assert!(matches!(
+        s.head(&p("c/moved")).await,
+        Err(object_store::Error::NotFound { .. })
+    ));
+
+    let mut up = s.put_multipart(&p("m/big")).await.unwrap();
+    up.put_part(PutPayload::from(vec![1u8; 1024]))
+        .await
+        .unwrap();
+    up.complete().await.unwrap();
+    assert_eq!(s.head(&p("m/big")).await.unwrap().size, 1024);
+}
+
+/// A conditional update of a key that doesn't exist is a failed
+/// precondition, as on S3, not a "not found" (#348).
+#[tokio::test]
+async fn update_of_a_missing_key_is_a_failed_precondition() {
+    use object_store::path::Path;
+    use object_store::{ObjectStore, PutMode, PutOptions, PutPayload, UpdateVersion};
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = LocalStore::new(dir.path()).unwrap();
+    let err = s
+        .put_opts(
+            &Path::from("missing"),
+            PutPayload::from_static(b"x"),
+            PutOptions {
+                mode: PutMode::Update(UpdateVersion {
+                    e_tag: Some("\"v1\"".into()),
+                    version: None,
+                }),
+                ..PutOptions::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, object_store::Error::Precondition { .. }),
+        "{err:?}"
+    );
+}
