@@ -14,9 +14,11 @@ demo-lake/
 /site/
 /site-versions/
 /.venv-docs/
+/.venv-tools/
 /.cache/
 
 # Session logs: published for sessions 2–8, kept privately from session 9 (the
 # going-public session, 2026-12-22) on. See docs/sessions/README.md.
 /docs/sessions/*
 !/docs/sessions/README.md
+.coverage

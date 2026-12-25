@@ -449,4 +449,92 @@ mod tests {
         let rep = verify_audit_log(&store, &key).await.unwrap();
         assert!(rep.problems.iter().any(|p| p.kind == "stream-deleted"));
     }
+
+    /// Every other problem kind (#348): the manifest missing, garbled, of
+    /// another schema or forged; objects that aren't batches; a batch moved
+    /// to another sequence number; and batches that don't parse.
+    #[tokio::test]
+    async fn manifest_and_batch_problems_are_each_reported() {
+        let raw: Arc<dyn object_store::ObjectStore> =
+            Arc::new(object_store::memory::InMemory::new());
+        let store = Store::new(raw, "lake");
+        let key = AuditKey::new(&"k".repeat(32), None).unwrap();
+        let w = AuditWriter::new(store.clone(), key.clone(), Some("pod-a".into()));
+        w.push_line(r#"{"v":1,"kind":"ref","time":1}"#.into());
+        let k1 = w.flush().await.unwrap().remove(0);
+        w.push_line(r#"{"v":1,"kind":"ref","time":2}"#.into());
+        let k2 = w.flush().await.unwrap().remove(0);
+        assert!(verify_audit_log(&store, &key).await.unwrap().is_clean());
+        let kinds = |rep: &AuditVerifyReport| -> Vec<String> {
+            rep.problems.iter().map(|p| p.kind.clone()).collect()
+        };
+        let check = |want: &'static str| {
+            let (store, key) = (store.clone(), key.clone());
+            async move {
+                let rep = verify_audit_log(&store, &key).await.unwrap();
+                assert!(
+                    kinds(&rep).iter().any(|k| k == want),
+                    "want {want}: {:?}",
+                    rep.problems
+                );
+            }
+        };
+
+        let (manifest, _) = store.get(MANIFEST_KEY).await.unwrap().unwrap();
+        store.delete(MANIFEST_KEY).await.unwrap();
+        check("manifest-missing").await;
+        store
+            .put(MANIFEST_KEY, Bytes::from_static(b"{not json"))
+            .await
+            .unwrap();
+        check("manifest-corrupt").await;
+        let text = String::from_utf8(manifest.to_vec()).unwrap();
+        let other_schema = text.replacen("\"v\":1", "\"v\":99", 1);
+        assert_ne!(other_schema, text, "{text}");
+        store
+            .put(MANIFEST_KEY, Bytes::from(other_schema))
+            .await
+            .unwrap();
+        check("manifest-corrupt").await;
+        // A forged head (say, to hide a truncation) fails the manifest's MAC.
+        let forged = text.replacen("\"head_seq\":2", "\"head_seq\":1", 1);
+        assert_ne!(forged, text, "{text}");
+        store.put(MANIFEST_KEY, Bytes::from(forged)).await.unwrap();
+        check("manifest-mac-invalid").await;
+        store.put(MANIFEST_KEY, manifest).await.unwrap();
+
+        store
+            .put(
+                &format!("{AUDIT_PREFIX}/notes.txt"),
+                Bytes::from_static(b"x"),
+            )
+            .await
+            .unwrap();
+        check("unexpected-object").await;
+        store
+            .delete(&format!("{AUDIT_PREFIX}/notes.txt"))
+            .await
+            .unwrap();
+
+        // Batch 1's bytes under batch 2's key: its seal names seq 1.
+        let (b1, _) = store.get(&k1).await.unwrap().unwrap();
+        let (b2, _) = store.get(&k2).await.unwrap().unwrap();
+        store.put(&k2, b1.clone()).await.unwrap();
+        check("batch-mac-invalid").await;
+        // Not UTF-8, no seal line, or a seal of the wrong kind.
+        for bad in [
+            Bytes::from_static(&[0xff, 0xfe, b'\n']),
+            Bytes::from_static(b"{\"v\":1}\n"),
+            Bytes::from(String::from_utf8(b1.to_vec()).unwrap().replacen(
+                "\"kind\":\"seal\"",
+                "\"kind\":\"sealed\"",
+                1,
+            )),
+        ] {
+            store.put(&k2, bad).await.unwrap();
+            check("batch-corrupt").await;
+        }
+        store.put(&k2, b2).await.unwrap();
+        assert!(verify_audit_log(&store, &key).await.unwrap().is_clean());
+    }
 }

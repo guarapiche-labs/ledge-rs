@@ -7,7 +7,9 @@ use reqwest::{Method, RequestBuilder, Response, StatusCode, Url};
 use serde_json::{Value, json};
 
 use crate::credentials::{Credentials, TOKEN_FILE_TTL, TokenFile};
-use crate::http::{RATE_LIMIT_RETRIES, problem, retry_after, transport};
+use crate::http::{
+    BUSY_RETRIES, RATE_LIMIT_RETRIES, concurrent_update, problem, retry_after, transport,
+};
 use crate::remote::RemoteRepository;
 use crate::wire::{parse, str_field};
 
@@ -72,6 +74,7 @@ impl Client {
     ///   retried: that would only count as another failed authentication.
     pub(crate) async fn execute(&self, mut req: RequestBuilder) -> Result<Response> {
         let mut attempt = 0;
+        let mut busy = 0;
         let mut reauthenticated = false;
         loop {
             let auth = self.auth_header(false).await?;
@@ -92,6 +95,17 @@ impl Client {
                     drop(resp);
                     tokio::time::sleep(wait).await;
                     attempt += 1;
+                }
+                StatusCode::SERVICE_UNAVAILABLE if busy < BUSY_RETRIES => {
+                    // Only `concurrent-update` promises nothing ran; any
+                    // other 503 goes back to the caller as it came.
+                    let wait = retry_after(&resp, busy);
+                    let (resp, is_busy) = concurrent_update(resp).await?;
+                    if !is_busy {
+                        return Ok(resp);
+                    }
+                    tokio::time::sleep(wait).await;
+                    busy += 1;
                 }
                 StatusCode::UNAUTHORIZED
                     if !reauthenticated && matches!(*self.creds, Credentials::BearerFile(_)) =>

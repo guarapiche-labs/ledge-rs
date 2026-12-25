@@ -17,6 +17,7 @@ uv = "0.13.7"           # Python bindings, tests, one-off tools (uv run --with â
 kind = "0.33.0"         # the end-to-end test's Kubernetes cluster (k8s.yml)
 kubectl = "1.37.1"      # the same
 oras = "1.5.0"          # Artifact Hub metadata for the chart (k8s.yml, #255)
+"aqua:taiki-e/cargo-llvm-cov" = "0.9.4"   # test coverage (ci.yml coverage job, #316)
 
 # The docs site (#71). Its Python tools (Zensical, mkdocstrings-python) are
 # the `docs` dependency group of crates/ledge-rs-py/pyproject.toml, locked
@@ -43,3 +44,32 @@ run = ".venv-docs/bin/zensical serve"
 [tasks."docs:versions"]
 description = "Build the versioned site (dev, each release, latest) into site-versions/, as CI deploys it"
 run = "python3 tools/docs/build_versions.py --out site-versions"
+
+# The repository's tool tests (#316): pytest runs every suite under tools/
+# (the unittest suites unchanged, new tests in pytest style). Its locked
+# `tools` group is installed into .venv-tools/. CI runs the same task.
+[tasks."tools:env"]
+description = "Install the tool-test runner (the locked `tools` group) into .venv-tools/"
+env = { UV_PROJECT_ENVIRONMENT = "{{config_root}}/.venv-tools" }
+run = "uv sync --project crates/ledge-rs-py --locked --only-group tools --no-install-project"
+
+[tasks."tools:test"]
+description = "Run the tests of tools/ (the wall, guardrails, ADR, brand, release and workflow tools)"
+depends = ["tools:env"]
+run = ".venv-tools/bin/pytest -q tools"
+
+# Test coverage (#316), as CI's coverage job measures it: the workspace with
+# all features (but ledge-rs-py, whose Rust runs only under Python) plus the
+# lean CLI, then a summary per crate and per file, and
+# the HTML report in target/llvm-cov/html/. Needs the llvm-tools rustup
+# component (`rustup component add llvm-tools`).
+[tasks.coverage]
+description = "Measure Rust test coverage (cargo llvm-cov) and summarize it per crate"
+run = [
+  "cargo llvm-cov clean --workspace",
+  "cargo llvm-cov --no-report --workspace --exclude ledge-rs-py --all-features --locked",
+  "cargo llvm-cov --no-report -p ledge-rs-cli --no-default-features --locked --test cli",
+  "cargo llvm-cov report --html",
+  "cargo llvm-cov report --json --summary-only --output-path target/llvm-cov/summary.json",
+  "python3 tools/coverage/summary.py target/llvm-cov/summary.json",
+]
