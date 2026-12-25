@@ -2519,6 +2519,7 @@ dependencies = [
  "blake3",
  "bytes",
  "futures",
+ "http",
  "ledge-rs-core",
  "ledge-rs-server",
  "object_store",

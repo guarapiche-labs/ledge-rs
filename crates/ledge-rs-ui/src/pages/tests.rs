@@ -715,3 +715,48 @@ async fn sql_loads_only_ast_referenced_tables_and_handles_collisions() {
     assert_eq!(ok_unindexed.unwrap().unwrap().rows, [[Some("42".into())]]);
     assert_eq!(loaded, vec!["orders_2025.csv"]);
 }
+
+/// #287: the repository list is paged by name, so a page costs a bounded
+/// number of storage requests however many repositories there are.
+#[tokio::test]
+async fn the_repository_list_is_paged() {
+    use ledge_rs_core::Catalog;
+    use object_store::memory::InMemory;
+    let catalog = Catalog::new(Arc::new(InMemory::new()), "");
+    let n = super::home::REPO_PAGE + 7;
+    for i in 0..n {
+        catalog
+            .create(&format!("repo-{i:03}"), "main")
+            .await
+            .unwrap();
+    }
+    let app = crate::router(Arc::new(catalog), "/ui");
+    let rows = |body: &str| body.matches("<a href=\"/ui/r/repo-").count();
+
+    let (status, _, first) = get(&app, "/").await;
+    assert_eq!(status, 200);
+    assert_eq!(rows(&first), super::home::REPO_PAGE);
+    assert!(
+        first.contains(&format!("<b>{n}</b> repositories")),
+        "{first}"
+    );
+    assert!(first.contains("repo-000") && !first.contains("repo-050"));
+    let last = format!("repo-{:03}", super::home::REPO_PAGE - 1);
+    assert!(
+        first.contains(&format!("/ui/?after={last}")),
+        "next-page link"
+    );
+
+    let (_, _, second) = get(&app, &format!("/?after={last}")).await;
+    assert_eq!(rows(&second), 7);
+    assert!(second.contains("repo-050") && !second.contains("repo-049\""));
+    assert!(
+        !second.contains("?after="),
+        "the last page has no next link"
+    );
+    assert!(second.contains("First page"));
+
+    let (status, _, past) = get(&app, "/?after=zzz").await;
+    assert_eq!((status, rows(&past)), (200, 0));
+    assert!(past.contains("Back to the start"));
+}
