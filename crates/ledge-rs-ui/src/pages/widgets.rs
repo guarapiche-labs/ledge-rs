@@ -72,6 +72,23 @@ pub(super) fn query_box(action: &str, hidden: &[(&str, &str)], query: &str, hint
     }
 }
 
+/// A table's column changes (#48), above its row or text diff; nothing if
+/// the columns are the same.
+pub(super) fn column_diff_html(c: &ledge_rs_tables::ColumnDiff) -> Html {
+    if c.is_empty() {
+        return html! {};
+    }
+    html! {
+        div.cols {
+            span.muted { "Columns:" }
+            @for (name, ty) in &c.added { span.chip.added title=(ty) { "+ " (name) " " span.faint { (ty) } } }
+            @for (name, ty) in &c.removed { span.chip.removed title=(ty) { "− " (name) " " span.faint { (ty) } } }
+            @for (name, old, new) in &c.retyped { span.chip.changed { (name) " " span.faint { (old) " → " (new) } } }
+            @if c.reordered { span.chip.changed { "order changed" } }
+        }
+    }
+}
+
 /// Removed rows, then added rows (at most [`ROWS`] each), under one header.
 pub(super) fn row_diff_table(d: &ledge_rs_tables::RowDiff) -> Result<Html, ledge_rs_tables::Error> {
     if d.is_empty() {
