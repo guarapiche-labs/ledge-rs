@@ -6,6 +6,10 @@
 //! LEDGE_LOADTEST_SCENARIOS=burst cargo run ...   # only some scenarios (comma-separated)
 //! ```
 //!
+//! Several replicas: pass their URLs comma-separated
+//! (`http://127.0.0.1:8281,http://127.0.0.1:8282`). Worker `w` uses URL
+//! `w mod n`, as a load balancer would spread them.
+//!
 //! Needs a server with `--auth none` (or `LEDGE_ACCESS_KEY_ID` /
 //! `LEDGE_SECRET_ACCESS_KEY` for an admin). Creates repositories named
 //! `load-<scenario>-<n>`; delete them afterwards.
@@ -119,13 +123,31 @@ struct Result {
     elapsed: Duration,
 }
 
-async fn run(repo: Arc<dyn Repo>, scenario: Scenario, workers: usize, secs: u64) -> Result {
+/// The same repository through every server URL; worker `w` uses `w mod n`.
+#[derive(Clone)]
+struct Repos(Vec<Arc<dyn Repo>>);
+
+impl Repos {
+    async fn open(clients: &[Client], first: Arc<dyn Repo>, name: &str) -> Self {
+        let mut all = vec![first];
+        for c in &clients[1..] {
+            all.push(Arc::new(c.repo(name).await.expect("open repo")) as Arc<dyn Repo>);
+        }
+        Self(all)
+    }
+
+    fn of(&self, worker: usize) -> Arc<dyn Repo> {
+        self.0[worker % self.0.len()].clone()
+    }
+}
+
+async fn run(repos: Repos, scenario: Scenario, workers: usize, secs: u64) -> Result {
     let deadline = Instant::now() + Duration::from_secs(secs);
     let errors = Arc::new(AtomicUsize::new(0));
     let start = Instant::now();
     let mut tasks = Vec::new();
     for w in 0..workers {
-        let repo = repo.clone();
+        let repo = repos.of(w);
         let errors = errors.clone();
         tasks.push(tokio::spawn(async move {
             let mut lat = Vec::new();
@@ -213,10 +235,10 @@ async fn run(repo: Arc<dyn Repo>, scenario: Scenario, workers: usize, secs: u64)
 
 /// Prepare `n` run branches for burst round `round`: a branch from `main`,
 /// 10 objects, a commit.
-async fn prepare_runs(repo: &Arc<dyn Repo>, round: usize, n: usize) -> Vec<String> {
+async fn prepare_runs(repos: &Repos, round: usize, n: usize) -> Vec<String> {
     let tasks: Vec<_> = (0..n)
         .map(|w| {
-            let repo = repo.clone();
+            let repo = repos.of(w);
             tokio::spawn(async move {
                 let b = format!("burst-{round}-{w}");
                 repo.create_branch(&b, "main").await.expect("branch");
@@ -242,19 +264,20 @@ async fn prepare_runs(repo: &Arc<dyn Repo>, round: usize, n: usize) -> Vec<Strin
 }
 
 /// The `burst` scenario: rounds of `workers` merges released together.
-async fn burst(repo: Arc<dyn Repo>, workers: usize, secs: u64) -> Result {
+async fn burst(repos: Repos, workers: usize, secs: u64) -> Result {
     let deadline = Instant::now() + Duration::from_secs(secs);
     let (mut latencies, mut errors, mut merging) = (Vec::new(), 0, Duration::ZERO);
     let mut round = 0;
     loop {
-        let branches = prepare_runs(&repo, round, workers).await;
+        let branches = prepare_runs(&repos, round, workers).await;
         let start = Arc::new(tokio::sync::Barrier::new(workers));
         let t0 = Instant::now();
         let tasks: Vec<_> = branches
             .iter()
             .cloned()
-            .map(|b| {
-                let (repo, start) = (repo.clone(), start.clone());
+            .enumerate()
+            .map(|(w, b)| {
+                let (repo, start) = (repos.of(w), start.clone());
                 tokio::spawn(async move {
                     start.wait().await;
                     let t = Instant::now();
@@ -273,8 +296,8 @@ async fn burst(repo: Arc<dyn Repo>, workers: usize, secs: u64) -> Result {
             }
         }
         merging += t0.elapsed();
-        for b in branches {
-            let _ = repo.delete_branch(&b).await;
+        for (w, b) in branches.iter().enumerate() {
+            let _ = repos.of(w).delete_branch(b).await;
         }
         round += 1;
         if Instant::now() >= deadline {
@@ -311,7 +334,11 @@ async fn main() {
     } else {
         vec![1, 8, 32, 64]
     };
-    let client = Client::new(&base, Credentials::from_env()).expect("client");
+    let clients: Vec<Client> = base
+        .split(',')
+        .map(|b| Client::new(b.trim(), Credentials::from_env()).expect("client"))
+        .collect();
+    let client = &clients[0];
     let tag = std::process::id();
     println!("| scenario | clients | ops/s | p50 ms | p95 ms | p99 ms | errors |");
     println!("| --- | ---: | ---: | ---: | ---: | ---: | ---: |");
@@ -334,7 +361,9 @@ async fn main() {
         .iter()
         .any(|s| matches!(s, Scenario::Read | Scenario::Stat));
     let read_repo = if needs_data {
-        Some(setup(&client, &format!("load-read-{tag}"), true).await)
+        let name = format!("load-read-{tag}");
+        let first = setup(client, &name, true).await;
+        Some(Repos::open(&clients, first, &name).await)
     } else {
         None
     };
@@ -343,12 +372,9 @@ async fn main() {
             let repo = match scenario {
                 Scenario::Read | Scenario::Stat => read_repo.clone().expect("populated"),
                 _ => {
-                    setup(
-                        &client,
-                        &format!("load-{}-{workers}-{tag}", scenario.name()),
-                        false,
-                    )
-                    .await
+                    let name = format!("load-{}-{workers}-{tag}", scenario.name());
+                    let first = setup(client, &name, false).await;
+                    Repos::open(&clients, first, &name).await
                 }
             };
             let r = match scenario {
