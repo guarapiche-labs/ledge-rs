@@ -1,6 +1,6 @@
 # Audit log: who moved which ref, and what else changed
 
-- **Status:** Accepted by Gian on 2026-12-20, with the answers under *Decisions* below. **Implemented:** ref, request and admin events, stdout `ledge::audit` sink (#177), MAC-chained `_ledge/audit/` storage sink, `_ledge/audit/streams.json` replica manifest, `GET /api/v1/audit`, `ledge audit log` and `ledge audit verify` (#153).
+- **Status:** Accepted by Gian on 2026-12-20, with the answers under *Decisions* below. A proposed change (per-replica stream heads, #191) is a draft, marked in its section. **Implemented:** ref, request and admin events, stdout `ledge::audit` sink (#177), MAC-chained `_ledge/audit/` storage sink, `_ledge/audit/streams.json` replica manifest, `GET /api/v1/audit`, `ledge audit log` and `ledge audit verify` (#153).
 - **Date:** 2026-12-19
 - **Crates:** `ledge-rs-core` (a ref-update hook), `ledge-rs-server` (events, sinks, API), `ledge-rs-cli` (`ledge audit`), Helm chart
 
@@ -47,6 +47,34 @@ Both sinks are on by default, and both ship in **v0.1** (#31 and #153; decided 2
 - `GET /api/v1/audit?since=…&repo=…&kind=…` (global **admin** only) and `ledge audit log [--repo r] [--since 24h] [--json]` read the storage sink.
 - `ledge audit verify` checks every replica's chain and MACs and reports gaps and forgeries.
 - **`fsck` (#108):** replays the `ref` events per ref. A ref whose current commit differs from the last audited `after` is reported as `ref-moved-outside-ledge`, with both commit ids. Only refs created while the audit log was on are checked.
+
+### Proposed: per-replica stream heads (#191, AR-16)
+
+> **Status of this section:** draft, for review. Not implemented. Everything above describes `main`.
+
+**Problem.** Every batch updates `_ledge/audit/streams.json` with compare-and-swap (`record_stream_head`). At the default 5 s window, that is 0.2 writes per second per replica, and contention is negligible. With `audit.storage.sync=true`, every request writes a batch, so every replica races on that one object for every request. Each lost race re-reads, re-verifies the MAC and retries, and after 16 losses the flush fails. Ten replicas at a few hundred requests per second each make the manifest the bottleneck of the whole service.
+
+**Design.**
+1. **Registration, once per replica.** A replica's **first** successful batch records its entry in `streams.json` as today, but as a **registration**: `head_seq: 0`, `head_key: "_ledge/audit/streams/<replica>.json"`, `head_hash: ""`. That is one compare-and-swap per replica lifetime. `streams.json` keeps its schema and its MAC.
+2. **Heads in a file of their own.** Every batch, including the first, writes the replica's head to `_ledge/audit/streams/<replica>.json`: a `StreamHead` with a MAC bound to that key, written with a plain put. The replica is its only writer, so there is no contention, and no compare-and-swap is needed. The #362 rules apply unchanged: a stored batch is never re-queued, and a missed head is written at the next flush.
+3. **Verification** (`ledge audit verify`, `verify_audit_log`):
+   - A **registration entry** (`head_seq` 0, `head_key` under `streams/`) **requires** its head file. A missing one is `stream-head-missing`, and a bad MAC is `stream-head-mac-invalid`. The head file then plays the manifest's old role for that replica: `stream-truncated` if the batches end before its `head_seq` or its hash doesn't match.
+   - **Other entries** (replicas written by v0.1, or by an old version during an upgrade) are checked exactly as today.
+   - A head file with **no** registration entry is `stream-unregistered`. It is worth reporting: it is what a forged stream would look like.
+
+**Why registration lives in `streams.json`.** It keeps "a replica existed" in the one MAC-sealed object that an attacker can't edit without the integrity secret. Deleting a replica's head file and its tail batches is detected, because the registration still requires the file. Deleting a whole replica (batches and head file) is detected as `stream-deleted`, as today.
+
+**Mixed versions during a rolling upgrade.**
+- **Old writers** rewrite `streams.json` whole, and keep every entry they don't own as they read it. Registration entries use only the existing fields, so they survive an old writer's rewrite, and its MAC covers them.
+- **Old verifiers** see registration entries with `head_seq` 0. They can't detect tail truncation of new replicas (they never read head files), but report nothing false: `0 < max_seq` passes their checks. Upgrade `ledge audit verify` with the server.
+- **No schema bump:** `AUDIT_SCHEMA` stays 1, and `_ledge/audit/` is server state that ADR 0010 lets evolve.
+
+**Limits, unchanged by this proposal.** An attacker who can write to the bucket and keeps old object versions could put back an **older**, validly MAC'd head file or `streams.json`, and so hide a truncated tail. That is true of today's manifest too. Only Object Lock on `_ledge/audit/` (#36), or an anchor outside the bucket, prevents it.
+
+**Tests.**
+- **Sync mode across replicas:** many writers on one store with `sync`, and no flush ever fails with `audit stream manifest contended`. On `main`, one does at enough writers, and the test reproduces that first.
+- **Each new problem kind** (`stream-head-missing`, `stream-head-mac-invalid`, `stream-unregistered`), and **truncation detected through a head file**.
+- **A mixed-version manifest:** a v0.1-style entry and a registration entry side by side both verify, and an old-style writer's rewrite keeps the registration.
 
 ### Chart
 
