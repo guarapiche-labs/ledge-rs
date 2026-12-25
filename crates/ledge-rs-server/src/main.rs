@@ -15,7 +15,7 @@ use ledge_rs_server::integrity::Integrity;
 use ledge_rs_server::limits::{BodyLimits, Limits, LimitsConfig};
 use ledge_rs_server::oidc::{Oidc, OidcConfig};
 use ledge_rs_server::principals::PrincipalStore;
-use ledge_rs_server::{AppState, Catalog, observability, router_with_limits, ui};
+use ledge_rs_server::{AppState, Catalog, observability, router_with_routing, ui};
 
 /// Git-style version control for data lakes: the HTTP service.
 #[derive(Debug, Parser)]
@@ -132,6 +132,13 @@ struct Args {
     /// Changed paths per batch; a larger merge is published alone.
     #[arg(long, env = "LEDGE_MERGE_BATCH_MAX_PATHS", default_value_t = 100_000)]
     merge_batch_max_paths: usize,
+    /// DNS name of all replicas (a headless Service): merges are routed to
+    /// the replica that owns their branch (design 0019). Needs `--pod-ip`.
+    #[arg(long, env = "LEDGE_PEERS")]
+    peers: Option<String>,
+    /// This replica's own address among `--peers` (the pod IP).
+    #[arg(long, env = "LEDGE_POD_IP")]
+    pod_ip: Option<std::net::IpAddr>,
     /// Emit audit JSON lines on the `ledge::audit` tracing target (stdout; design 0012).
     #[arg(long, env = "LEDGE_AUDIT_LOG", default_value_t = true, action = clap::ArgAction::Set)]
     audit_log: bool,
@@ -490,7 +497,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             n => Some(mib(n, "LEDGE_MAX_OBJECT_MIB")?),
         },
     };
-    let mut app = router_with_limits(state.clone(), audit.clone(), body_limits);
+    let routing = match (&args.peers, args.pod_ip) {
+        (Some(name), Some(ip)) => {
+            let me = SocketAddr::new(ip, args.listen.port());
+            // The owner's own deadline answers first.
+            let timeout = std::time::Duration::from_secs(
+                args.merge_queue_max_wait_seconds.saturating_add(10),
+            );
+            tracing::info!(peers = %name, me = %me, "routing merges to each branch's replica");
+            Some(ledge_rs_server::routing::Routing::from_dns(
+                name.clone(),
+                me,
+                timeout,
+            ))
+        }
+        (Some(_), None) => return Err("--peers needs --pod-ip (LEDGE_POD_IP)".into()),
+        (None, _) => None,
+    };
+    let mut app = router_with_routing(state.clone(), audit.clone(), body_limits, routing);
     if args.ui {
         if args.session_key.is_none() && matches!(state.auth, AuthMode::Enforced(_)) {
             tracing::warn!(

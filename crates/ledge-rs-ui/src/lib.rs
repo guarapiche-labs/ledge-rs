@@ -92,6 +92,7 @@ pub fn router(source: Arc<dyn RepoSource>, base: &str) -> Router {
         .route("/r/{repo}/history", get(pages::history))
         .route("/r/{repo}/commit/{id}", get(pages::commit))
         .route("/r/{repo}/compare", get(pages::compare))
+        .route("/r/{repo}/changes", get(pages::changes))
         .route("/r/{repo}/sql", get(pages::sql))
         .with_state(ui)
 }
