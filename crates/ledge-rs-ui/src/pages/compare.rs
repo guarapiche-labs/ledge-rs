@@ -2,7 +2,7 @@
 
 use super::files::parent_dir;
 use super::layout::{Nav, Page};
-use super::widgets::{commit_rows, row_diff_table};
+use super::widgets::{column_diff_html, commit_rows, row_diff_table};
 use super::{
     BTreeSet, Bytes, Change, Deserialize, Entry, FILE_DIFF_LINES, FILE_DIFF_TIME, HashMap, Html,
     Instant, MAX_DIFFED_FILES, PAGE_DIFF_LINES, PAGE_DIFF_TIME, Path, Query, Repo, St, State, Ui,
@@ -109,6 +109,68 @@ pub(crate) async fn compare(
             .render(&body)
             .await,
     )
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ChangesQuery {
+    /// The branch (default: the repository's default branch).
+    #[serde(rename = "ref")]
+    pub(super) reference: Option<String>,
+    /// A file whose diff starts open.
+    pub(super) file: Option<String>,
+}
+
+/// A branch's uncommitted changes and their diffs (#48): the branch's head
+/// commit against the branch with its uncommitted changes.
+pub(crate) async fn changes(
+    State(ui): St,
+    who: Who,
+    Path(name): Path<String>,
+    Query(q): Query<ChangesQuery>,
+) -> UiResult<Html> {
+    let r = src(&ui, &who).repo(&name).await?;
+    let branches = r.branches().await?;
+    let branch = q.reference.unwrap_or_else(|| r.default_branch().to_owned());
+    let head = r.resolve(&branch).await?.to_string();
+    let changes = r.uncommitted(&branch).await?;
+    let diffs = render_changes(
+        &ui,
+        &name,
+        r.as_ref(),
+        Some(&head),
+        &branch,
+        &changes,
+        q.file.as_deref(),
+    )
+    .await?;
+    let body = html! {
+        div.headline {
+            h1 { "Uncommitted changes" }
+            span.meta {
+                "on " span.chip.protected { (branch) } " over "
+                a.sha href=(ui.commit_url(&name, &head)) { (short(&head)) } " · "
+                b { (changes.len()) } @if changes.len() == 1 { " file · " } @else { " files · " }
+                span.plus { "+" (diffs.plus) } " " span.minus { "−" (diffs.minus) } " rows/lines"
+            }
+        }
+        @if changes.is_empty() {
+            div.panel { div.empty { "No uncommitted changes on " code { (branch) } "." } }
+        } @else {
+            (diffs.html)
+        }
+    };
+    let tags: Vec<String> = r.tags().await?.into_iter().map(|(t, _)| t).collect();
+    Ok(Page::new(
+        &ui,
+        &who,
+        Nav::Compare,
+        format!("{name}: uncommitted on {branch}"),
+    )
+    .in_repo(&name, Some(&branch))
+    .with_refs(&branches, &tags)
+    .here("/changes".to_owned())
+    .render(&body)
+    .await)
 }
 
 fn kind(c: &Change) -> &'static str {
@@ -363,26 +425,31 @@ fn file_diff(
     deadline: Instant,
     max_lines: usize,
 ) -> DiffOut {
+    // A table's column changes (#48), shown above whichever diff follows.
+    let mut columns = html! {};
     if let Plan::Table(f) = plan {
         let old_side = sides.0.then(|| old.clone());
         let new_side = sides.1.then(|| new.clone());
-        // Not comparable as tables (e.g. changed columns): fall back to text.
-        if let Ok(d) = ledge_rs_tables::diff_bytes(path, f, old_side, new_side)
-            && let Ok(m) = row_diff_table(&d)
-        {
-            return DiffOut {
-                html: m,
-                stats: (d.added.num_rows(), d.removed.num_rows()),
-                rows: true,
-                lines: 0,
-            };
+        if let Ok(t) = ledge_rs_tables::diff_tables(path, f, old_side, new_side) {
+            columns = column_diff_html(&t.columns);
+            // Not comparable as tables (e.g. changed columns): fall back to text.
+            if let Ok(d) = &t.rows
+                && let Ok(m) = row_diff_table(d)
+            {
+                return DiffOut {
+                    html: html! { (columns) (m) },
+                    stats: (d.added.num_rows(), d.removed.num_rows()),
+                    rows: true,
+                    lines: 0,
+                };
+            }
         }
     }
     match (diff::as_text(old), diff::as_text(new)) {
         (Some(o), Some(n)) => {
             let u = diff::unified(o, n, deadline, max_lines);
             DiffOut {
-                html: u.html,
+                html: html! { (columns) (u.html) },
                 stats: (u.plus, u.minus),
                 rows: false,
                 lines: u.lines,
