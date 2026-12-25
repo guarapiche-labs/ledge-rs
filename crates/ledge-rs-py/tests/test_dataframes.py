@@ -136,6 +136,7 @@ def test_put_and_commit_files_take_tables(repo: ledgers.Repository) -> None:
         "main",
         {"cf.csv": EXPECTED.to_pandas(), "cf.bin": b"raw", "raw.bin": None},
         "commit_files",
+        expected_head="any",
     )
     assert repo.list("main") == ["array.bin", "cf.bin", "cf.csv", "put.parquet"]
     assert same(table(repo.read_table("main", "put.parquet")))

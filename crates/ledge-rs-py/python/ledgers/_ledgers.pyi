@@ -14,6 +14,13 @@ class InvalidArgumentError(LedgeError, ValueError):
     """Malformed name, path or ref. Also a ValueError."""
 class ConflictError(LedgeError):
     """Merge conflict; `args[1]` lists the paths."""
+class HeadMovedError(ConflictError):
+    """The branch moved since the commit `commit_files` was based on (`expected_head`): nothing was committed. `.paths` lists the files that changed in between (empty with `check="exact"`); `.expected` and `.head` are the two commits. A `ConflictError`."""
+
+    paths: list[str]
+    expected: str
+    head: str
+
 class ConcurrentUpdateError(LedgeError):
     """The branch moved concurrently; retry."""
 class NoChangesError(LedgeError):
@@ -396,12 +403,20 @@ class Repository:
         message: str,
         metadata: dict[str, str] | None = None,
         *,
+        expected_head: str,
         author: str | None = None,
+        check: Literal["paths", "exact"] | None = None,
     ) -> str:
         """Upload `files` and commit them to `branch` in one atomic step,
         bypassing staging. A value is `bytes`, a table (written like
         `write_table` with its defaults, by the path's extension), or `None`
-        to delete the path. Returns the commit id."""
+        to delete the path. Returns the commit id.
+
+        `expected_head` is the commit the files are based on: take
+        `repo.resolve(branch)` before preparing them. If one of these paths
+        changed on the branch since then, nothing is committed and
+        `HeadMovedError` names them. `check="exact"` fails if the branch moved
+        at all. `expected_head="any"` commits without a check."""
     def merge(
         self, source: str, dest: str, strategy: Strategy = "fail", message: str = "", *, author: str | None = None
     ) -> str:

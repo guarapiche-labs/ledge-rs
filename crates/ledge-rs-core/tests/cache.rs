@@ -27,6 +27,7 @@ async fn repositories_share_one_bounded_cache() {
         r.commit_changes(
             "main",
             changes,
+            ledge_rs_core::ExpectedHead::Any,
             "load",
             std::collections::BTreeMap::default(),
         )

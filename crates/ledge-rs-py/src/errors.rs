@@ -33,6 +33,14 @@ create_exception!(
 );
 create_exception!(
     ledgers,
+    HeadMovedError,
+    ConflictError,
+    "The branch moved since the commit `commit_files` was based on (`expected_head`): \
+     nothing was committed. `.paths` lists the files that changed in between (empty with \
+     `check=\"exact\"`); `.expected` and `.head` are the two commits. A `ConflictError`."
+);
+create_exception!(
+    ledgers,
     ConcurrentUpdateError,
     LedgeError,
     "The branch moved concurrently; retry."
@@ -154,6 +162,12 @@ pub(crate) fn to_py(e: core::Error) -> PyErr {
         core::Error::AlreadyExists(_) => std_error(|t| &t.already_exists, msg),
         core::Error::Invalid { .. } => invalid_argument(msg),
         core::Error::Conflict(paths) => ConflictError::new_err((msg, paths)),
+        core::Error::HeadMoved {
+            expected,
+            head,
+            paths,
+            ..
+        } => head_moved(msg, &paths, expected, head),
         core::Error::ConcurrentUpdate(_) => ConcurrentUpdateError::new_err(msg),
         core::Error::NoChanges(_) => NoChangesError::new_err(msg),
         core::Error::NothingToMerge(_) => NothingToMergeError::new_err(msg),
@@ -164,4 +178,28 @@ pub(crate) fn to_py(e: core::Error) -> PyErr {
         core::Error::CommitCollected(_) => std_error(|t| &t.commit_collected, msg),
         _ => LedgeError::new_err(msg),
     }
+}
+
+/// A `HeadMovedError` with its attributes (design 0017). Like
+/// `ConflictError`, `args[1]` lists the paths.
+fn head_moved(
+    msg: String,
+    paths: &[String],
+    expected: core::CommitId,
+    head: core::CommitId,
+) -> PyErr {
+    Python::attach(|py| {
+        let err = HeadMovedError::new_err((msg, paths.to_vec()));
+        let value = err.value(py);
+        let set = || -> PyResult<()> {
+            value.setattr("paths", paths.to_vec())?;
+            value.setattr("expected", expected.to_string())?;
+            value.setattr("head", head.to_string())?;
+            Ok(())
+        };
+        match set() {
+            Ok(()) => err,
+            Err(e) => e,
+        }
+    })
 }

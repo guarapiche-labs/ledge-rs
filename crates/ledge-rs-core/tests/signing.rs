@@ -65,6 +65,7 @@ async fn every_commit_is_signed_and_verifies() {
     r.commit_changes(
         "dev",
         BTreeMap::from([("b".into(), Some(up))]),
+        ledge_rs_core::ExpectedHead::Any,
         "batch",
         BTreeMap::new(),
     )

@@ -50,7 +50,9 @@ use keys::{
     staging_prefix, tag_key, to_json, validate_entry, validate_name, validate_path,
 };
 pub(crate) use keys::{RETIRED_PREFIX, retired_key};
-pub use options::{MergeOptions, MergeStrategy, ObjectOptions, RepoOptions, ResetScope};
+pub use options::{
+    ExpectedHead, MergeOptions, MergeStrategy, ObjectOptions, RepoOptions, ResetScope,
+};
 pub use queue::{MergeQueueOptions, QueueObserver, QueueRejection};
 pub use verify::{SignatureProblem, SignatureReport};
 
@@ -293,6 +295,20 @@ impl Repository {
         after: Option<CommitId>,
         paths: Option<Vec<String>>,
     ) {
+        self.emit_checked(reference, op, before, after, paths, None);
+    }
+
+    /// [`emit`](Self::emit), recording the expected head a batch commit
+    /// was checked against (design 0017).
+    fn emit_checked(
+        &self,
+        reference: String,
+        op: &'static str,
+        before: Option<CommitId>,
+        after: Option<CommitId>,
+        paths: Option<Vec<String>>,
+        expected: Option<ExpectedHead>,
+    ) {
         let Some(observer) = &self.inner.opts.observer else {
             return;
         };
@@ -317,6 +333,8 @@ impl Repository {
             paths,
             changed,
             paths_truncated,
+            expected_head: expected.and_then(|e| e.commit()),
+            check: expected.map(|e| e.check()),
         });
     }
 

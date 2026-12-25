@@ -3523,6 +3523,20 @@
               "type": "string"
             }
           },
+          "check": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "With `expected_head`: `\"paths\"` (the default) fails only if one of the\ncommit's own paths changed since that commit; `\"exact\"` fails if the\nbranch moved at all."
+          },
+          "expected_head": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "With `changes`: the commit id the changes are based on, or `\"any\"` for\nno check (design 0017). If the branch moved since, the commit fails\nwith `409 head-moved`. Required with `changes`; requests without it are\naccepted as `\"any\"` until 0.3.0, with a `Deprecation` header."
+          },
           "message": {
             "type": "string"
           },
@@ -3724,6 +3738,7 @@
           "object-not-found",
           "already-exists",
           "merge-conflict",
+          "head-moved",
           "dirty-branch",
           "no-changes",
           "nothing-to-merge",
@@ -4141,6 +4156,20 @@
             "type": "string",
             "description": "Human-readable detail."
           },
+          "expected": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The head the commit expected (`head-moved` only, design 0017)."
+          },
+          "head": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The branch's head when it was checked (`head-moved` only)."
+          },
           "paths": {
             "type": [
               "array",
@@ -4149,7 +4178,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Conflicting paths (`merge-conflict` only)."
+            "description": "Conflicting paths (`merge-conflict`), or the caller's paths that changed (`head-moved`)."
           },
           "status": {
             "type": "integer",
@@ -4565,7 +4594,7 @@
         }
       },
       "Conflict": {
-        "description": "`already-exists`, `merge-conflict` (with `paths`), `dirty-branch`, `no-changes` or `nothing-to-merge`",
+        "description": "`already-exists`, `merge-conflict` (with `paths`), `head-moved` (with `expected`, `head` and `paths`; design 0017), `dirty-branch`, `no-changes` or `nothing-to-merge`",
         "content": {
           "application/problem+json": {
             "schema": {

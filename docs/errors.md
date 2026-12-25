@@ -15,6 +15,7 @@ Errors from `ledge-server` are [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457
 | <a id="object-not-found"></a>`object-not-found` | 404 | The ref exists but has no object at that path | Nothing to read |
 | <a id="already-exists"></a>`already-exists` | 409 | Repository, branch or tag already exists | Pick another name |
 | <a id="merge-conflict"></a>`merge-conflict` | 409 | Paths changed differently on both sides; listed in `paths` | Resolve on a branch, or merge with `strategy` `source-wins` / `dest-wins` |
+| <a id="head-moved"></a>`head-moved` | 409 | A batch commit's `expected_head` no longer holds: the branch moved from `expected` to `head`, and the paths listed in `paths` changed in between (none listed with `check: "exact"`, which fails on any move). Nothing was committed ([design 0017](design/0017-expected-head.md)). CLI exit code 3; Python `HeadMovedError` (a `ConflictError`) | Re-read the branch and recompute from the new head, or commit to your own branch and merge. After a timeout, check `log` first: your first attempt may have landed |
 | <a id="dirty-branch"></a>`dirty-branch` | 409 | Merge or revert into a branch with uncommitted changes | Commit or reset the destination first |
 | <a id="no-changes"></a>`no-changes` | 409 | Commit with nothing to commit | Nothing to do |
 | <a id="nothing-to-merge"></a>`nothing-to-merge` | 409 | The destination already contains the source | Nothing to do |

@@ -388,6 +388,102 @@ async fn batch_commit_via_uploads() {
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
+/// Design 0017: `expected_head` over HTTP, the `head-moved` problem, and the
+/// compatibility window for requests without it.
+#[tokio::test]
+async fn expected_head_over_http() {
+    let s = Server::start().await;
+    s.post("/api/v1/repos", json!({"name": "ehead"})).await;
+    s.post("/api/v1/repos/ehead/branches", json!({"name": "run"}))
+        .await;
+    let upload = |body: &'static str| {
+        let s = &s;
+        async move {
+            let resp = s
+                .http
+                .post(s.url("/api/v1/repos/ehead/uploads"))
+                .body(body)
+                .send()
+                .await
+                .unwrap();
+            resp.json::<Value>().await.unwrap()["entry"].clone()
+        }
+    };
+    let commits = "/api/v1/repos/ehead/branches/run/commits";
+    let (st, c1) = s
+        .post(
+            commits,
+            json!({"message": "1", "changes": {"a": upload("1").await}, "expected_head": "any"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{c1}");
+    let base = c1["id"].as_str().unwrap().to_owned();
+    let (st, c2) = s
+        .post(
+            commits,
+            json!({"message": "2", "changes": {"a": upload("2").await}, "expected_head": base}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{c2}");
+    let head = c2["id"].as_str().unwrap().to_owned();
+
+    // A second writer from `base` of the same path: 409 head-moved.
+    let late = json!({"message": "3", "changes": {"a": upload("3").await, "b": upload("3").await}, "expected_head": base});
+    let (st, p) = s.post(commits, late.clone()).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{p}");
+    assert_eq!(p["title"], "head-moved");
+    assert_eq!(
+        (&p["expected"], &p["head"], &p["paths"]),
+        (&json!(base), &json!(head), &json!(["a"]))
+    );
+    assert_eq!(
+        p["detail"],
+        format!("branch run moved from {base} to {head}; changed: a")
+    );
+    let mut exact = late.clone();
+    exact["changes"] = json!({"b": upload("3").await});
+    exact["check"] = json!("exact");
+    let (st, p) = s.post(commits, exact).await;
+    assert_eq!((st, &p["paths"]), (StatusCode::CONFLICT, &json!([])));
+
+    // Refused combinations: 422, naming the field.
+    for bad in [
+        json!({"message": "x", "changes": {}, "expected_head": "run"}),
+        json!({"message": "x", "changes": {}, "expected_head": "any", "check": "paths"}),
+        json!({"message": "x", "changes": {}, "expected_head": head, "check": "nope"}),
+        json!({"message": "x", "changes": {}, "check": "exact"}),
+        json!({"message": "x", "expected_head": head}),
+    ] {
+        let (st, p) = s.post(commits, bad.clone()).await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{bad}: {p}");
+        assert!(
+            p["detail"].as_str().unwrap().contains("expected_head")
+                || p["detail"].as_str().unwrap().contains("check"),
+            "{p}"
+        );
+    }
+
+    // Until 0.3.0, no expected_head means "any", with a Deprecation header.
+    let resp = s
+        .http
+        .post(s.url(commits))
+        .json(&json!({"message": "old client", "changes": {"a": upload("4").await}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    assert_eq!(resp.headers()["deprecation"], "@1798070400");
+    let resp = s
+        .http
+        .post(s.url(commits))
+        .json(&json!({"message": "new client", "changes": {"a": upload("5").await}, "expected_head": "any"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    assert!(resp.headers().get("deprecation").is_none());
+}
+
 #[tokio::test]
 async fn deleting_a_repository() {
     let s = Server::start().await;

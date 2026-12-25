@@ -363,6 +363,7 @@ async fn e7_batch(n: usize) {
     r.commit_changes(
         "main",
         entries.into_iter().collect(),
+        ledge_rs_core::ExpectedHead::Any,
         "direct",
         BTreeMap::new(),
     )

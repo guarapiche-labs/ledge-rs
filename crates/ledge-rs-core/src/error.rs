@@ -95,11 +95,36 @@ pub enum Error {
     #[error("merge conflict on {} path(s): {}", .0.len(), preview(.0))]
     Conflict(Vec<String>),
 
+    /// A batch commit's expected head no longer holds (design 0017): the
+    /// branch moved from `expected` to `head`, and, for
+    /// [`ExpectedHead::Paths`](crate::ExpectedHead::Paths), some of the
+    /// commit's own paths changed in between. Nothing was committed.
+    #[error("branch {branch} moved from {expected} to {head}{}", changed(.paths))]
+    HeadMoved {
+        /// The branch.
+        branch: String,
+        /// The head the caller expected.
+        expected: crate::id::CommitId,
+        /// The branch's head when it was checked.
+        head: crate::id::CommitId,
+        /// The caller's paths that changed, sorted (empty for
+        /// [`ExpectedHead::Exact`](crate::ExpectedHead::Exact)).
+        paths: Vec<String>,
+    },
+
     /// The commit was garbage-collected: some of its data was deleted, so it
     /// can't be read in full, or used for a branch, tag, reset or merge
     /// (design 0016).
     #[error("commit {0} was garbage-collected: some of its data was deleted")]
     CommitCollected(crate::id::CommitId),
+}
+
+fn changed(paths: &[String]) -> String {
+    if paths.is_empty() {
+        String::new()
+    } else {
+        format!("; changed: {}", preview(paths))
+    }
 }
 
 fn preview(paths: &[String]) -> String {

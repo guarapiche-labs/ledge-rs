@@ -1,6 +1,6 @@
 # Expected head for batch commits: no silent overwrite between concurrent writers
 
-- **Status:** Draft, for review
+- **Status:** Accepted (PR #321). Implemented for 0.2.0 (#266), with the open questions answered as proposed
 - **Date:** 2026-12-24
 - **Crates:** `ledge-rs-core` (`commit_changes`, the `Repo` trait, errors), `ledge-rs-server` (the commit endpoint, OpenAPI), `ledge-rs-client`, `ledge-rs-py` (`commit_files`), `ledge-rs-cli` (error display)
 - **Issue:** #266 (F2 of the distributed-systems review). Decisions: #264 (Gian, 2026-12-24)
@@ -101,10 +101,15 @@ A caller that times out and retries has a problem: if the first attempt did comm
 - the same through the `Repo` conformance tests (both backends), the server (status, problem fields, the compatibility window's header), and Python (exception type and attributes).
 - a concurrency stress test across seeds, in debug and release: N writers on disjoint paths all succeed; N writers on one path, exactly one succeeds per round of heads.
 
-## Open questions (for review)
-1. **The compatibility window:** accept HTTP requests without `expected_head` as `"any"` for one minor version, with a `Deprecation` header (proposed), or require it at once in 0.2.0?
-2. **Names:** `expected_head` with `check: "paths" | "exact"` over HTTP and in Python; `ExpectedHead::{Paths, Exact, Any}` in Rust. Fine, or another spelling?
-3. **`HeadMovedError` as a subclass of `ConflictError`** in Python (proposed, so existing handlers catch it), or a sibling class?
+## Decisions (PR #321 approved as proposed; #266)
+1. **The compatibility window:** for 0.2.x, `ledge-server` accepts HTTP requests without `expected_head` as `"any"`. It answers with `Deprecation: @1798070400` (RFC 9745: deprecated since 2026-12-24) and logs a warning. 0.3.0 requires the field.
+2. **Names:** `expected_head` with `check: "paths" | "exact"` over HTTP and in Python; `ExpectedHead::{Paths, Exact, Any}` in Rust.
+3. **`HeadMovedError` subclasses `ConflictError`** in Python, so existing handlers catch it. Like `ConflictError`, `args[1]` lists the paths.
+
+Found while implementing:
+- `expected_head` or `check` **without `changes`** (a staged commit) is refused with `422`: the staged path doesn't check, and silently ignoring the field would look like protection. So is `check` with `"any"`, or without `expected_head`.
+- Python's `check` defaults to `None` (meaning `"paths"`), so `check` with `"any"` can be refused there too.
+- The audit event carries `expected_head` (when one was named) and `check` (`paths`, `exact` or `any`) for batch commits. Both fields are left out for every other operation, so older events and readers are unaffected.
 
 ## Alternatives considered
 - **Optional expected head, no check by default** (the issue's original title): it leaves the silent overwrite as the easy path. Rejected: strict by default (#264).

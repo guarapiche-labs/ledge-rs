@@ -133,6 +133,7 @@ async fn grace_period_protects_recent_uploads() {
     r.commit_changes(
         "main",
         BTreeMap::from([("late".to_string(), Some(pending))]),
+        ledge_rs_core::ExpectedHead::Any,
         "late",
         BTreeMap::new(),
     )

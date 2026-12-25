@@ -251,9 +251,15 @@ async fn default_branch_is_protected_and_accepts_only_merges() {
         r.commit("main", "m", BTreeMap::new()).await.unwrap_err()
     ));
     assert!(protected(
-        r.commit_changes("main", BTreeMap::new(), "m", BTreeMap::new())
-            .await
-            .unwrap_err()
+        r.commit_changes(
+            "main",
+            BTreeMap::new(),
+            ledge_rs_core::ExpectedHead::Any,
+            "m",
+            BTreeMap::new()
+        )
+        .await
+        .unwrap_err()
     ));
     assert!(protected(
         r.reset("main", ResetScope::All).await.unwrap_err()

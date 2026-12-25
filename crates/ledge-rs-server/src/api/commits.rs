@@ -1,10 +1,11 @@
 //! Operations that create commits: commit, merge, reset and revert.
 
 use super::{
-    ApiError, ApiResult, AppState, Arc, BTreeMap, Deserialize, Entry, Extension, Json,
-    MergeOptions, MergeStrategy, Path, Principal, ResetScope, Response, State, ToSchema, Value,
-    commit_json, created, json, need_on_branch, repo_as,
+    ApiError, ApiResult, AppState, Arc, BTreeMap, CommitId, Deserialize, Entry, Extension,
+    HeaderName, HeaderValue, Json, MergeOptions, MergeStrategy, Path, Principal, ResetScope,
+    Response, State, ToSchema, Value, commit_json, created, json, need_on_branch, repo_as,
 };
+use ledge_rs_core::ExpectedHead;
 
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -17,6 +18,57 @@ pub(crate) struct CommitBody {
     /// Path -> entry (from `uploads`) to commit directly, bypassing staging; `null` deletes the path.
     #[schema(value_type = Option<BTreeMap<String, crate::openapi::Entry>>)]
     changes: Option<BTreeMap<String, Option<Entry>>>,
+    /// With `changes`: the commit id the changes are based on, or `"any"` for
+    /// no check (design 0017). If the branch moved since, the commit fails
+    /// with `409 head-moved`. Required with `changes`; requests without it are
+    /// accepted as `"any"` until 0.3.0, with a `Deprecation` header.
+    expected_head: Option<String>,
+    /// With `expected_head`: `"paths"` (the default) fails only if one of the
+    /// commit's own paths changed since that commit; `"exact"` fails if the
+    /// branch moved at all.
+    check: Option<String>,
+}
+
+/// When requests without `expected_head` were deprecated (2026-12-24, RFC 9745).
+const EXPECTED_HEAD_DEPRECATED: &str = "@1798070400";
+
+/// The body's expected head (design 0017): `None` if it names none (the
+/// compatibility window until 0.3.0).
+fn expected_head(b: &CommitBody) -> ApiResult<Option<ExpectedHead>> {
+    if b.changes.is_none() {
+        if b.expected_head.is_some() || b.check.is_some() {
+            return Err(ApiError::invalid(
+                "expected_head and check apply to commits with `changes` only",
+            ));
+        }
+        return Ok(None);
+    }
+    let Some(head) = b.expected_head.as_deref() else {
+        if b.check.is_some() {
+            return Err(ApiError::invalid("check needs expected_head"));
+        }
+        return Ok(None);
+    };
+    if head == "any" {
+        if b.check.is_some() {
+            return Err(ApiError::invalid(
+                "check needs a commit id in expected_head, not \"any\"",
+            ));
+        }
+        return Ok(Some(ExpectedHead::Any));
+    }
+    let id: CommitId = head.parse().map_err(|_| {
+        ApiError::invalid(format!(
+            "expected_head: not a commit id or \"any\": {head:?}"
+        ))
+    })?;
+    match b.check.as_deref() {
+        None | Some("paths") => Ok(Some(ExpectedHead::Paths(id))),
+        Some("exact") => Ok(Some(ExpectedHead::Exact(id))),
+        Some(other) => Err(ApiError::invalid(format!(
+            "check: {other:?} (expected \"paths\" or \"exact\")"
+        ))),
+    }
 }
 
 #[utoipa::path(
@@ -36,15 +88,38 @@ pub(crate) async fn commit(
     Json(b): Json<CommitBody>,
 ) -> ApiResult<Response> {
     need_on_branch(&s, &p, &repo, &branch).await?;
+    let expected = expected_head(&b)?;
     let r = repo_as(&s, &repo, &p, b.author).await?;
-    let id = match b.changes {
+    let (id, deprecated) = match b.changes {
         Some(changes) => {
-            r.commit_changes(&branch, changes, &b.message, b.metadata)
-                .await?
+            if expected.is_none() {
+                tracing::warn!(
+                    %repo, %branch,
+                    "commit with `changes` but no `expected_head`: committed with no check; \
+                     the field is required from 0.3.0 (design 0017)"
+                );
+            }
+            let id = r
+                .commit_changes(
+                    &branch,
+                    changes,
+                    expected.unwrap_or(ExpectedHead::Any),
+                    &b.message,
+                    b.metadata,
+                )
+                .await?;
+            (id, expected.is_none())
         }
-        None => r.commit(&branch, &b.message, b.metadata).await?,
+        None => (r.commit(&branch, &b.message, b.metadata).await?, false),
     };
-    Ok(created(commit_json(id, &r.commit_info(id).await?)))
+    let mut resp = created(commit_json(id, &r.commit_info(id).await?));
+    if deprecated {
+        resp.headers_mut().insert(
+            HeaderName::from_static("deprecation"),
+            HeaderValue::from_static(EXPECTED_HEAD_DEPRECATED),
+        );
+    }
+    Ok(resp)
 }
 
 #[derive(Deserialize, ToSchema)]

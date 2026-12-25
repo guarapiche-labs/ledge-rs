@@ -32,7 +32,8 @@ mod stores;
 use catalog::Catalog;
 use errors::{
     AuthenticationError, BranchProtectedError, ConcurrentUpdateError, ConflictError,
-    DirtyBranchError, LedgeError, NoChangesError, NothingToMergeError, std_errors, to_py,
+    DirtyBranchError, HeadMovedError, LedgeError, NoChangesError, NothingToMergeError, std_errors,
+    to_py,
 };
 use repository::Repository;
 #[cfg(feature = "tables")]
@@ -78,6 +79,7 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     for (name, ty) in [
         ("LedgeError", py.get_type::<LedgeError>()),
         ("ConflictError", py.get_type::<ConflictError>()),
+        ("HeadMovedError", py.get_type::<HeadMovedError>()),
         (
             "ConcurrentUpdateError",
             py.get_type::<ConcurrentUpdateError>(),

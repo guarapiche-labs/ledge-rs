@@ -452,6 +452,17 @@ fn same_kind(e: &Error) -> Error {
             detail: detail.clone(),
         },
         Error::Conflict(p) => Error::Conflict(p.clone()),
+        Error::HeadMoved {
+            branch,
+            expected,
+            head,
+            paths,
+        } => Error::HeadMoved {
+            branch: branch.clone(),
+            expected: *expected,
+            head: *head,
+            paths: paths.clone(),
+        },
         Error::CommitCollected(id) => Error::CommitCollected(*id),
     }
 }

@@ -20,7 +20,12 @@ lake = tempfile.mkdtemp(prefix="ledge-fsspec-")
 catalog = ledgers.Catalog.local(lake)
 silver = catalog.create_repo("silver")
 silver.create_branch("load")
-silver.commit_files("load", {"customers.csv": b"id,name,country\n1,Ada,UK\n2,Grace,US\n"}, "initial load")
+silver.commit_files(
+    "load",
+    {"customers.csv": b"id,name,country\n1,Ada,UK\n2,Grace,US\n"},
+    "initial load",
+    expected_head=silver.resolve("load"),
+)
 silver.merge("load", "main")
 
 opts = {"location": lake}  # storage_options for every call below

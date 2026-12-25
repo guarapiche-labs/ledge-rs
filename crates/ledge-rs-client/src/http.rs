@@ -87,6 +87,11 @@ pub(crate) async fn problem(resp: Response) -> Error {
                 .filter_map(|v| v.as_str().map(str::to_owned))
                 .collect()
         })),
+        "head-moved" => head_moved(&body, &detail).unwrap_or(Error::Remote {
+            status: status.as_u16(),
+            kind,
+            detail,
+        }),
         "dirty-branch" => {
             Error::DestinationDirty(inner("destination branch ", " has uncommitted changes"))
         }
@@ -120,6 +125,25 @@ pub(crate) async fn problem(resp: Response) -> Error {
             detail,
         },
     }
+}
+
+/// A `head-moved` problem (design 0017) back into `Error::HeadMoved`: the
+/// heads and paths from its fields, the branch from its detail.
+fn head_moved(body: &Value, detail: &str) -> Option<Error> {
+    let branch = detail
+        .strip_prefix("branch ")?
+        .split_once(" moved from ")?
+        .0;
+    Some(Error::HeadMoved {
+        branch: branch.to_owned(),
+        expected: body["expected"].as_str()?.parse().ok()?,
+        head: body["head"].as_str()?.parse().ok()?,
+        paths: body["paths"].as_array().map_or_default(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        }),
+    })
 }
 
 /// `invalid <what>: "<value>"` (the core error's message) back into

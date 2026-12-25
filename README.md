@@ -66,7 +66,8 @@ import ledgers
 
 repo = ledgers.Repository.in_memory()        # or .local(path) / .s3(bucket, prefix) / .connect(url, "sales")
 repo.create_branch("run-42")
-repo.commit_files("run-42", {"out/part-0.parquet": b"..."}, "run 42 outputs")
+repo.commit_files("run-42", {"out/part-0.parquet": b"..."}, "run 42 outputs",
+                  expected_head=repo.resolve("run-42"))  # fails if someone changed these paths first
 repo.merge("run-42", "main")                 # one commit on main; ConflictError if paths clash
 repo.get("main", "out/part-0.parquet")
 ```

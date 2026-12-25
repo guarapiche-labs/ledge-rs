@@ -93,7 +93,8 @@ def test_run_branch_pattern(repo: ledgers.Repository) -> None:
     """Milestone 1: a run writes to its own branch; only a successful run is merged, as one commit."""
     before = len(repo.log("main"))
     repo.create_branch("run-1")
-    repo.commit_files("run-1", {f"out/part-{i}.parquet": b"x" * i for i in range(10)}, "run outputs")
+    head = repo.resolve("run-1")
+    repo.commit_files("run-1", {f"out/part-{i}.parquet": b"x" * i for i in range(10)}, "run outputs", expected_head=head)
     assert repo.list("main", "out/") == []
     repo.merge("run-1", "main")
     assert len(repo.log("main")) == before + 1
@@ -102,13 +103,41 @@ def test_run_branch_pattern(repo: ledgers.Repository) -> None:
         repo.merge("run-1", "main")
 
 
+def test_expected_head(repo: ledgers.Repository) -> None:
+    """Design 0017: two writers from the same head can't silently overwrite each other."""
+    repo.create_branch("dev")
+    base = repo.resolve("dev")
+    first = repo.commit_files("dev", {"orders.csv": b"a", "p=1/x": b"1"}, "first", expected_head=base)
+    # A writer of other paths is unaffected.
+    repo.commit_files("dev", {"p=2/x": b"2"}, "other", expected_head=base)
+    head = repo.resolve("dev")
+    with pytest.raises(ledgers.HeadMovedError) as e:
+        repo.commit_files("dev", {"orders.csv": b"b", "p=3/x": b"3"}, "late", expected_head=base)
+    assert isinstance(e.value, ledgers.ConflictError)  # existing handlers catch it
+    assert e.value.paths == ["orders.csv"] == e.value.args[1]
+    assert (e.value.expected, e.value.head) == (base, head)
+    assert f"moved from {base} to {head}" in str(e.value)
+    assert repo.get("dev", "orders.csv") == b"a" and repo.get("dev", "p=3/x") is None
+    with pytest.raises(ledgers.HeadMovedError) as e:
+        repo.commit_files("dev", {"p=4/x": b"4"}, "exact", expected_head=first, check="exact")
+    assert e.value.paths == []
+    repo.commit_files("dev", {"orders.csv": b"c"}, "now", expected_head=head, check="exact")
+    repo.commit_files("dev", {"orders.csv": b"d"}, "no check", expected_head="any")
+    assert repo.get("dev", "orders.csv") == b"d"
+    for bad in ({"expected_head": "dev"}, {"expected_head": "any", "check": "paths"}, {"expected_head": head, "check": "x"}):
+        with pytest.raises(ledgers.InvalidArgumentError):
+            repo.commit_files("dev", {"y": b"1"}, "bad", **bad)
+    with pytest.raises(TypeError):  # required
+        repo.commit_files("dev", {"y": b"1"}, "missing")  # type: ignore[call-arg]
+
+
 def test_conflicts_and_strategies(repo: ledgers.Repository) -> None:
     repo.put("main", "shared", b"base")
     repo.commit("main", "seed")
     repo.create_branch("a")
     repo.create_branch("b")
-    repo.commit_files("a", {"shared": b"a"}, "a")
-    repo.commit_files("b", {"shared": b"b"}, "b")
+    repo.commit_files("a", {"shared": b"a"}, "a", expected_head="any")
+    repo.commit_files("b", {"shared": b"b"}, "b", expected_head="any")
     repo.merge("a", "main")
     head = repo.resolve("main")
     with pytest.raises(ledgers.ConflictError) as e:
@@ -127,7 +156,7 @@ def test_errors_are_typed(repo: ledgers.Repository) -> None:
     with pytest.raises(ledgers.NoChangesError):
         repo.commit("main", "nothing")
     repo.create_branch("dev")
-    repo.commit_files("dev", {"x": b"1"}, "x")
+    repo.commit_files("dev", {"x": b"1"}, "x", expected_head="any")
     repo.put("main", "dirty", b"1")
     with pytest.raises(ledgers.DirtyBranchError):
         repo.merge("dev", "main")
@@ -166,7 +195,7 @@ def test_reset_and_revert(repo: ledgers.Repository) -> None:
 
 def test_gc_dry_run_then_delete(repo: ledgers.Repository) -> None:
     repo.create_branch("tmp")
-    repo.commit_files("tmp", {"junk": b"x"}, "junk")
+    repo.commit_files("tmp", {"junk": b"x"}, "junk", expected_head="any")
     repo.delete_branch("tmp")
     assert repo.gc(grace_seconds=0)["data_deleted"] == 1
     assert repo.gc(grace_seconds=0, dry_run=False)["data_deleted"] == 1
@@ -176,7 +205,7 @@ def test_gc_dry_run_then_delete(repo: ledgers.Repository) -> None:
 def test_a_collected_commit_is_refused(repo: ledgers.Repository) -> None:
     # Design 0016 (#262): once GC deletes any of a commit's data, it is gone.
     repo.create_branch("tmp")
-    gone = repo.commit_files("tmp", {"f": b"precious"}, "add f")
+    gone = repo.commit_files("tmp", {"f": b"precious"}, "add f", expected_head="any")
     repo.delete_branch("tmp")
     assert repo.gc(grace_seconds=0, dry_run=False)["commits_retired"] == 1
     with pytest.raises(ledgers.CommitCollectedError) as e:
@@ -193,7 +222,7 @@ def test_main_protected_by_default_and_author() -> None:
     with pytest.raises(ledgers.BranchProtectedError):
         repo.put("main", "x", b"1")
     repo.create_branch("run")
-    repo.commit_files("run", {"x": b"1"}, "out", author="alice@example.com")
+    repo.commit_files("run", {"x": b"1"}, "out", author="alice@example.com", expected_head="any")
     repo.merge("run", "main", author="alice@example.com")
     head = repo.log("main", 1)[0]
     assert (head["committer"], head["author"]) == ("ci-pipeline", "alice@example.com")
@@ -235,7 +264,7 @@ def test_catalog_holds_many_repositories(catalog: ledgers.Catalog) -> None:
 
     bronze = catalog.repo(names[0])
     bronze.set_protected_branches([])
-    bronze.commit_files("main", {"raw.csv": b"a\n1\n"}, "load")
+    bronze.commit_files("main", {"raw.csv": b"a\n1\n"}, "load", expected_head="any")
     assert catalog.repo(names[0]).get("main", "raw.csv") == b"a\n1\n"
     assert catalog.repo(names[1]).list("main") == []  # repositories are isolated
 
@@ -254,7 +283,7 @@ def test_embedded_catalog_layout_is_served_by_ledge_server(tmp_path: Path) -> No
     cat = ledgers.Catalog.local(tmp_path)
     bronze = cat.create_repo("bronze")
     bronze.set_protected_branches([])
-    bronze.commit_files("main", {"x": b"1"}, "init")
+    bronze.commit_files("main", {"x": b"1"}, "init", expected_head="any")
     assert (tmp_path / "repos" / "bronze").is_dir()
     assert ledgers.Catalog.local(tmp_path).repo("bronze").get("main", "x") == b"1"
 
@@ -263,7 +292,7 @@ def test_filesystem_operations() -> None:
     """Design 0006: copy, move, recursive delete and one-level listings."""
     repo = ledgers.Repository.in_memory()
     repo.create_branch("dev")
-    repo.commit_files("dev", {"raw/2026/a.csv": b"a", "raw/2026/b.csv": b"b", "raw/readme": b"r"}, "raw")
+    repo.commit_files("dev", {"raw/2026/a.csv": b"a", "raw/2026/b.csv": b"b", "raw/readme": b"r"}, "raw", expected_head="any")
     assert repo.list("dev", "raw", recursive=False) == ["raw/2026/", "raw/readme"]
     assert repo.list("dev", recursive=False) == ["raw/"]
     assert repo.copy("dev", "raw/2026", "archive/2026", recursive=True) == 2
@@ -284,7 +313,7 @@ def test_filesystem_operations() -> None:
 def test_fsck() -> None:
     repo = ledgers.Repository.in_memory()
     repo.create_branch("dev")
-    repo.commit_files("dev", {"a.csv": b"x\n1\n"}, "load")
+    repo.commit_files("dev", {"a.csv": b"x\n1\n"}, "load", expected_head="any")
     report = repo.fsck(verify_data="all")
     assert report["problems"] == []
     assert report["data_verified"] == 1
@@ -296,7 +325,7 @@ def test_fsck() -> None:
 def test_verify_signatures_unsigned_history() -> None:
     repo = ledgers.Repository.in_memory()
     repo.create_branch("dev")
-    repo.commit_files("dev", {"a": b"1"}, "a")
+    repo.commit_files("dev", {"a": b"1"}, "a", expected_head="any")
     report = repo.verify_signatures("dev")
     assert report["problems"] == []
     assert (report["signed"], report["trusted_keys"]) == (0, 0)
