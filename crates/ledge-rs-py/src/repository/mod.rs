@@ -22,6 +22,7 @@ mod commits;
 mod maintenance;
 mod objects;
 mod refs;
+pub(crate) mod run_branch;
 #[cfg(feature = "tables")]
 mod tables;
 

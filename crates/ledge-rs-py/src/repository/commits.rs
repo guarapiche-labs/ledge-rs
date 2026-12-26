@@ -5,12 +5,13 @@ use std::collections::BTreeMap;
 use futures::{StreamExt, TryStreamExt};
 use ledge_rs_core as core;
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::PyList;
 
 use super::{Repository, UPLOAD_CONCURRENCY, change_kind, strategy};
 use crate::block;
 use crate::content::{self, Failed};
 use crate::errors::invalid_argument;
+use crate::records::{Change, CommitInfo};
 
 #[pymethods]
 impl Repository {
@@ -74,15 +75,27 @@ impl Repository {
         Ok(content::run(py, fut)?.to_string())
     }
 
-    /// Uncommitted changes on `branch`: list of `(path, kind)`.
-    fn uncommitted(&self, py: Python<'_>, branch: &str) -> PyResult<Vec<(String, &'static str)>> {
-        Ok(block(py, self.inner.uncommitted(branch))?
-            .into_iter()
-            .map(|c| {
+    /// Uncommitted changes on `branch`: list of `(path, kind)`, or with
+    /// `detail=True`, list of `Change` records carrying `before` and `after`
+    /// `ObjectStat` entries.
+    #[pyo3(signature = (branch, *, detail = false))]
+    fn uncommitted<'py>(
+        &self,
+        py: Python<'py>,
+        branch: &str,
+        detail: bool,
+    ) -> PyResult<Bound<'py, PyList>> {
+        let changes = block(py, self.inner.uncommitted(branch))?;
+        let out = PyList::empty(py);
+        for c in changes {
+            if detail {
+                out.append(Change::from_core(c))?;
+            } else {
                 let k = change_kind(&c);
-                (c.path, k)
-            })
-            .collect())
+                out.append((c.path, k))?;
+            }
+        }
+        Ok(out)
     }
 
     /// Discard uncommitted changes on `branch`: all, those under `prefix`, or one `path`.
@@ -142,56 +155,49 @@ impl Repository {
         Ok(block(py, self.inner.merge(source, dest, &opts, author))?.to_string())
     }
 
-    /// Committed differences between two refs: list of `(path, 'added'|'removed'|'changed')`.
-    fn diff(
+    /// Committed differences between two refs: list of
+    /// `(path, 'added'|'removed'|'changed')`, or with `detail=True`, list of
+    /// `Change` records carrying `before` and `after` `ObjectStat` entries.
+    #[pyo3(signature = (left, right, *, detail = false))]
+    fn diff<'py>(
         &self,
-        py: Python<'_>,
+        py: Python<'py>,
         left: &str,
         right: &str,
-    ) -> PyResult<Vec<(String, &'static str)>> {
-        Ok(block(py, self.inner.diff(left, right))?
-            .into_iter()
-            .map(|c| {
+        detail: bool,
+    ) -> PyResult<Bound<'py, PyList>> {
+        let changes = block(py, self.inner.diff(left, right))?;
+        let out = PyList::empty(py);
+        for c in changes {
+            if detail {
+                out.append(Change::from_core(c))?;
+            } else {
                 let k = change_kind(&c);
-                (c.path, k)
-            })
-            .collect())
+                out.append((c.path, k))?;
+            }
+        }
+        Ok(out)
     }
 
-    /// First-parent history: list of dicts with `id`, `message`, `parents`, `committer`, `author`, `time_ms`, `metadata`.
+    /// First-parent history: list of `CommitInfo` records (`id`, `message`,
+    /// `parents`, `committer`, `author`, `committed_at`, `time_ms`, `metadata`).
     /// With `path`, only the commits that changed it (a file, and the directory
     /// `path/`; with a trailing `/`, only the directory).
     #[pyo3(signature = (reference, limit = 100, *, path = None))]
-    fn log<'py>(
+    fn log(
         &self,
-        py: Python<'py>,
+        py: Python<'_>,
         reference: &str,
         limit: usize,
         path: Option<&str>,
-    ) -> PyResult<Vec<Bound<'py, PyDict>>> {
+    ) -> PyResult<Vec<CommitInfo>> {
         let commits = match path {
             Some(path) => block(py, self.inner.history(reference, path, limit))?,
             None => block(py, self.inner.log(reference, limit))?,
         };
-        commits
+        Ok(commits
             .into_iter()
-            .map(|(id, c)| {
-                let d = PyDict::new(py);
-                d.set_item("id", id.to_string())?;
-                d.set_item("message", c.message)?;
-                d.set_item(
-                    "parents",
-                    c.parents
-                        .iter()
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>(),
-                )?;
-                d.set_item("committer", c.committer)?;
-                d.set_item("author", c.author)?;
-                d.set_item("time_ms", c.time_ms)?;
-                d.set_item("metadata", c.metadata)?;
-                Ok(d)
-            })
-            .collect()
+            .map(|(id, c)| CommitInfo::from_core(id, c))
+            .collect())
     }
 }
