@@ -388,6 +388,60 @@ async fn batch_commit_via_uploads() {
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
+/// Design 0018: a staged commit whose changes another commit published says
+/// `"combined": true`; others leave the field out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn combined_commits_over_http() {
+    let s = Server::start().await;
+    s.post("/api/v1/repos", json!({"name": "comb"})).await;
+    s.post("/api/v1/repos/comb/branches", json!({"name": "dev"}))
+        .await;
+    let commits = "/api/v1/repos/comb/branches/dev/commits";
+    assert_eq!(
+        s.put_bytes(
+            "/api/v1/repos/comb/branches/dev/objects/solo",
+            b"1".to_vec()
+        )
+        .await,
+        StatusCode::CREATED
+    );
+    let (st, solo) = s.post(commits, json!({"message": "solo"})).await;
+    assert_eq!(st, StatusCode::CREATED, "{solo}");
+    assert!(solo.get("combined").is_none(), "{solo}");
+
+    let s = Arc::new(s);
+    let mut seen = false;
+    for round in 0..20 {
+        for i in 0..8 {
+            let path = format!("/api/v1/repos/comb/branches/dev/objects/r{round}/{i}");
+            assert_eq!(s.put_bytes(&path, vec![b'x']).await, StatusCode::CREATED);
+        }
+        let tasks: Vec<_> = (0..8)
+            .map(|i| {
+                let s = s.clone();
+                tokio::spawn(async move {
+                    s.post(commits, json!({"message": format!("r{round} c{i}")}))
+                        .await
+                })
+            })
+            .collect();
+        for t in tasks {
+            let (st, body) = t.await.unwrap();
+            match st {
+                StatusCode::CREATED if body["combined"] == json!(true) => seen = true,
+                StatusCode::CREATED => assert!(body.get("combined").is_none(), "{body}"),
+                // sealed after everything was already published
+                StatusCode::CONFLICT => assert_eq!(body["title"], "no-changes"),
+                _ => panic!("{st}: {body}"),
+            }
+        }
+        if seen {
+            break;
+        }
+    }
+    assert!(seen, "no commit was combined in 20 rounds");
+}
+
 #[tokio::test]
 async fn deleting_a_repository() {
     let s = Server::start().await;

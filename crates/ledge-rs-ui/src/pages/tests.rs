@@ -450,6 +450,7 @@ async fn versions_and_directory_last_changes() {
             repo.commit("main", m, std::collections::BTreeMap::new())
                 .await
                 .unwrap()
+                .id
         }
     };
     repo.put("main", "d/a.txt", Bytes::from("1")).await.unwrap();
@@ -638,6 +639,7 @@ async fn sql_loads_only_ast_referenced_tables_and_handles_collisions() {
         .commit("main", "seed", BTreeMap::new())
         .await
         .unwrap()
+        .id
         .to_string();
 
     let (tables, truncated) = discover_tables(&repo, &head, 100, 100).await.unwrap();

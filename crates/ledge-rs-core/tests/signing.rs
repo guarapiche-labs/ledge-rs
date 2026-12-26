@@ -92,7 +92,7 @@ async fn unsigned_commits_keep_their_ids() {
     let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
     let r = create(&store, opts(None)).await;
     r.put("main", "a", Bytes::from_static(b"1")).await.unwrap();
-    let id = r.commit("main", "c1", BTreeMap::new()).await.unwrap();
+    let id = r.commit("main", "c1", BTreeMap::new()).await.unwrap().id;
     let c = r.commit_info(id).await.unwrap();
     let bytes = serde_json::to_vec(&c).unwrap();
     assert!(!String::from_utf8_lossy(&bytes).contains("signature"));
@@ -132,7 +132,8 @@ async fn enabling_signing_on_an_existing_repository() {
     let late = plain
         .commit("main", "unsigned writer", BTreeMap::new())
         .await
-        .unwrap();
+        .unwrap()
+        .id;
     let rep = plain.verify_signatures("main").await.unwrap();
     assert_eq!(rep.trusted_keys, 0);
     assert_eq!(rep.problems.len(), 1, "{rep:?}");
@@ -148,7 +149,7 @@ async fn forgeries_written_to_storage_are_detected() {
     let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
     let r = create(&store, opts(Some(&key))).await;
     r.put("main", "a", Bytes::from_static(b"1")).await.unwrap();
-    let real = r.commit("main", "real", BTreeMap::new()).await.unwrap();
+    let real = r.commit("main", "real", BTreeMap::new()).await.unwrap().id;
     let base = r.commit_info(real).await.unwrap();
 
     // 1. a consistent, unsigned commit claiming another author
@@ -229,7 +230,8 @@ async fn same_author_as_committer_normalizes_to_none_before_signing() {
     let id = as_same
         .commit("main", "run", BTreeMap::new())
         .await
-        .unwrap();
+        .unwrap()
+        .id;
     let c = r.commit_info(id).await.unwrap();
     assert_eq!(c.committer, "ci-bot");
     assert_eq!(c.author, None);

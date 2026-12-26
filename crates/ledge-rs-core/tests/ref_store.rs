@@ -96,7 +96,7 @@ async fn read_only_and_at_commit_isolation() {
 
     let p = Path::from("data.txt");
     rw.put(&p, Bytes::from_static(b"v1").into()).await.unwrap();
-    let c1 = repo.commit("feat", "v1", BTreeMap::new()).await.unwrap();
+    let c1 = repo.commit("feat", "v1", BTreeMap::new()).await.unwrap().id;
 
     // Stage an uncommitted file before opening `read_only`: the pinned view must exclude it.
     let pre_staged = Path::from("pre-staged.txt");
@@ -439,7 +439,8 @@ async fn collected_commit_surfaces_as_not_found() {
     let cid = repo
         .commit("ephemeral", "temp", BTreeMap::new())
         .await
-        .unwrap();
+        .unwrap()
+        .id;
     repo.delete_branch("ephemeral").await.unwrap();
 
     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -720,7 +721,8 @@ async fn writable_staging_put_copy_rename_delete() {
     let c = repo
         .commit("feat", "staged via RefStore", BTreeMap::new())
         .await
-        .unwrap();
+        .unwrap()
+        .id;
     assert_eq!(repo.uncommitted("feat").await.unwrap(), vec![]);
     let committed = RefStore::at_commit(repo, c);
     assert_eq!(

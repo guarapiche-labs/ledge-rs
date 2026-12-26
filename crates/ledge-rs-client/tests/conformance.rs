@@ -60,7 +60,7 @@ async fn suite(r: Arc<dyn Repo>) {
         status,
         HashSet::from(["data/2026/a.csv".to_string(), "data/b.csv".to_string()])
     );
-    let c1 = r
+    let done = r
         .commit(
             "run",
             "outputs",
@@ -69,6 +69,11 @@ async fn suite(r: Arc<dyn Repo>) {
         )
         .await
         .unwrap();
+    assert!(
+        !done.combined,
+        "a lone commit is never combined (design 0018)"
+    );
+    let c1 = done.id;
     let info = r.commit_info(c1).await.unwrap();
     assert_eq!(
         (
@@ -506,7 +511,8 @@ async fn ref_store(r: Arc<dyn Repo>) {
     let c = r
         .commit("adapter", "ref store commit", BTreeMap::new(), None)
         .await
-        .unwrap();
+        .unwrap()
+        .id;
     let ro = RefStore::read_only(r.clone(), "adapter").await.unwrap();
     let pinned = RefStore::at_commit(r.clone(), c);
     let live = RefStore::following(r.clone(), "adapter");

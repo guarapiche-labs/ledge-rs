@@ -375,6 +375,7 @@ async fn storage_errors_in_diffs_fail_the_page() {
         )
         .await
         .unwrap()
+        .id
         .to_string();
     }
     let app = ui::mount(
