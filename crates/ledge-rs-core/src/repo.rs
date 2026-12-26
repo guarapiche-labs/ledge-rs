@@ -37,6 +37,7 @@ mod options;
 mod publish;
 mod queue;
 mod refs;
+pub(crate) mod relation;
 mod reset;
 mod settings;
 mod staging;
@@ -52,6 +53,7 @@ use keys::{
 pub(crate) use keys::{RETIRED_PREFIX, retired_key};
 pub use options::{MergeOptions, MergeStrategy, ObjectOptions, RepoOptions, ResetScope};
 pub use queue::{MergeQueueOptions, QueueObserver, QueueRejection};
+pub use relation::AheadBehind;
 pub use verify::{SignatureProblem, SignatureReport};
 
 const FORMAT: u32 = 1;

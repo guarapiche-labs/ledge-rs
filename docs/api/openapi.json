@@ -2100,6 +2100,81 @@
         }
       }
     },
+    "/api/v1/repos/{repo}/compare/{spec}/counts": {
+      "get": {
+        "tags": [
+          "history"
+        ],
+        "summary": "How many commits each ref has that the other doesn't, and their merge base (`reader`)",
+        "operationId": "compareCounts",
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "Repository name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "spec",
+            "in": "path",
+            "description": "`<left>...<right>`: two ref expressions",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Where each count stops (default 1000, at most 10000). The merge base\nis found whatever the limit.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Commits only on the left (`ahead`) and only on the right (`behind`), as `git rev-list --left-right --count` counts them",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompareCounts"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidArgument"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "502": {
+            "$ref": "#/components/responses/StorageError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ConcurrentUpdate"
+          }
+        }
+      }
+    },
     "/api/v1/repos/{repo}/fsck": {
       "post": {
         "tags": [
@@ -3558,6 +3633,39 @@
           "sig": {
             "type": "string",
             "description": "base64url, no padding."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CompareCounts": {
+        "type": "object",
+        "description": "How two refs relate.",
+        "required": [
+          "ahead",
+          "behind",
+          "capped"
+        ],
+        "properties": {
+          "ahead": {
+            "type": "integer",
+            "description": "Commits reachable from the left ref and not from the right one.",
+            "minimum": 0
+          },
+          "behind": {
+            "type": "integer",
+            "description": "Commits reachable from the right ref and not from the left one.",
+            "minimum": 0
+          },
+          "capped": {
+            "type": "boolean",
+            "description": "A side has more commits than `limit`: a count equal to the limit\nmeans \"at least\"."
+          },
+          "merge_base": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The best common ancestor; null only if the histories don't meet."
           }
         },
         "additionalProperties": false

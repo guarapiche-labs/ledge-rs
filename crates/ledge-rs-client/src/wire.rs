@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use ledge_rs_core::{
-    Change, Commit, CommitId, Entry, Error, FsckProblem, FsckReport, GcReport, ProblemKind, Result,
-    SignatureProblem, SignatureReport,
+    AheadBehind, Change, Commit, CommitId, Entry, Error, FsckProblem, FsckReport, GcReport,
+    ProblemKind, Result, SignatureProblem, SignatureReport,
 };
 use serde_json::Value;
 
@@ -24,6 +24,33 @@ pub(crate) fn count(v: &Value) -> Result<usize> {
         detail: "missing field count".into(),
     })?;
     Ok(usize::try_from(n).unwrap_or(usize::MAX))
+}
+
+fn usize_field(v: &Value, k: &str) -> Result<usize> {
+    v[k].as_u64()
+        .map(|n| usize::try_from(n).unwrap_or(usize::MAX))
+        .ok_or_else(|| Error::Remote {
+            status: 200,
+            kind: "decode".into(),
+            detail: format!("missing field {k}"),
+        })
+}
+
+/// The answer of `compare/{spec}/counts`.
+pub(crate) fn ahead_behind_from(v: &Value) -> Result<AheadBehind> {
+    Ok(AheadBehind {
+        ahead: usize_field(v, "ahead")?,
+        behind: usize_field(v, "behind")?,
+        capped: v["capped"].as_bool().ok_or_else(|| Error::Remote {
+            status: 200,
+            kind: "decode".into(),
+            detail: "missing field capped".into(),
+        })?,
+        merge_base: match &v["merge_base"] {
+            Value::Null => None,
+            id => Some(parse(id.clone(), "merge_base")?),
+        },
+    })
 }
 
 pub(crate) fn str_field(v: &Value, k: &str) -> Result<String> {

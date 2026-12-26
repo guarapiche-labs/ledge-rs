@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 use bytes::Bytes;
 use ledge_rs_core::{
-    ByteRange, ByteStream, Change, Commit, CommitId, CopyOptions, DataCheck, Entry, Error,
-    FsckOptions, FsckReport, GcOptions, GcReport, Listing, MergeOptions, MergeStrategy,
+    AheadBehind, ByteRange, ByteStream, Change, Commit, CommitId, CopyOptions, DataCheck, Entry,
+    Error, FsckOptions, FsckReport, GcOptions, GcReport, Listing, MergeOptions, MergeStrategy,
     ObjectOptions, Repo, ResetScope, Result, SignatureReport, UploadStream,
 };
 use reqwest::{Method, StatusCode};
@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::{READ_ATTEMPTS, RemoteRepository, byte_stream, etag_is, with_object_headers};
 use crate::http::{problem, transport};
-use crate::wire::{self, change_from, commit_from, count, parse, str_field};
+use crate::wire::{self, ahead_behind_from, change_from, commit_from, count, parse, str_field};
 
 #[async_trait]
 impl Repo for RemoteRepository {
@@ -351,6 +351,13 @@ impl Repo for RemoteRepository {
             .await?;
         v.as_array()
             .map_or_else(|| Ok(Vec::new()), |a| a.iter().map(change_from).collect())
+    }
+
+    async fn ahead_behind(&self, left: &str, right: &str, limit: usize) -> Result<AheadBehind> {
+        let mut url = self.url(&["compare", &format!("{left}...{right}"), "counts"]);
+        url.query_pairs_mut()
+            .append_pair("limit", &limit.to_string());
+        ahead_behind_from(&self.client.json(Method::GET, url, None).await?)
     }
 
     async fn diff(&self, left: &str, right: &str) -> Result<Vec<Change>> {

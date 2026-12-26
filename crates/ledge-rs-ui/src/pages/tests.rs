@@ -374,7 +374,7 @@ async fn diffs_and_queries_are_bounded() {
 }
 
 /// #97 PR 5: the Overview shows how each branch relates to the default
-/// branch: up to date, merged, or ahead/behind (first-parent counts).
+/// branch: up to date, merged, or ahead/behind as git counts them (design 0022).
 #[tokio::test]
 async fn overview_shows_ahead_behind_and_merged() {
     use ledge_rs_core::{Catalog, MergeOptions};
@@ -410,30 +410,38 @@ async fn overview_shows_ahead_behind_and_merged() {
     };
     let heads: Vec<(&str, CommitId)> = heads.iter().map(|(b, id)| (b.as_str(), *id)).collect();
     let rel = relations(&repo, "main", &heads).await.unwrap();
-    assert_eq!(
-        rel["stale"],
-        Relation::Counts {
-            ahead: 0,
-            behind: 1
-        }
-    );
+    let merged = |behind| Relation::Merged {
+        behind,
+        capped: false,
+    };
+    // main has run's commit and the merge commit on top of `stale`
+    assert_eq!(rel["stale"], merged(2));
     assert_eq!(
         rel["feature"],
         Relation::Counts {
             ahead: 1,
-            behind: 1
+            behind: 2,
+            capped: false
         }
     );
-    assert_eq!(rel["run"], Relation::Merged);
+    assert_eq!(rel["run"], merged(1));
     assert_eq!(rel["fresh"], Relation::Same);
 
     let app = crate::router(Arc::new(catalog), "/ui");
     let (status, _, html) = get(&app, "/r/lake").await;
     assert_eq!(status, 200);
-    assert!(html.contains("title=\"1 ahead, 1 behind\""), "{html}");
+    assert!(html.contains("title=\"1 ahead, 2 behind\""), "{html}");
     assert!(html.contains(">merged</span>"));
     assert!(html.contains("up to date"));
     assert!(html.contains("Recent activity on main"));
+
+    // Merging main into the branch: no longer behind, and only the branch's
+    // own commits count (its work and the merge), not main's.
+    repo.merge("main", "feature", &MergeOptions::default())
+        .await
+        .unwrap();
+    let (_, _, html) = get(&app, "/r/lake").await;
+    assert!(html.contains("title=\"2 ahead, 0 behind\""), "{html}");
 }
 
 /// The versions walk: uncommitted changes, edits and the first commit.
