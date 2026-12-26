@@ -41,6 +41,7 @@ pub(crate) mod relation;
 mod reset;
 mod settings;
 mod staging;
+mod turns;
 mod verify;
 pub use fs::{CopyOptions, Listing};
 pub use fsck::{DataCheck, FsckOptions, FsckProblem, FsckReport, ProblemKind};
@@ -108,6 +109,8 @@ struct Inner {
     protection: std::sync::Mutex<Option<(std::time::Instant, Vec<String>)>>,
     /// Merges waiting to be published, per branch (design 0019).
     queues: queue::Queues,
+    /// Turns between processes that merge into the same branch (design 0025).
+    turns: turns::Turns,
 }
 
 const SETTINGS_TTL: std::time::Duration = std::time::Duration::from_secs(10);
@@ -243,6 +246,7 @@ impl Repository {
                 ns,
                 protection: std::sync::Mutex::default(),
                 queues: queue::Queues::default(),
+                turns: turns::Turns::default(),
             }),
             identity,
         }
