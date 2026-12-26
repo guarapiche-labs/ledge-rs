@@ -13,8 +13,8 @@ use super::studio::run_sql;
 use super::versions::{LastChange, Versions, dir_last_changes, file_versions, last_change_html};
 use super::widgets::{query_box, result_panel};
 use super::{
-    Bytes, DIR_PAGE, Entry, Error, HashMap, Html, LAST_CHANGE_DEPTH, Listing, PREVIEW_BYTES, Path,
-    Query, Repo, Response, St, State, Table, Ui, UiResult, VERSION_ROWS, Who, ago, enc, html,
+    Arc, Bytes, DIR_PAGE, Entry, Error, HashMap, Html, LAST_CHANGE_DEPTH, Listing, PREVIEW_BYTES,
+    Path, Query, Repo, Response, St, State, Table, Ui, UiResult, VERSION_ROWS, Who, ago, enc, html,
     short, size, src,
 };
 use super::{Deserialize, IntoResponse, diff, header, sql};
@@ -304,7 +304,7 @@ pub(crate) async fn blob(
     .await?;
     let content = if cfg!(feature = "sql") && format.is_some() {
         let query = user_q.clone().unwrap_or_else(|| sql::default_query(&path));
-        let result = file_query(r.as_ref(), &reference, &path, &entry, &query).await;
+        let result = file_query(Arc::clone(&r), &reference, &path, &entry, &query).await;
         let hint = html! {
             "Read-only SQL. " code { (sql::table_name(&path)) } " is this file; other tables at "
             b.mono { (reference) } " work too. "
@@ -413,7 +413,7 @@ fn versions_panel(
 /// other tables; then the bounded scan of the SQL page is used.
 #[cfg_attr(not(feature = "sql"), allow(clippy::unused_async))]
 async fn file_query(
-    repo: &dyn Repo,
+    repo: Arc<dyn Repo>,
     reference: &str,
     path: &str,
     entry: &Entry,
@@ -429,7 +429,9 @@ async fn file_query(
         let others = refs.iter().any(|t| t.name != own.0 && t.name != path);
         let (tables, truncated) = if others {
             let (mut all, truncated) =
-                match discover_tables(repo, reference, MAX_SQL_TABLES, MAX_SQL_SCANNED).await {
+                match discover_tables(repo.as_ref(), reference, MAX_SQL_TABLES, MAX_SQL_SCANNED)
+                    .await
+                {
                     Ok(t) => t,
                     Err(e) => return Some(Err(sql::SqlError::Storage(e.to_string()))),
                 };

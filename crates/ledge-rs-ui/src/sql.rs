@@ -1,13 +1,22 @@
 //! SQL over tabular files (CSV, TSV, Parquet, JSON lines) with Apache `DataFusion`.
 //!
-//! Files are read from a ref into memory and registered as tables. Queries are
-//! read-only: DDL, DML (including `COPY ... TO`) and other statements are
-//! rejected, referenced tables are extracted from the parsed SQL AST, and
-//! memory is capped.
+//! CSV, TSV and JSON-lines files are read into memory as `MemTable`s; Parquet
+//! files are registered as `ListingTable`s over [`ledge_rs_core::RefStore`] so
+//! `DataFusion` reads only the footer and needed row groups / column chunks
+//! (#51). Queries are read-only: DDL, DML (including `COPY ... TO`) and other
+//! statements are rejected, referenced tables are extracted from the parsed SQL
+//! AST, and both memory and total bytes read per query are capped.
 
+#[cfg(feature = "sql")]
+mod parquet;
+
+#[cfg(feature = "sql")]
+use bytes::Bytes;
 #[cfg(feature = "sql")]
 pub(crate) use ledge_rs_tables::Format;
 pub(crate) use ledge_rs_tables::format_of;
+#[cfg(feature = "sql")]
+pub(crate) use parquet::ParquetContext;
 
 /// The most the UI reads into memory for one request: the tables of a query
 /// together, or both versions of a table being diffed (Gian, 2026-12-23,
@@ -147,6 +156,26 @@ pub(crate) enum Peek {
     NeedTail(u64),
 }
 
+/// One table to register for a query.
+#[cfg(feature = "sql")]
+pub(crate) enum TableInput {
+    /// Bytes already loaded in memory (CSV, TSV, JSON lines, or test fixtures).
+    Memory {
+        name: String,
+        format: Format,
+        bytes: Bytes,
+    },
+    /// A Parquet file read on demand with ranged reads through [`ledge_rs_core::RefStore`].
+    Parquet {
+        name: String,
+        path: String,
+        size: u64,
+        /// `true` when staged/modified on a branch (uses `RefStore::following`);
+        /// `false` when matching the resolved commit (uses pinned `RefStore::at_commit`).
+        uncommitted: bool,
+    },
+}
+
 #[cfg(feature = "sql")]
 pub(crate) use engine::{peek_columns, query, referenced_tables};
 
@@ -174,7 +203,8 @@ mod engine {
 
     use datafusion::error::DataFusionError;
 
-    use super::{Format, Peek, SqlError, Table};
+    use super::parquet::{self, METADATA_SIZE_HINT, ParquetContext, ReadBudget};
+    use super::{Format, Peek, SqlError, Table, TableInput};
 
     type Res<T> = Result<T, SqlError>;
 
@@ -199,7 +229,8 @@ mod engine {
     }
 
     /// Classify a `DataFusion` error by its root cause (errors arrive wrapped
-    /// in context): the query's own mistakes, the memory pool, or the rest.
+    /// in context): the query's own mistakes, the memory pool, storage I/O,
+    /// malformed files, or the rest.
     pub(super) fn df_err(e: &DataFusionError) -> SqlError {
         let msg = e.to_string();
         match e.find_root() {
@@ -208,6 +239,15 @@ mod engine {
             | DataFusionError::SchemaError(..)
             | DataFusionError::NotImplemented(_) => SqlError::Invalid(msg),
             DataFusionError::ResourcesExhausted(_) => SqlError::Memory(msg),
+            DataFusionError::ObjectStore(_) => SqlError::Storage(msg),
+            DataFusionError::ParquetError(pe) => match pe.as_ref() {
+                datafusion::parquet::errors::ParquetError::External(src)
+                    if src.is::<datafusion::object_store::Error>() =>
+                {
+                    SqlError::Storage(msg)
+                }
+                _ => SqlError::Read(msg),
+            },
             _ => SqlError::Execution(msg),
         }
     }
@@ -428,10 +468,13 @@ mod engine {
             .with_memory_limit(512 * 1024 * 1024, 1.0)
             .build_arc()
             .map_err(err)?;
-        Ok(SessionContext::new_with_config_rt(
-            SessionConfig::new().with_information_schema(true),
-            runtime,
-        ))
+        // Keep single-file scans unsplit so `LIMIT` previews read row groups
+        // in order and stop immediately instead of fetching several in parallel.
+        let mut config = SessionConfig::new()
+            .with_information_schema(true)
+            .with_repartition_file_scans(false);
+        config.options_mut().execution.parquet.metadata_size_hint = Some(METADATA_SIZE_HINT);
+        Ok(SessionContext::new_with_config_rt(config, runtime))
     }
 
     fn register(ctx: &SessionContext, name: &str, format: Format, bytes: Bytes) -> Res<()> {
@@ -513,23 +556,33 @@ mod engine {
         Ok(t)
     }
 
-    async fn run(ctx: &SessionContext, sql: &str, limit: usize) -> Res<Table> {
+    async fn run(
+        ctx: &SessionContext,
+        sql: &str,
+        limit: usize,
+        budget: Option<&ReadBudget>,
+    ) -> Res<Table> {
         let _ = parse_read_only(sql)?;
+        let map_err = |e: DataFusionError| {
+            if let Some(b) = budget
+                && b.is_exceeded()
+            {
+                return b.limit_error();
+            }
+            df_err(&e)
+        };
         let opts = datafusion::execution::context::SQLOptions::new()
             .with_allow_ddl(false)
             .with_allow_dml(false)
             .with_allow_statements(false);
-        let df = ctx
-            .sql_with_options(sql, opts)
-            .await
-            .map_err(|e| df_err(&e))?;
+        let df = ctx.sql_with_options(sql, opts).await.map_err(map_err)?;
         let schema: SchemaRef = Arc::new(df.schema().as_arrow().clone());
         let batches = df
             .limit(0, Some(limit + 1))
-            .map_err(|e| df_err(&e))?
+            .map_err(map_err)?
             .collect()
             .await
-            .map_err(|e| df_err(&e))?;
+            .map_err(map_err)?;
         render(&batches, &schema, limit)
     }
 
@@ -596,17 +649,49 @@ mod engine {
         }
     }
 
-    /// Run `sql` over `tables` (name, format, bytes); at most `limit` rows.
+    /// Run `sql` over `tables` (in-memory and/or ranged Parquet); at most `limit` rows.
     pub(crate) async fn query(
-        tables: Vec<(String, Format, Bytes)>,
+        tables: Vec<TableInput>,
+        parquet_ctx: Option<ParquetContext>,
         sql: &str,
         limit: usize,
     ) -> Res<Table> {
         let ctx = context()?;
-        for (name, format, bytes) in tables {
-            register(&ctx, &name, format, bytes)?;
+        let need_live = tables.iter().any(|t| {
+            matches!(
+                t,
+                TableInput::Parquet {
+                    uncommitted: true,
+                    ..
+                }
+            )
+        });
+        let budget = match &parquet_ctx {
+            Some(p) => Some(parquet::register_stores(&ctx, p, need_live)?),
+            None => None,
+        };
+        for table in tables {
+            match table {
+                TableInput::Memory {
+                    name,
+                    format,
+                    bytes,
+                } => register(&ctx, &name, format, bytes)?,
+                TableInput::Parquet {
+                    name,
+                    path,
+                    size,
+                    uncommitted,
+                } => {
+                    let b = budget.as_deref().ok_or_else(|| {
+                        SqlError::Execution("missing ParquetContext for Parquet table".into())
+                    })?;
+                    parquet::register_table(&ctx, &name, &path, size, uncommitted, b, df_err)
+                        .await?;
+                }
+            }
         }
-        run(&ctx, sql, limit).await
+        run(&ctx, sql, limit, budget.as_deref()).await
     }
 }
 
@@ -617,8 +702,20 @@ mod tests {
 
     use super::*;
 
-    fn csv(s: &str) -> (String, Format, Bytes) {
-        ("t".into(), Format::Csv, Bytes::from(s.to_owned()))
+    fn csv(s: &str) -> TableInput {
+        TableInput::Memory {
+            name: "t".into(),
+            format: Format::Csv,
+            bytes: Bytes::from(s.to_owned()),
+        }
+    }
+
+    async fn query_mem(
+        tables: Vec<TableInput>,
+        sql: &str,
+        limit: usize,
+    ) -> Result<Table, SqlError> {
+        query(tables, None, sql, limit).await
     }
 
     /// #194: errors say what kind of problem they are, so the UI can label
@@ -641,16 +738,16 @@ mod tests {
             ("SELECT no_such_fn(id) FROM t", "invalid"), // unknown function
             ("DELETE FROM t", "invalid"),                // not read-only
         ] {
-            let e = query(t(), q, 10).await.unwrap_err();
+            let e = query_mem(t(), q, 10).await.unwrap_err();
             assert_eq!(kind(e.clone()), want, "{q}: {e:?}");
         }
         // a file that isn't what its extension says
-        let bad = vec![(
-            "t".to_owned(),
-            Format::Parquet,
-            Bytes::from_static(b"not parquet"),
-        )];
-        let e = query(bad, "SELECT * FROM t", 10).await.unwrap_err();
+        let bad = vec![TableInput::Memory {
+            name: "t".to_owned(),
+            format: Format::Parquet,
+            bytes: Bytes::from_static(b"not parquet"),
+        }];
+        let e = query_mem(bad, "SELECT * FROM t", 10).await.unwrap_err();
         assert_eq!(kind(e.clone()), "read", "{e:?}");
         // the memory pool, even when the engine wraps the error in context
         let oom = DataFusionError::ResourcesExhausted("pool".into());
@@ -658,6 +755,26 @@ mod tests {
         let wrapped = oom.context("while sorting");
         let e = engine::df_err(&wrapped);
         assert!(e.hint().is_some() && e.label() == "Out of memory", "{e:?}");
+        // Parquet format errors classify as Read, ObjectStore errors as Storage
+        let pq_err = DataFusionError::ParquetError(Box::new(
+            datafusion::parquet::errors::ParquetError::General("bad footer".into()),
+        ));
+        assert_eq!(kind(engine::df_err(&pq_err)), "read");
+        let os_err =
+            DataFusionError::ObjectStore(Box::new(datafusion::object_store::Error::Generic {
+                store: "RefStore",
+                source: "boom".into(),
+            }));
+        assert_eq!(kind(engine::df_err(&os_err)), "storage");
+        let pq_os_err = DataFusionError::ParquetError(Box::new(
+            datafusion::parquet::errors::ParquetError::External(Box::new(
+                datafusion::object_store::Error::Generic {
+                    store: "RefStore",
+                    source: "boom".into(),
+                },
+            )),
+        ));
+        assert_eq!(kind(engine::df_err(&pq_os_err)), "storage");
         // anything else
         let other = DataFusionError::Execution("boom".into());
         assert_eq!(kind(engine::df_err(&other)), "execution");
@@ -665,7 +782,7 @@ mod tests {
 
     #[tokio::test]
     async fn queries_csv_and_quoted_path_names() {
-        let t = query(
+        let t = query_mem(
             vec![csv("id,name\n1,a\n2,b\n3,c\n")],
             "SELECT name FROM t WHERE id > 1 ORDER BY id",
             10,
@@ -677,7 +794,7 @@ mod tests {
         assert!(!t.truncated);
 
         // Column types, for the headers; numbers are right-aligned.
-        let t = query(vec![csv("id,name,score\n1,a,0.5\n")], "SELECT * FROM t", 10)
+        let t = query_mem(vec![csv("id,name,score\n1,a,0.5\n")], "SELECT * FROM t", 10)
             .await
             .unwrap();
         assert_eq!(t.types, ["i64", "str", "f64"]);
@@ -687,12 +804,12 @@ mod tests {
         );
 
         // Quoted exact file paths (containing `/` and `.`) register as bare tables.
-        let t = query(
-            vec![(
-                "sales/2024/Q1.csv".into(),
-                Format::Csv,
-                Bytes::from_static(b"id\n42\n"),
-            )],
+        let t = query_mem(
+            vec![TableInput::Memory {
+                name: "sales/2024/Q1.csv".into(),
+                format: Format::Csv,
+                bytes: Bytes::from_static(b"id\n42\n"),
+            }],
             r#"SELECT id FROM "sales/2024/Q1.csv""#,
             10,
         )
@@ -802,7 +919,7 @@ mod tests {
             "SELECT 1; SELECT 2",
             "EXPLAIN COPY t TO '/tmp/ledge-ui-test.csv'",
         ] {
-            let e = query(vec![csv("id\n1\n")], q, 10).await.unwrap_err();
+            let e = query_mem(vec![csv("id\n1\n")], q, 10).await.unwrap_err();
             assert!(matches!(e, SqlError::Invalid(_)), "{q}: {e:?}");
         }
         assert!(!std::path::Path::new("/tmp/ledge-ui-test.csv").exists());
@@ -814,5 +931,120 @@ mod tests {
         assert_eq!(table_name("2024.csv"), "t2024");
         assert_eq!(format_of("a/b.CSV"), Some(Format::Csv));
         assert_eq!(format_of("a/b.txt"), None);
+    }
+
+    /// #51: a Parquet file larger than the per-query byte budget can still be
+    /// previewed via ranged reads, while a query that scans past the budget is
+    /// refused with `SqlError::Input`.
+    #[tokio::test]
+    async fn ranged_parquet_enforces_byte_budget_without_blocking_previews() {
+        use std::collections::BTreeMap;
+        use std::sync::Arc;
+
+        use datafusion::arrow::array::{Int64Array, RecordBatch, StringArray};
+        use datafusion::arrow::datatypes::{DataType, Field, Schema};
+        use datafusion::object_store::memory::InMemory;
+        use datafusion::parquet::arrow::ArrowWriter;
+        use datafusion::parquet::basic::Compression;
+        use datafusion::parquet::file::properties::WriterProperties;
+        use ledge_rs_core::{Repo, RepoOptions, Repository, TreeConfig};
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int64, false),
+            Field::new("payload", DataType::Utf8, false),
+        ]));
+        let props = WriterProperties::builder()
+            .set_compression(Compression::UNCOMPRESSED)
+            .build();
+        let mut buf = Vec::new();
+        let mut writer = ArrowWriter::try_new(&mut buf, Arc::clone(&schema), Some(props)).unwrap();
+        let mut seed = 0x1234_5678_9abc_def0u64;
+        for g in 0..10usize {
+            let ids: Vec<i64> = (0..100)
+                .map(|r| i64::try_from(g * 100 + r).unwrap())
+                .collect();
+            let payloads: Vec<String> = (0..100)
+                .map(|_| {
+                    (0..512)
+                        .map(|_| {
+                            seed ^= seed << 13;
+                            seed ^= seed >> 7;
+                            seed ^= seed << 17;
+                            (b'a' + (seed % 26) as u8) as char
+                        })
+                        .collect()
+                })
+                .collect();
+            let batch = RecordBatch::try_new(
+                Arc::clone(&schema),
+                vec![
+                    Arc::new(Int64Array::from(ids)),
+                    Arc::new(StringArray::from(payloads)),
+                ],
+            )
+            .unwrap();
+            writer.write(&batch).unwrap();
+            writer.flush().unwrap();
+        }
+        writer.close().unwrap();
+        let file = Bytes::from(buf);
+        let file_size = file.len() as u64;
+        assert!(file_size > 500_000, "got {file_size}");
+
+        let store: Arc<dyn datafusion::object_store::ObjectStore> = Arc::new(InMemory::new());
+        let repo = Arc::new(
+            Repository::create(
+                store,
+                "",
+                "main",
+                TreeConfig::default(),
+                RepoOptions::default(),
+            )
+            .await
+            .unwrap(),
+        );
+        repo.set_protected_branches(vec![]).await.unwrap();
+        repo.put("main", "big.parquet", file).await.unwrap();
+        let commit = repo.commit("main", "seed", BTreeMap::new()).await.unwrap();
+
+        let make_ctx = || ParquetContext {
+            repo: Arc::clone(&repo) as Arc<dyn Repo>,
+            reference: "main".into(),
+            commit,
+            budget: 150 * 1024,
+            limit_label: "150.0 KiB".into(),
+        };
+        let make_table = || {
+            vec![TableInput::Parquet {
+                name: "big".into(),
+                path: "big.parquet".into(),
+                size: file_size,
+                uncommitted: false,
+            }]
+        };
+
+        // Preview of a >500 KiB file succeeds under a 150 KiB read budget.
+        let t = query(
+            make_table(),
+            Some(make_ctx()),
+            "SELECT * FROM big LIMIT 20",
+            100,
+        )
+        .await
+        .unwrap();
+        assert_eq!(t.rows.len(), 20);
+        assert_eq!(t.rows[0][0].as_deref(), Some("0"));
+
+        // Full scan of the wide payload column trips the 150 KiB read budget.
+        let err = query(
+            make_table(),
+            Some(make_ctx()),
+            "SELECT count(DISTINCT payload) FROM big",
+            100,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, SqlError::Input(_)), "{err:?}");
+        assert!(err.message().contains("150.0 KiB"), "{err}");
     }
 }

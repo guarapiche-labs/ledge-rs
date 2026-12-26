@@ -611,15 +611,17 @@ async fn sql_loads_only_ast_referenced_tables_and_handles_collisions() {
     use std::collections::BTreeMap;
 
     let store: Arc<dyn object_store::ObjectStore> = Arc::new(InMemory::new());
-    let repo = Repository::create(
-        store,
-        "",
-        "main",
-        TreeConfig::default(),
-        RepoOptions::default(),
-    )
-    .await
-    .unwrap();
+    let repo: Arc<Repository> = Arc::new(
+        Repository::create(
+            store,
+            "",
+            "main",
+            TreeConfig::default(),
+            RepoOptions::default(),
+        )
+        .await
+        .unwrap(),
+    );
     repo.set_protected_branches(vec![]).await.unwrap();
 
     // Populate trap tables whose names appear inside SQL syntax (`t`, `select`, `orders`)
@@ -640,14 +642,18 @@ async fn sql_loads_only_ast_referenced_tables_and_handles_collisions() {
         .unwrap()
         .to_string();
 
-    let (tables, truncated) = discover_tables(&repo, &head, 100, 100).await.unwrap();
+    let (tables, truncated) = discover_tables(repo.as_ref(), &head, 100, 100)
+        .await
+        .unwrap();
     assert!(!truncated);
     assert_eq!(tables.len(), 6);
+
+    let r: Arc<dyn Repo> = repo.clone();
 
     // 1. Only `orders_2025.csv` is fetched (1 data GET = 5 bytes), never `t.csv`, `select.csv`, or `orders.csv`.
     let before = repo.store().stats();
     let (res, loaded) = run_sql(
-        &repo,
+        r.clone(),
         &head,
         &tables,
         false,
@@ -666,7 +672,7 @@ async fn sql_loads_only_ast_referenced_tables_and_handles_collisions() {
     // 2. CTE alias `t` does NOT trigger loading `t.csv`.
     let before = repo.store().stats();
     let (res, loaded) = run_sql(
-        &repo,
+        r.clone(),
         "main",
         &tables,
         false,
@@ -678,7 +684,7 @@ async fn sql_loads_only_ast_referenced_tables_and_handles_collisions() {
     assert_eq!((repo.store().stats() - before).bytes_read, 0);
 
     // 3. Unquoted collided name `a_b_c` errors explicitly; quoted exact path succeeds.
-    let (err_res, _) = run_sql(&repo, "main", &tables, false, "SELECT src FROM a_b_c").await;
+    let (err_res, _) = run_sql(r.clone(), "main", &tables, false, "SELECT src FROM a_b_c").await;
     let err = err_res.unwrap().unwrap_err();
     assert!(matches!(err, crate::sql::SqlError::Input(_)), "{err:?}");
     let msg = err.message();
@@ -690,7 +696,7 @@ async fn sql_loads_only_ast_referenced_tables_and_handles_collisions() {
     );
 
     let (ok_res, loaded) = run_sql(
-        &repo,
+        r.clone(),
         "main",
         &tables,
         false,
@@ -701,11 +707,11 @@ async fn sql_loads_only_ast_referenced_tables_and_handles_collisions() {
     assert_eq!(loaded, vec!["a_b/c.csv"]);
 
     // 4. Bounded catalog scan truncates cleanly, and unindexed files remain queryable via quoted path.
-    let (small_catalog, trunc) = discover_tables(&repo, "main", 2, 10).await.unwrap();
+    let (small_catalog, trunc) = discover_tables(repo.as_ref(), "main", 2, 10).await.unwrap();
     assert!(trunc);
     assert_eq!(small_catalog.len(), 2);
     let (ok_unindexed, loaded) = run_sql(
-        &repo,
+        r,
         "main",
         &small_catalog,
         true,
@@ -714,6 +720,234 @@ async fn sql_loads_only_ast_referenced_tables_and_handles_collisions() {
     .await;
     assert_eq!(ok_unindexed.unwrap().unwrap().rows, [[Some("42".into())]]);
     assert_eq!(loaded, vec!["orders_2025.csv"]);
+}
+
+/// Build an uncompressed multi-row-group Parquet file (`groups` × `rows_per_group` rows)
+/// with monotonically increasing `id` and wide pseudo-random `payload` so row-group
+/// pruning and ranged reads show up clearly in storage byte counters.
+#[cfg(feature = "sql")]
+fn multi_row_group_parquet(groups: usize, rows_per_group: usize, payload_len: usize) -> Bytes {
+    use datafusion::arrow::array::{Int64Array, RecordBatch, StringArray};
+    use datafusion::arrow::datatypes::{DataType, Field, Schema};
+    use datafusion::parquet::arrow::ArrowWriter;
+    use datafusion::parquet::basic::Compression;
+    use datafusion::parquet::file::properties::WriterProperties;
+
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Int64, false),
+        Field::new("payload", DataType::Utf8, false),
+    ]));
+    let props = WriterProperties::builder()
+        .set_compression(Compression::UNCOMPRESSED)
+        .build();
+    let mut buf = Vec::new();
+    let mut writer = ArrowWriter::try_new(&mut buf, Arc::clone(&schema), Some(props)).unwrap();
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    for g in 0..groups {
+        let mut ids = Vec::with_capacity(rows_per_group);
+        let mut payloads = Vec::with_capacity(rows_per_group);
+        for r in 0..rows_per_group {
+            let id = i64::try_from(g * rows_per_group + r).unwrap();
+            ids.push(id);
+            let mut s = String::with_capacity(payload_len);
+            for _ in 0..payload_len {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                s.push((b'a' + (seed % 26) as u8) as char);
+            }
+            payloads.push(s);
+        }
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![
+                Arc::new(Int64Array::from(ids)),
+                Arc::new(StringArray::from(payloads)),
+            ],
+        )
+        .unwrap();
+        writer.write(&batch).unwrap();
+        writer.flush().unwrap();
+    }
+    writer.close().unwrap();
+    Bytes::from(buf)
+}
+
+/// #51: UI SQL registers Parquet files over `RefStore` so previews and
+/// selective queries use ranged reads instead of loading whole files.
+#[cfg(feature = "sql")]
+#[tokio::test]
+async fn parquet_queries_use_ranged_reads_not_whole_file_loads() {
+    use ledge_rs_core::Catalog;
+    use object_store::memory::InMemory;
+    use std::collections::BTreeMap;
+
+    let store: Arc<dyn object_store::ObjectStore> = Arc::new(InMemory::new());
+    let catalog = Arc::new(Catalog::new(store, ""));
+    let repo = Arc::new(catalog.create("lake", "main").await.unwrap());
+    repo.set_protected_branches(vec![]).await.unwrap();
+
+    // 12 row groups × 200 rows × 512-byte payload ≈ 1.3 MiB Parquet file.
+    let big_pq = multi_row_group_parquet(12, 200, 512);
+    let big_size = big_pq.len() as u64;
+    assert!(
+        big_size > 1_000_000,
+        "expected >1 MiB fixture, got {big_size}"
+    );
+
+    repo.put("main", "events/big.parquet", big_pq)
+        .await
+        .unwrap();
+    let head = repo
+        .commit("main", "seed parquet", BTreeMap::new())
+        .await
+        .unwrap()
+        .to_string();
+    let (tables, _) = discover_tables(repo.as_ref(), "main", 100, 100)
+        .await
+        .unwrap();
+
+    // 1. `LIMIT 20` preview reads only the footer and first row group, far less than the whole file.
+    let before = repo.store().stats();
+    let (res, loaded) = run_sql(
+        Arc::clone(&repo) as Arc<dyn Repo>,
+        &head,
+        &tables,
+        false,
+        "SELECT id, payload FROM events_big LIMIT 20",
+    )
+    .await;
+    let delta = repo.store().stats() - before;
+    let table = res.unwrap().unwrap();
+    assert_eq!(table.rows.len(), 20);
+    assert_eq!(table.rows[0][0].as_deref(), Some("0"));
+    assert_eq!(table.rows[19][0].as_deref(), Some("19"));
+    assert_eq!(loaded, vec!["events/big.parquet"]);
+    assert!(
+        delta.bytes_read < big_size / 3,
+        "LIMIT 20 read {} bytes of a {big_size}-byte Parquet file",
+        delta.bytes_read
+    );
+
+    // 2. Predicate pushdown + column projection reads only the matching row group's `id` column.
+    let before = repo.store().stats();
+    let (res, _) = run_sql(
+        Arc::clone(&repo) as Arc<dyn Repo>,
+        &head,
+        &tables,
+        false,
+        "SELECT id FROM events_big WHERE id = 2250",
+    )
+    .await;
+    let delta = repo.store().stats() - before;
+    assert_eq!(res.unwrap().unwrap().rows, [[Some("2250".into())]]);
+    assert!(
+        delta.bytes_read < big_size / 4,
+        "pruned projection read {} bytes of a {big_size}-byte Parquet file",
+        delta.bytes_read
+    );
+
+    // 3. File-view HTTP handler (`/blob`) previews the Parquet file via ranged reads.
+    let app = crate::router(Arc::clone(&catalog) as Arc<dyn crate::RepoSource>, "/ui");
+    let before = repo.store().stats();
+    let (status, _, html) = get(&app, "/r/lake/blob?ref=main&path=events/big.parquet").await;
+    let delta = repo.store().stats() - before;
+    assert_eq!(status, 200);
+    assert!(html.contains("SELECT * FROM events_big LIMIT 20</textarea>"));
+    assert!(html.contains("<td class=\"num\">19</td>"), "{html}");
+    assert!(
+        delta.bytes_read < big_size / 3,
+        "/blob read {} bytes of a {big_size}-byte Parquet file",
+        delta.bytes_read
+    );
+}
+
+/// #51: `.pq` and special URL paths, CSV+Parquet joins, uncommitted staged
+/// Parquet files (new and modified), and corrupt/empty Parquet error classification.
+#[cfg(feature = "sql")]
+#[tokio::test]
+async fn parquet_special_paths_joins_staged_and_errors() {
+    use ledge_rs_core::Catalog;
+    use object_store::memory::InMemory;
+    use std::collections::BTreeMap;
+
+    let store: Arc<dyn object_store::ObjectStore> = Arc::new(InMemory::new());
+    let catalog = Arc::new(Catalog::new(store, ""));
+    let repo = Arc::new(catalog.create("lake", "main").await.unwrap());
+    repo.set_protected_branches(vec![]).await.unwrap();
+
+    let pq_path = "sales/my report #1 (100%).pq";
+    for (path, body) in [
+        (pq_path, multi_row_group_parquet(1, 3, 16)),
+        ("lookup.csv", Bytes::from("id,label\n0,zero\n2,two\n")),
+        ("bad.parquet", Bytes::from_static(b"not parquet")),
+        ("empty.parquet", Bytes::new()),
+    ] {
+        repo.put("main", path, body).await.unwrap();
+    }
+    let head = repo
+        .commit("main", "seed", BTreeMap::new())
+        .await
+        .unwrap()
+        .to_string();
+
+    let draft = multi_row_group_parquet(1, 2, 16);
+    repo.put("main", "staged/draft.parquet", draft)
+        .await
+        .unwrap();
+    let (tables, _) = discover_tables(repo.as_ref(), "main", 100, 100)
+        .await
+        .unwrap();
+    let r: Arc<dyn Repo> = repo.clone();
+
+    // `.pq` extension + special URL characters via quoted exact path, and CSV+Parquet join.
+    let join_q = format!(
+        r#"SELECT p.id, l.label FROM "{pq_path}" p JOIN lookup l ON p.id = l.id ORDER BY p.id"#
+    );
+    let (res, loaded) = run_sql(r.clone(), "main", &tables, false, &join_q).await;
+    assert_eq!(
+        res.unwrap().unwrap().rows,
+        [
+            [Some("0".into()), Some("zero".into())],
+            [Some("2".into()), Some("two".into())],
+        ]
+    );
+    assert_eq!(loaded, vec![pq_path, "lookup.csv"]);
+
+    // Newly staged uncommitted Parquet file on a branch is queryable.
+    let (res, loaded) = run_sql(
+        r.clone(),
+        "main",
+        &tables,
+        false,
+        "SELECT count(*) AS n FROM staged_draft",
+    )
+    .await;
+    assert_eq!(res.unwrap().unwrap().rows, [[Some("2".into())]]);
+    assert_eq!(loaded, vec!["staged/draft.parquet"]);
+
+    // Modified staged Parquet file is seen on `"main"` while `&head` stays pinned to 3 rows.
+    repo.put("main", pq_path, multi_row_group_parquet(1, 5, 16))
+        .await
+        .unwrap();
+    let (updated, _) = discover_tables(repo.as_ref(), "main", 100, 100)
+        .await
+        .unwrap();
+    let count_q = format!(r#"SELECT count(*) AS n FROM "{pq_path}""#);
+    let (res_staged, _) = run_sql(r.clone(), "main", &updated, false, &count_q).await;
+    assert_eq!(res_staged.unwrap().unwrap().rows, [[Some("5".into())]]);
+    let (res_pinned, _) = run_sql(r.clone(), &head, &tables, false, &count_q).await;
+    assert_eq!(res_pinned.unwrap().unwrap().rows, [[Some("3".into())]]);
+
+    // Corrupt and 0-byte Parquet files classify as `SqlError::Read`.
+    for q in ["SELECT * FROM bad", "SELECT * FROM empty"] {
+        let err = run_sql(r.clone(), "main", &tables, false, q)
+            .await
+            .0
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(err, crate::sql::SqlError::Read(_)), "{q}: {err:?}");
+    }
 }
 
 /// #287: the repository list is paged by name, so a page costs a bounded
