@@ -116,6 +116,7 @@ fn table() -> Vec<(Method, &'static str, String, Option<Value>, Need)> {
         (Method::GET, "/repos/{repo}/refs/{reference}/stat/{*path}", r("/refs/dev/stat/x"), None, R(Reader)),
         (Method::GET, "/repos/{repo}/commits/{id}", r("/commits/main"), None, R(Reader)),
         (Method::GET, "/repos/{repo}/compare/{spec}", r("/compare/main...dev"), None, R(Reader)),
+        (Method::GET, "/repos/{repo}/compare/{spec}/counts", r("/compare/main...dev/counts"), None, R(Reader)),
         (Method::POST, "/repos/{repo}/uploads", r("/uploads"), None, R(Writer)),
         (Method::POST, "/repos/{repo}/gc", r("/gc"), Some(json!({})), R(Admin)),
         (Method::POST, "/repos/{repo}/fsck", r("/fsck"), Some(json!({})), R(Admin)),

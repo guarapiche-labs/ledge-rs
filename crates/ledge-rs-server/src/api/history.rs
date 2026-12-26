@@ -253,11 +253,58 @@ pub(crate) async fn compare(
     Path((repo, spec)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
     need(&s, &p, &repo, Role::Reader).await?;
-    let (base, head) = spec
-        .split_once("...")
-        .ok_or_else(|| ApiError::invalid("compare spec must be <base>...<head>"))?;
+    let (base, head) = split_spec(&spec)?;
     let changes = s.catalog.get(&repo).await?.diff(base, head).await?;
     Ok(Json(json!(
         changes.iter().map(change_json).collect::<Vec<_>>()
     )))
+}
+
+/// Commits counted per side by `compare/{spec}/counts`, by default and at most.
+const COUNTS_DEFAULT: usize = 1000;
+const COUNTS_MAX: usize = 10_000;
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct CountsQuery {
+    /// Where each count stops (default 1000, at most 10000). The merge base
+    /// is found whatever the limit.
+    limit: Option<usize>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/repos/{repo}/compare/{spec}/counts",
+    tag = "history",
+    operation_id = "compare_counts",
+    summary = "How many commits each ref has that the other doesn't, and their merge base (`reader`)",
+    params(("repo" = String, Path, description = "Repository name"), ("spec" = String, Path, description = "`<left>...<right>`: two ref expressions"), CountsQuery),
+    responses((status = 200, description = "Commits only on the left (`ahead`) and only on the right (`behind`), as `git rev-list --left-right --count` counts them", body = crate::openapi::CompareCounts))
+)]
+pub(crate) async fn compare_counts(
+    State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
+    Path((repo, spec)): Path<(String, String)>,
+    Query(q): Query<CountsQuery>,
+) -> ApiResult<Json<Value>> {
+    need(&s, &p, &repo, Role::Reader).await?;
+    let (left, right) = split_spec(&spec)?;
+    let limit = q.limit.unwrap_or(COUNTS_DEFAULT).min(COUNTS_MAX);
+    let c = s
+        .catalog
+        .get(&repo)
+        .await?
+        .ahead_behind(left, right, limit)
+        .await?;
+    Ok(Json(json!({
+        "ahead": c.ahead,
+        "behind": c.behind,
+        "capped": c.capped,
+        "merge_base": c.merge_base.map(|id| id.to_string()),
+    })))
+}
+
+fn split_spec(spec: &str) -> ApiResult<(&str, &str)> {
+    spec.split_once("...")
+        .ok_or_else(|| ApiError::invalid("compare spec must be <base>...<head>"))
 }

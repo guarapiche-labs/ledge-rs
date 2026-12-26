@@ -98,6 +98,22 @@ impl Repository {
         self.merge_base_with(a, b, &PendingCommits::new()).await
     }
 
+    /// How many commits `left` and `right` each have that the other doesn't,
+    /// and their merge base: see [`Repo::ahead_behind`](crate::Repo::ahead_behind).
+    pub async fn ahead_behind(
+        &self,
+        left: &str,
+        right: &str,
+        limit: usize,
+    ) -> Result<super::AheadBehind> {
+        let (l, r) = (self.resolve(left).await?, self.resolve(right).await?);
+        super::relation::ahead_behind(l, r, limit, |id| async move {
+            let c = self.commit_info(id).await?;
+            Ok((c.generation, c.parents))
+        })
+        .await
+    }
+
     /// [`merge_base`](Self::merge_base), also over commits a batch built and
     /// hasn't stored yet (design 0019). They are never put in the shared
     /// cache: it is bounded, and may refuse or evict any entry.

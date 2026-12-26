@@ -1,16 +1,21 @@
 //! A repository's Overview: branches and how each relates to the default branch
 //! (ahead, behind, merged), and recent activity.
 
+use futures::{StreamExt, TryStreamExt};
+
 use super::layout::{Nav, Page};
+use super::widgets::at_limit;
 use super::{
     Commit, CommitId, Error, Extension, HashMap, Html, Path, Repo, St, State, Ui, UiResult, Who,
     ago, author, enc, glob, html, short, src,
 };
 
-/// How far a branch's ancestry is searched against the default branch.
-const RELATION_DEPTH: usize = 200;
+/// Where each count stops; a side with more shows `1000+`.
+const RELATION_LIMIT: usize = 1000;
 /// Branches whose ahead/behind counts the Overview computes.
 const RELATION_BRANCHES: usize = 50;
+/// Branches compared at once.
+const RELATION_CONCURRENCY: usize = 8;
 /// Commits listed under "Recent activity".
 const RECENT: usize = 8;
 
@@ -19,94 +24,73 @@ const RECENT: usize = 8;
 pub(super) enum Relation {
     /// At the same commit.
     Same,
-    /// Its head is in the default branch's history through a merge.
-    Merged,
-    /// First-parent commits only on the branch, and only on the default branch.
-    Counts { ahead: usize, behind: usize },
-    /// No common commit within [`RELATION_DEPTH`].
-    Unknown,
+    /// The default branch has everything the branch has, and this many
+    /// commits more.
+    Merged { behind: usize, capped: bool },
+    /// Commits only on the branch, and only on the default branch. With
+    /// `capped`, a count at [`RELATION_LIMIT`] means "at least".
+    Counts {
+        ahead: usize,
+        behind: usize,
+        capped: bool,
+    },
+    /// No common history.
+    Unrelated,
 }
 
-/// Ahead/behind the default branch for each `(branch, head)`: the default
-/// branch's first-parent chain and its full history (both bounded), then a
-/// first-parent walk from each head until it meets that chain.
+/// Ahead/behind the default branch for each `(branch, head)`, as git counts
+/// them (design 0022), for the first [`RELATION_BRANCHES`].
 pub(super) async fn relations(
     repo: &dyn Repo,
     default: &str,
     heads: &[(&str, CommitId)],
 ) -> ledge_rs_core::Result<HashMap<String, Relation>> {
-    let chain = repo.log(default, RELATION_DEPTH).await?;
-    let Some(main_head) = chain.first().map(|(id, _)| *id) else {
-        return Ok(HashMap::new());
-    };
-    let pos: HashMap<CommitId, usize> = chain
+    let main = repo.resolve(default).await?.to_string();
+    let main = main.as_str();
+    let heads: Vec<(String, CommitId)> = heads
         .iter()
-        .enumerate()
-        .map(|(i, (id, _))| (*id, i))
+        .take(RELATION_BRANCHES)
+        .map(|(name, head)| ((*name).to_owned(), *head))
         .collect();
-    let mut known: HashMap<CommitId, Commit> = chain.into_iter().collect();
-    // Every ancestor of the default branch, through merges too (bounded).
-    let mut history = std::collections::HashSet::new();
-    let mut queue = std::collections::VecDeque::from([main_head]);
-    while let Some(id) = queue.pop_front() {
-        if history.len() >= 4 * RELATION_DEPTH || !history.insert(id) {
-            continue;
-        }
-        queue.extend(parents(repo, &mut known, id).await?);
-    }
-    let mut out = HashMap::new();
-    for (b, head) in heads.iter().take(RELATION_BRANCHES) {
-        let rel = if *head == main_head {
-            Relation::Same
-        } else if let Some(&behind) = pos.get(head) {
-            Relation::Counts { ahead: 0, behind }
-        } else if history.contains(head) {
-            Relation::Merged
-        } else {
-            let (mut id, mut ahead) = (*head, 0);
-            loop {
-                if let Some(&behind) = pos.get(&id) {
-                    break Relation::Counts { ahead, behind };
-                }
-                if ahead >= RELATION_DEPTH {
-                    break Relation::Unknown;
-                }
-                match parents(repo, &mut known, id).await?.first() {
-                    Some(p) => {
-                        id = *p;
-                        ahead += 1;
-                    }
-                    None => break Relation::Unknown,
-                }
+    futures::stream::iter(heads)
+        .map(|(name, head)| async move {
+            let head = head.to_string();
+            if head == main {
+                return Ok((name, Relation::Same));
             }
-        };
-        out.insert((*b).to_owned(), rel);
-    }
-    Ok(out)
-}
-
-/// A commit's parents, read once per page.
-async fn parents(
-    repo: &dyn Repo,
-    known: &mut HashMap<CommitId, Commit>,
-    id: CommitId,
-) -> ledge_rs_core::Result<Vec<CommitId>> {
-    if let std::collections::hash_map::Entry::Vacant(e) = known.entry(id) {
-        e.insert(repo.commit_info(id).await?);
-    }
-    Ok(known[&id].parents.clone())
+            let c = repo.ahead_behind(&head, main, RELATION_LIMIT).await?;
+            let relation = if c.ahead == 0 {
+                Relation::Merged {
+                    behind: c.behind,
+                    capped: c.capped,
+                }
+            } else if c.capped || c.merge_base.is_some() {
+                Relation::Counts {
+                    ahead: c.ahead,
+                    behind: c.behind,
+                    capped: c.capped,
+                }
+            } else {
+                Relation::Unrelated
+            };
+            Ok((name, relation))
+        })
+        .buffer_unordered(RELATION_CONCURRENCY)
+        .try_collect()
+        .await
 }
 
 fn relation_html(r: Option<&Relation>) -> Html {
+    let n = |count, capped| at_limit(count, capped, RELATION_LIMIT);
     html! {
         @match r {
             Some(Relation::Same) => span.faint { "up to date" },
-            Some(Relation::Merged) => span.chip.plain { "merged" },
-            Some(Relation::Counts { ahead, behind }) => span.mono title={ (ahead) " ahead, " (behind) " behind" } {
-                span.plus[*ahead > 0].faint[*ahead == 0] { (ahead) " ↑" } " "
-                span.muted[*behind > 0].faint[*behind == 0] { (behind) " ↓" }
+            Some(Relation::Merged { behind, capped }) => span.chip.plain title={ "nothing left to merge; " (n(*behind, *capped)) " behind" } { "merged" },
+            Some(Relation::Counts { ahead, behind, capped }) => span.mono title={ (n(*ahead, *capped)) " ahead, " (n(*behind, *capped)) " behind" } {
+                span.plus { (n(*ahead, *capped)) " ↑" } " "
+                span.muted[*behind > 0].faint[*behind == 0] { (n(*behind, *capped)) " ↓" }
             },
-            Some(Relation::Unknown) => span.faint title={ "no common commit in the last " (RELATION_DEPTH) } { "—" },
+            Some(Relation::Unrelated) => span.faint title="no common history" { "—" },
             None => {},
         }
     }

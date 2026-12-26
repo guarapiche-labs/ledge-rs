@@ -12,9 +12,9 @@ use base64::Engine;
 use ledge_rs_server::access::Binding;
 use ledge_rs_server::identity::{AuthMode, Authenticator};
 use ledge_rs_server::openapi::{
-    AuditLogPage, BranchInfo, Change, Commit, Count, FsckReport, GcReport, LogPage, NamedRef,
-    NewKey, PathEntry, PrincipalInfo, Problem, RepoInfo, ResetResult, ResolvedRef, Settings,
-    SignatureReport, SigningKeys, TreePage, Uploaded, Whoami,
+    AuditLogPage, BranchInfo, Change, Commit, CompareCounts, Count, FsckReport, GcReport, LogPage,
+    NamedRef, NewKey, PathEntry, PrincipalInfo, Problem, RepoInfo, ResetResult, ResolvedRef,
+    Settings, SignatureReport, SigningKeys, TreePage, Uploaded, Whoami,
 };
 use ledge_rs_server::principals::PrincipalStore;
 use ledge_rs_server::{AppState, Catalog, router};
@@ -300,6 +300,14 @@ async fn responses_match_the_documented_types() {
         )
         .await;
     let _: Vec<Change> = s.call(M::GET, "/repos/docs/compare/v1...dev~2", None).await;
+    let counts: CompareCounts = s
+        .call(
+            M::GET,
+            "/repos/docs/compare/dev...dev~2/counts?limit=1",
+            None,
+        )
+        .await;
+    assert!(counts.capped && counts.merge_base.is_some(), "{counts:?}");
     let _: ResetResult = s
         .call(M::POST, "/repos/docs/branches/dev/reset", Some(json!({})))
         .await;

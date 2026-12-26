@@ -280,6 +280,76 @@ async fn compare_is_a_split_view_with_collapsible_diffs() {
     assert!(html.contains("/compare?base=run-2&amp;head=main"), "swap");
 }
 
+/// #47: Compare shows what the head changed since the merge base. What only
+/// the base changed since then isn't shown as undone, unless asked for.
+#[tokio::test]
+async fn compare_is_three_dot_unless_asked() {
+    use ledge_rs_core::{Catalog, MergeOptions};
+    let catalog = Catalog::new(Arc::new(object_store::memory::InMemory::new()), "");
+    let r = catalog.create("lake", "main").await.unwrap();
+    r.set_protected_branches(vec![]).await.unwrap();
+    let write = |branch: &'static str, path: &'static str| {
+        let r = r.clone();
+        async move {
+            r.put(branch, path, Bytes::from(path)).await.unwrap();
+            r.commit(
+                branch,
+                &format!("add {path}"),
+                std::collections::BTreeMap::new(),
+            )
+            .await
+            .unwrap();
+        }
+    };
+    write("main", "base.txt").await;
+    let left = r.resolve("main").await.unwrap().to_string();
+    r.create_branch("feature", "main").await.unwrap();
+    write("feature", "mine.txt").await;
+    write("main", "theirs.txt").await;
+    write("main", "theirs2.txt").await;
+    let app = crate::router(Arc::new(catalog), "/ui");
+
+    let url = "/r/lake/compare?base=main&head=feature";
+    let (_, _, html) = get(&app, url).await;
+    assert!(
+        html.contains("id=\"mine.txt\"") && !html.contains("theirs"),
+        "{html}"
+    );
+    assert!(html.contains("<b>1</b> commit ahead, 2 behind"), "{html}");
+    assert!(
+        html.contains(&format!("/commit/{left}\"")),
+        "the merge base"
+    );
+    assert!(html.contains("head=feature&amp;mode=two-dot"), "the toggle");
+
+    let (_, _, html) = get(&app, &format!("{url}&mode=two-dot")).await;
+    assert!(html.contains("id=\"mine.txt\"") && html.contains("id=\"theirs.txt\""));
+    assert!(
+        html.contains("name=\"mode\" value=\"two-dot\""),
+        "kept by the form"
+    );
+    assert!(
+        html.contains("base=feature&amp;head=main&amp;mode=two-dot"),
+        "and by Swap"
+    );
+
+    // main merged back into the branch: still only the branch's own work.
+    r.merge("main", "feature", &MergeOptions::default())
+        .await
+        .unwrap();
+    let (_, _, html) = get(&app, url).await;
+    assert!(
+        html.contains("id=\"mine.txt\"") && !html.contains("theirs"),
+        "{html}"
+    );
+    assert!(html.contains("<b>2</b> commits ahead, 0 behind"), "{html}");
+    assert!(html.contains("add mine.txt") && !html.contains("add base.txt"));
+
+    // Nothing new on the head.
+    let (_, _, html) = get(&app, "/r/lake/compare?base=feature&head=main").await;
+    assert!(html.contains("No changes.") && html.contains("<b>0</b> commits ahead"));
+}
+
 /// Lines from a small alphabet in random order: Myers' worst case, where
 /// an unbounded line diff takes seconds (#282).
 fn churn(lines: usize, seed: u64) -> String {
@@ -374,7 +444,7 @@ async fn diffs_and_queries_are_bounded() {
 }
 
 /// #97 PR 5: the Overview shows how each branch relates to the default
-/// branch: up to date, merged, or ahead/behind (first-parent counts).
+/// branch: up to date, merged, or ahead/behind as git counts them (design 0022).
 #[tokio::test]
 async fn overview_shows_ahead_behind_and_merged() {
     use ledge_rs_core::{Catalog, MergeOptions};
@@ -410,30 +480,38 @@ async fn overview_shows_ahead_behind_and_merged() {
     };
     let heads: Vec<(&str, CommitId)> = heads.iter().map(|(b, id)| (b.as_str(), *id)).collect();
     let rel = relations(&repo, "main", &heads).await.unwrap();
-    assert_eq!(
-        rel["stale"],
-        Relation::Counts {
-            ahead: 0,
-            behind: 1
-        }
-    );
+    let merged = |behind| Relation::Merged {
+        behind,
+        capped: false,
+    };
+    // main has run's commit and the merge commit on top of `stale`
+    assert_eq!(rel["stale"], merged(2));
     assert_eq!(
         rel["feature"],
         Relation::Counts {
             ahead: 1,
-            behind: 1
+            behind: 2,
+            capped: false
         }
     );
-    assert_eq!(rel["run"], Relation::Merged);
+    assert_eq!(rel["run"], merged(1));
     assert_eq!(rel["fresh"], Relation::Same);
 
     let app = crate::router(Arc::new(catalog), "/ui");
     let (status, _, html) = get(&app, "/r/lake").await;
     assert_eq!(status, 200);
-    assert!(html.contains("title=\"1 ahead, 1 behind\""), "{html}");
+    assert!(html.contains("title=\"1 ahead, 2 behind\""), "{html}");
     assert!(html.contains(">merged</span>"));
     assert!(html.contains("up to date"));
     assert!(html.contains("Recent activity on main"));
+
+    // Merging main into the branch: no longer behind, and only the branch's
+    // own commits count (its work and the merge), not main's.
+    repo.merge("main", "feature", &MergeOptions::default())
+        .await
+        .unwrap();
+    let (_, _, html) = get(&app, "/r/lake").await;
+    assert!(html.contains("title=\"2 ahead, 0 behind\""), "{html}");
 }
 
 /// The versions walk: uncommitted changes, edits and the first commit.
