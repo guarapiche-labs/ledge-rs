@@ -429,3 +429,57 @@ async fn copy_from_collected_commit_fails() {
     );
     assert_eq!(r.uncommitted("main").await.unwrap().len(), 0);
 }
+
+/// #394: a directory moved or copied into its parent, with a directory of
+/// the same name inside it: some sources are also destinations.
+#[tokio::test]
+async fn a_directory_moves_into_its_parent_over_its_own_paths() {
+    let files = ["a/b/x", "a/b/b/x", "a/b/b/b/x", "a/b/y"];
+    let after = |r: Repository| async move {
+        let mut out = BTreeMap::new();
+        for (p, _) in r.list("main", "").await.unwrap() {
+            let body = r.get("main", &p).await.unwrap().unwrap();
+            out.insert(p, String::from_utf8(body.to_vec()).unwrap());
+        }
+        out
+    };
+    let want = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(p, v)| ((*p).to_owned(), (*v).to_owned()))
+            .collect()
+    };
+    for committed in [false, true] {
+        for moving in [false, true] {
+            let r = repo_with(TreeConfig::default()).await;
+            for p in files {
+                r.put("main", p, Bytes::from(p)).await.unwrap();
+            }
+            if committed {
+                r.commit("main", "files", BTreeMap::new()).await.unwrap();
+            }
+            let n = if moving {
+                r.rename("main", "a/b/", "a/", true).await
+            } else {
+                let opts = CopyOptions {
+                    recursive: true,
+                    ..CopyOptions::default()
+                };
+                r.copy("main", "a/b/", "a/", &opts).await
+            };
+            assert_eq!(n.unwrap(), 4, "moving {moving}, committed {committed}");
+            let moved = [
+                ("a/x", "a/b/x"),
+                ("a/b/x", "a/b/b/x"),
+                ("a/b/b/x", "a/b/b/b/x"),
+                ("a/y", "a/b/y"),
+            ];
+            let mut expected = want(&moved);
+            if !moving {
+                // The copy keeps the sources it didn't overwrite.
+                expected.extend(want(&[("a/b/b/b/x", "a/b/b/b/x"), ("a/b/y", "a/b/y")]));
+            }
+            assert_eq!(after(r).await, expected, "moving {moving}");
+        }
+    }
+}
