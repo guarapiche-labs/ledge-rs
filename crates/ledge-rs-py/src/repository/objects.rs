@@ -9,6 +9,8 @@ use pyo3::types::{PyBytes, PyDict, PyList};
 use super::Repository;
 use crate::content::{self, Content};
 use crate::errors::to_py;
+use crate::records::ObjectStat;
+use crate::stream_upload::{self, ObjectWriter};
 use crate::{block, runtime};
 
 #[pymethods]
@@ -35,25 +37,49 @@ impl Repository {
         self.put_content(py, branch, path, content::content(py, path, data)?, &opts)
     }
 
-    /// Metadata of `path` on `reference` as a dict, or `None`.
-    fn stat<'py>(
+    /// Stream a local file (`str` or `os.PathLike`) or readable binary
+    /// file-like object to `path` on `branch` in constant memory (uncommitted
+    /// until `commit`).
+    #[pyo3(signature = (branch, path, source, *, content_type = None, metadata = None))]
+    fn put_file(
         &self,
-        py: Python<'py>,
-        reference: &str,
+        py: Python<'_>,
+        branch: &str,
         path: &str,
-    ) -> PyResult<Option<Bound<'py, PyDict>>> {
+        source: &Bound<'_, PyAny>,
+        content_type: Option<String>,
+        metadata: Option<BTreeMap<String, String>>,
+    ) -> PyResult<()> {
+        let opts = core::ObjectOptions {
+            content_type,
+            metadata: metadata.unwrap_or_default(),
+        };
+        stream_upload::put_file(py, self.inner.clone(), branch, path, source, opts)
+    }
+
+    /// Open a chunked streaming writer (`ObjectWriter`) for `path` on `branch`
+    /// (uncommitted until `commit`).
+    #[pyo3(signature = (branch, path, *, content_type = None, metadata = None))]
+    fn open_write(
+        &self,
+        branch: &str,
+        path: &str,
+        content_type: Option<String>,
+        metadata: Option<BTreeMap<String, String>>,
+    ) -> ObjectWriter {
+        let opts = core::ObjectOptions {
+            content_type,
+            metadata: metadata.unwrap_or_default(),
+        };
+        ObjectWriter::open(self.inner.clone(), branch.to_owned(), path.to_owned(), opts)
+    }
+
+    /// Metadata of `path` on `reference` as an `ObjectStat`, or `None`.
+    fn stat(&self, py: Python<'_>, reference: &str, path: &str) -> PyResult<Option<ObjectStat>> {
         let Some(e) = block(py, self.inner.stat(reference, path))? else {
             return Ok(None);
         };
-        let d = PyDict::new(py);
-        d.set_item("path", path)?;
-        d.set_item("size", e.size)?;
-        d.set_item("checksum", e.checksum)?;
-        d.set_item("content_type", e.content_type)?;
-        d.set_item("mtime_ms", e.mtime_ms)?;
-        d.set_item("metadata", e.metadata)?;
-        d.set_item("address", e.address)?;
-        Ok(Some(d))
+        Ok(Some(ObjectStat::from_entry(path.to_owned(), e)))
     }
 
     /// Delete `path` on `branch` (uncommitted until `commit`). With
