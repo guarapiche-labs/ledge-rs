@@ -2,7 +2,7 @@
 //! moving a branch to another commit (`reset_hard`), and committing the
 //! inverse of a commit (`revert`), refusing retired commits (design 0016).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     FORMAT, MAX_ATTEMPTS, MERGE_ATTEMPTS, MergeStrategy, Repository, ResetScope, backoff,
@@ -41,21 +41,71 @@ impl Repository {
             ResetScope::Path(path) => {
                 validate_path(&path)?;
                 let (s, _) = self.branch(branch).await?;
-                for token in s.tokens() {
-                    self.inner.store.delete(&staging_key(&token, &path)).await?;
-                }
-                Ok(())
+                let mut dropped = BTreeSet::new();
+                let done = self.drop_staged_path(&s, &path, &mut dropped).await;
+                self.emit_partial_reset(branch, s.commit, dropped);
+                done
             }
             ResetScope::Prefix(prefix) => {
                 let (s, _) = self.branch(branch).await?;
-                for token in s.tokens() {
-                    let staged = self.read_staged(std::slice::from_ref(&token)).await?;
-                    for path in staged.keys().filter(|p| p.starts_with(&prefix)) {
-                        self.inner.store.delete(&staging_key(&token, path)).await?;
-                    }
-                }
-                Ok(())
+                let mut dropped = BTreeSet::new();
+                let done = self.drop_staged_prefix(&s, &prefix, &mut dropped).await;
+                self.emit_partial_reset(branch, s.commit, dropped);
+                done
             }
+        }
+    }
+
+    /// Delete the staged records of `path`, noting it in `dropped` if there
+    /// were any. Whether there were is only looked up for the audit log.
+    async fn drop_staged_path(
+        &self,
+        state: &BranchState,
+        path: &str,
+        dropped: &mut BTreeSet<String>,
+    ) -> Result<()> {
+        for token in state.tokens() {
+            let key = staging_key(&token, path);
+            let was_staged = self.observed() && self.inner.store.exists(&key).await?;
+            self.inner.store.delete(&key).await?;
+            if was_staged {
+                dropped.insert(path.to_owned());
+            }
+        }
+        Ok(())
+    }
+
+    /// Delete the staged records of every path under `prefix`, noting each
+    /// in `dropped`.
+    async fn drop_staged_prefix(
+        &self,
+        state: &BranchState,
+        prefix: &str,
+        dropped: &mut BTreeSet<String>,
+    ) -> Result<()> {
+        for token in state.tokens() {
+            let staged = self.read_staged(std::slice::from_ref(&token)).await?;
+            for path in staged.into_keys().filter(|p| p.starts_with(prefix)) {
+                self.inner.store.delete(&staging_key(&token, &path)).await?;
+                dropped.insert(path);
+            }
+        }
+        Ok(())
+    }
+
+    /// The audit event of a reset of one path or a prefix (#387): the branch
+    /// didn't move, but uncommitted changes to `dropped` are gone. Emitted
+    /// for what was dropped even if the reset then failed; nothing dropped,
+    /// nothing to report.
+    fn emit_partial_reset(&self, branch: &str, head: CommitId, dropped: BTreeSet<String>) {
+        if !dropped.is_empty() {
+            self.emit(
+                format!("branch:{branch}"),
+                "reset",
+                Some(head),
+                Some(head),
+                Some(dropped.into_iter().collect()),
+            );
         }
     }
 

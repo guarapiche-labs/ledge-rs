@@ -353,11 +353,68 @@ async fn suite(r: Arc<dyn Repo>) {
     assert!(sigs.is_clean() && sigs.commits > 1, "{sigs:?}");
 
     streaming(&*r).await;
+    ahead_and_behind(&*r).await;
     ref_store(r).await;
 }
 
 /// Streaming reads and writes (#146): a body above the 8 MiB single-PUT
 /// limit (multipart), sent in chunks, read back whole and by range.
+/// Design 0022: counts through merges, a limit that never hides the merge
+/// base, and a merge in each direction.
+async fn ahead_and_behind(r: &dyn Repo) {
+    let commit = |branch: &'static str, n: usize| async move {
+        for i in 0..n {
+            let path = format!("rel/{branch}-{i}-{}", r.resolve(branch).await.unwrap());
+            let body = Bytes::from(path.clone());
+            r.put(branch, &path, body, &ObjectOptions::default())
+                .await
+                .unwrap();
+            r.commit(branch, "c", BTreeMap::new(), None).await.unwrap();
+        }
+        r.resolve(branch).await.unwrap()
+    };
+    let counts = |a: &'static str, b: &'static str, limit: usize| async move {
+        let c = r.ahead_behind(a, b, limit).await.unwrap();
+        assert_eq!(r.merge_base(a, b).await.unwrap(), c.merge_base, "{a} {b}");
+        (c.ahead, c.behind, c.capped, c.merge_base)
+    };
+    let base = r.create_branch("rel-a", "main").await.unwrap();
+    r.create_branch("rel-b", "main").await.unwrap();
+    assert_eq!(
+        counts("rel-a", "rel-b", 10).await,
+        (0, 0, false, Some(base))
+    );
+    commit("rel-a", 3).await;
+    let b = commit("rel-b", 2).await;
+    assert_eq!(
+        counts("rel-a", "rel-b", 10).await,
+        (3, 2, false, Some(base))
+    );
+    assert_eq!(
+        counts("rel-b", "rel-a", 10).await,
+        (2, 3, false, Some(base))
+    );
+    assert_eq!(counts("rel-a", "rel-b", 1).await, (1, 1, true, Some(base)));
+    assert_eq!(counts("rel-a", "rel-b", 2).await, (2, 2, true, Some(base)));
+    // b into a: a has all of b, and one merge commit of its own.
+    r.merge("rel-b", "rel-a", &MergeOptions::default(), None)
+        .await
+        .unwrap();
+    assert_eq!(counts("rel-a", "rel-b", 10).await, (4, 0, false, Some(b)));
+    // and back: b has all of a.
+    r.merge("rel-a", "rel-b", &MergeOptions::default(), None)
+        .await
+        .unwrap();
+    let a = r.resolve("rel-a").await.unwrap();
+    assert_eq!(counts("rel-a", "rel-b", 10).await, (0, 1, false, Some(a)));
+    assert!(matches!(
+        r.ahead_behind("rel-a", "nope", 1).await.unwrap_err(),
+        Error::NotFound(_)
+    ));
+    r.delete_branch("rel-a").await.unwrap();
+    r.delete_branch("rel-b").await.unwrap();
+}
+
 async fn streaming(r: &dyn Repo) {
     use futures::{StreamExt as _, TryStreamExt as _};
 

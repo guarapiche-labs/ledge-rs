@@ -2,11 +2,11 @@
 
 use super::files::parent_dir;
 use super::layout::{Nav, Page};
-use super::widgets::{column_diff_html, commit_rows, row_diff_table};
+use super::widgets::{at_limit, column_diff_html, commit_rows, row_diff_table};
 use super::{
-    BTreeSet, Bytes, Change, Deserialize, Entry, FILE_DIFF_LINES, FILE_DIFF_TIME, HashMap, Html,
-    Instant, MAX_DIFFED_FILES, PAGE_DIFF_LINES, PAGE_DIFF_TIME, Path, Query, Repo, St, State, Ui,
-    UiResult, Who, diff, diff_work, enc, html, short, size, sql, src,
+    Bytes, Change, Commit, CommitId, Deserialize, Entry, FILE_DIFF_LINES, FILE_DIFF_TIME, HashMap,
+    Html, Instant, MAX_DIFFED_FILES, PAGE_DIFF_LINES, PAGE_DIFF_TIME, Path, Query, Repo, St, State,
+    Ui, UiResult, Who, diff, diff_work, enc, html, short, size, sql, src,
 };
 
 #[derive(Deserialize)]
@@ -18,6 +18,78 @@ pub(crate) struct CompareQuery {
     pub(super) reference: Option<String>,
     /// A file whose diff starts open (e.g. from a file's history).
     pub(super) file: Option<String>,
+    /// `two-dot`: the two trees as they are. Otherwise three-dot: what
+    /// `head` changed since its merge base with `base`.
+    pub(super) mode: Option<String>,
+}
+
+/// Commits listed on the page.
+const COMMITS: usize = 50;
+/// Where the header's commit counts stop.
+const COUNT_LIMIT: usize = 1000;
+
+/// The commits on `head`'s first-parent history that `base` doesn't have,
+/// newest first, at most [`COMMITS`]. Once one of them is in `base`'s
+/// history, so are all older ones, so a binary search finds the first.
+async fn commits_not_in(
+    r: &dyn Repo,
+    base: &str,
+    head: &str,
+) -> ledge_rs_core::Result<Vec<(CommitId, Commit)>> {
+    let mut log = r.log(head, COMMITS).await?;
+    let (mut new, mut end) = (0, log.len());
+    while new < end {
+        let mid = usize::midpoint(new, end);
+        let id = log[mid].0.to_string();
+        if r.ahead_behind(&id, base, 1).await?.ahead == 0 {
+            end = mid;
+        } else {
+            new = mid + 1;
+        }
+    }
+    log.truncate(new);
+    Ok(log)
+}
+
+/// One line saying what `head` is compared with.
+fn compared_with(
+    ui: &Ui,
+    name: &str,
+    (base, head): (&str, &str),
+    merge_base: Option<CommitId>,
+    two_dot: bool,
+) -> Html {
+    html! {
+        p.compared.muted {
+            @if two_dot {
+                "Every difference between the two. What changed only on " code { (base) } " shows as if " code { (head) } " had undone it."
+            } @else if let Some(id) = merge_base {
+                "What " code { (head) } " changed since it left " code { (base) } ", at "
+                a.sha href=(ui.commit_url(name, &id.to_string())) { (short(&id.to_string())) } "."
+            } @else {
+                "These have no common history, so this is every difference between the two."
+            }
+        }
+    }
+}
+
+/// The new commits, folded into one line.
+fn commits_panel(ui: &Ui, name: &str, commits: &[(CommitId, Commit)]) -> Html {
+    html! {
+        @if !commits.is_empty() {
+            details.panel.commits {
+                summary.strip {
+                    b { (commits.len()) @if commits.len() == COMMITS { "+" } @if commits.len() == 1 { " commit" } @else { " commits" } }
+                    @for (id, c) in commits.iter().take(3) {
+                        @let id = id.to_string();
+                        span { a.sha href=(ui.commit_url(name, &id)) { (short(&id)) } " " (c.message) }
+                    }
+                    span.faint { "▾ all" }
+                }
+                (commit_rows(ui, name, commits))
+            }
+        }
+    }
 }
 
 pub(crate) async fn compare(
@@ -36,28 +108,32 @@ pub(crate) async fn compare(
             .cloned()
             .unwrap_or_else(|| base.clone())
     });
-    let changes = r.diff(&base, &head).await?;
-    let ahead = r.log(&head, 50).await?;
-    let base_ids: BTreeSet<_> = r
-        .log(&base, 500)
-        .await?
-        .into_iter()
-        .map(|(id, _)| id)
-        .collect();
-    let new_commits: Vec<_> = ahead
-        .into_iter()
-        .take_while(|(id, _)| !base_ids.contains(id))
-        .collect();
+    let counts = r.ahead_behind(&head, &base, COUNT_LIMIT).await?;
+    let new_commits = if counts.ahead == 0 {
+        Vec::new()
+    } else {
+        commits_not_in(r.as_ref(), &base, &head).await?
+    };
+    let two_dot = q.mode.as_deref() == Some("two-dot");
+    // What `head` is compared with: the merge base, or `base` itself when
+    // asked, or when the histories don't meet.
+    let left = match counts.merge_base {
+        Some(id) if !two_dot => id.to_string(),
+        _ => base.clone(),
+    };
+    let changes = r.diff(&left, &head).await?;
     let diffs = render_changes(
         &ui,
         &name,
         r.as_ref(),
-        Some(&base),
+        Some(&left),
         &head,
         &changes,
         q.file.as_deref(),
     )
     .await?;
+    let mode = if two_dot { "&mode=two-dot" } else { "" };
+    let n = |count| at_limit(count, counts.capped, COUNT_LIMIT);
     let select = |id: &str, current: &str| {
         html! {
             select id=(id) name=(id) {
@@ -73,31 +149,26 @@ pub(crate) async fn compare(
                 label for="base" { "base" } (select("base", &base))
                 span.faint { "←" }
                 label for="head" { "head" } (select("head", &head))
+                @if two_dot { input type="hidden" name="mode" value="two-dot"; }
                 button.primary type="submit" { "Compare" }
             }
             span.meta {
-                b { (new_commits.len()) @if new_commits.len() == 50 { "+" } }
-                @if new_commits.len() == 1 { " commit · " } @else { " commits · " }
+                b { (n(counts.ahead)) } @if counts.ahead == 1 { " commit ahead, " } @else { " commits ahead, " }
+                (n(counts.behind)) " behind · "
                 b { (changes.len()) } " files · "
                 span.plus { "+" (diffs.plus) } " " span.minus { "−" (diffs.minus) } " rows/lines"
             }
             div.actions {
-                a.btn href=(ui.compare_url(&name, &head, &base)) title="Compare the other way" { "Swap" }
-            }
-        }
-        @if !new_commits.is_empty() {
-            details.panel.commits {
-                summary.strip {
-                    b { (new_commits.len()) @if new_commits.len() == 1 { " commit" } @else { " commits" } }
-                    @for (id, c) in new_commits.iter().take(3) {
-                        @let id = id.to_string();
-                        span { a.sha href=(ui.commit_url(&name, &id)) { (short(&id)) } " " (c.message) }
-                    }
-                    span.faint { "▾ all" }
+                @if two_dot {
+                    a.btn href=(ui.compare_url(&name, &base, &head)) title={ "Only what " (head) " changed since it left " (base) } { "Since the merge base" }
+                } @else {
+                    a.btn href={ (ui.compare_url(&name, &base, &head)) "&mode=two-dot" } title={ "Every difference, including what changed on " (base) } { "The two trees" }
                 }
-                (commit_rows(&ui, &name, &new_commits))
+                a.btn href={ (ui.compare_url(&name, &head, &base)) (mode) } title="Compare the other way" { "Swap" }
             }
         }
+        (compared_with(&ui, &name, (&base, &head), counts.merge_base, two_dot))
+        (commits_panel(&ui, &name, &new_commits))
         (diffs.html)
     };
     let tags: Vec<String> = r.tags().await?.into_iter().map(|(t, _)| t).collect();
@@ -105,7 +176,7 @@ pub(crate) async fn compare(
         Page::new(&ui, &who, Nav::Compare, format!("{name}: {base}...{head}"))
             .in_repo(&name, Some(&head))
             .with_refs(&branches, &tags)
-            .here(format!("/compare?base={}", enc(&base)))
+            .here(format!("/compare?base={}{mode}", enc(&base)))
             .render(&body)
             .await,
     )

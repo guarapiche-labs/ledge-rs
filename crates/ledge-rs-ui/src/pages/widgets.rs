@@ -145,3 +145,9 @@ pub(super) fn commit_rows(ui: &Ui, repo: &str, commits: &[(CommitId, Commit)]) -
         }
     }
 }
+
+/// A count that stops at `limit` (design 0022): `1000+` if it was cut off.
+pub(super) fn at_limit(count: usize, capped: bool, limit: usize) -> String {
+    let more = if capped && count == limit { "+" } else { "" };
+    format!("{count}{more}")
+}
