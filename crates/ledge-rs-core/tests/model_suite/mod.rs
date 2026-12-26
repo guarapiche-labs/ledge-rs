@@ -82,7 +82,7 @@ fn outcome<T>(r: Result<T, Error>, n: impl Fn(&T) -> usize) -> Outcome {
         Ok(v) => Outcome::Done(n(&v)),
         Err(Error::NoChanges(_)) => Outcome::NoChanges,
         Err(Error::NothingToMerge(_)) => Outcome::NothingToMerge,
-        Err(Error::DestinationDirty(_)) => Outcome::Dirty,
+        Err(Error::DestinationDirty { .. }) => Outcome::Dirty,
         Err(Error::Conflict(p)) => Outcome::Conflict(p),
         Err(Error::NotFound(_)) => Outcome::NotFound,
         Err(Error::Invalid { .. }) => Outcome::Invalid,
@@ -154,7 +154,13 @@ impl Model {
         overlay(self.tree(b.head), &b.staged)
     }
 
+    /// Anything uncommitted, also what changes nothing (#395).
     fn dirty(&self, b: &str) -> bool {
+        !self.branches[b].staged.is_empty()
+    }
+
+    /// Whether a commit would change the tree.
+    fn changed(&self, b: &str) -> bool {
         self.view(b) != *self.tree(self.branches[b].head)
     }
 
@@ -279,7 +285,7 @@ impl Pair {
                 self.log.push(format!("commit {b}"));
                 let res = self.repo.commit(&b, "c", BTreeMap::new(), None).await;
                 let (head, tree) = (self.model.branches[&b].head, self.model.view(&b));
-                if self.model.dirty(&b) {
+                if self.model.changed(&b) {
                     self.expect(&outcome(res, |_| 0), &Outcome::Done(0));
                     let id = self.repo.resolve(&b).await.unwrap();
                     self.model.committed(&b, id, vec![head], tree);
@@ -316,7 +322,9 @@ impl Pair {
                     .await;
                 let head = self.model.branches[&b].head;
                 let tree = overlay(self.model.tree(head), &changes);
-                if tree == *self.model.tree(head) {
+                if self.model.dirty(&b) {
+                    self.expect(&outcome(res, |_| 0), &Outcome::Dirty);
+                } else if tree == *self.model.tree(head) {
                     self.expect(&outcome(res, |_| 0), &Outcome::NoChanges);
                 } else {
                     self.expect(&outcome(res, |_| 0), &Outcome::Done(0));
@@ -539,11 +547,14 @@ impl Pair {
                 "{b}\n{at}"
             );
             let uncommitted = Self::as_diff(self.repo.uncommitted(b).await.unwrap());
-            assert_eq!(
-                uncommitted,
-                diff(self.model.tree(m.head), &view),
-                "{b}\n{at}"
-            );
+            // Every staged path, also where nothing changes (#395).
+            let head = self.model.tree(m.head);
+            let staged: Diff = m
+                .staged
+                .iter()
+                .map(|(p, v)| (p.clone(), (head.get(p).cloned(), v.clone())))
+                .collect();
+            assert_eq!(uncommitted, staged, "{b}\n{at}");
         }
         let b = self.branch();
         let view = self.model.view(&b);

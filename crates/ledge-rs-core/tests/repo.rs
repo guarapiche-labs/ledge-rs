@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use ledge_rs_core::{
-    Error, MergeOptions, MergeStrategy, RepoOptions, Repository, Store, TreeConfig,
+    Error, MergeOptions, MergeStrategy, RepoOptions, Repository, ResetScope, Store, TreeConfig,
 };
 use object_store::memory::InMemory;
 
@@ -233,7 +233,90 @@ async fn merge_into_dirty_branch_is_refused() {
         .merge("dev", "main", &MergeOptions::default())
         .await
         .unwrap_err();
-    assert!(matches!(err, Error::DestinationDirty(_)));
+    assert!(matches!(err, Error::DestinationDirty { .. }));
+}
+
+/// #395: a write that changes nothing stayed staged, didn't count, and then
+/// hid the version that a merge brought in.
+#[tokio::test]
+async fn an_uncommitted_file_that_changes_nothing_still_makes_a_branch_dirty() {
+    let r = repo().await;
+    r.put("main", "f", b("v1")).await.unwrap();
+    r.commit("main", "v1", BTreeMap::new()).await.unwrap();
+    r.create_branch("dev", "main").await.unwrap();
+    r.put("dev", "f", b("v2")).await.unwrap();
+    r.put("dev", "new", b("n")).await.unwrap();
+    r.commit("dev", "v2", BTreeMap::new()).await.unwrap();
+    let head = r.resolve("main").await.unwrap();
+
+    r.put("main", "f", b("v1")).await.unwrap(); // the same content
+    r.delete("main", "new").await.unwrap(); // not there
+    let status: Vec<String> = r
+        .uncommitted("main")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|c| c.path)
+        .collect();
+    assert_eq!(status, ["f", "new"]);
+
+    let refused = |e: Error| match e {
+        Error::DestinationDirty { branch, paths } => {
+            assert_eq!((branch.as_str(), paths), ("main", status.clone()));
+        }
+        e => panic!("{e:?}"),
+    };
+    let opts = MergeOptions::default();
+    refused(r.merge("dev", "main", &opts).await.unwrap_err());
+    refused(r.revert("main", "main", None).await.unwrap_err());
+    let e = r.upload(b("v3")).await.unwrap();
+    let batch = BTreeMap::from([("other".to_string(), Some(e))]);
+    let res = r
+        .commit_changes("main", batch.clone(), "b", BTreeMap::new())
+        .await;
+    refused(res.unwrap_err());
+    assert_eq!(r.resolve("main").await.unwrap(), head, "nothing moved");
+
+    // Writing it again is fine, and `commit` clears what changes nothing.
+    r.put("main", "f", b("v1")).await.unwrap();
+    let e = r.commit("main", "none", BTreeMap::new()).await.unwrap_err();
+    assert!(matches!(e, Error::NoChanges(_)), "{e:?}");
+    assert_eq!(r.uncommitted("main").await.unwrap(), vec![]);
+    r.commit_changes("main", batch, "b", BTreeMap::new())
+        .await
+        .unwrap();
+
+    // So does `reset`, and then the merge's version is the one read.
+    r.put("main", "f", b("v1")).await.unwrap();
+    r.reset("main", ResetScope::Path("f".into())).await.unwrap();
+    r.merge("dev", "main", &opts).await.unwrap();
+    assert_eq!(read(&r, "main", "f").await.as_deref(), Some("v2"));
+    assert_eq!(read(&r, "main", "new").await.as_deref(), Some("n"));
+}
+
+/// However much is staged, a refusal names, and reads, at most 100 paths.
+#[tokio::test]
+async fn a_refusal_names_at_most_a_hundred_files() {
+    let r = repo().await;
+    r.create_branch("dev", "main").await.unwrap();
+    r.put("dev", "x", b("1")).await.unwrap();
+    r.commit("dev", "x", BTreeMap::new()).await.unwrap();
+    for i in 0..130 {
+        r.put("main", &format!("f{i:03}"), b("1")).await.unwrap();
+    }
+    let before = r.store().stats();
+    let e = r
+        .merge("dev", "main", &MergeOptions::default())
+        .await
+        .unwrap_err();
+    let gets = (r.store().stats() - before).gets;
+    let Error::DestinationDirty { paths, .. } = &e else {
+        panic!("{e:?}");
+    };
+    assert_eq!(paths.len(), 100);
+    assert!(paths.is_sorted());
+    assert!(gets < 115, "{gets} reads");
+    assert!(e.to_string().len() < 200, "{e}");
 }
 
 #[tokio::test]
@@ -365,9 +448,8 @@ async fn staging_race(skip_validation: bool, seed: u64) -> usize {
 }
 
 #[tokio::test]
-async fn commit_changes_is_atomic_and_keeps_staged_writes() {
+async fn commit_changes_is_atomic_and_leaves_nothing_staged() {
     let r = repo().await;
-    r.put("main", "staged.txt", b("s")).await.unwrap();
     let mut changes = BTreeMap::new();
     for i in 0..50 {
         changes.insert(
@@ -382,8 +464,5 @@ async fn commit_changes_is_atomic_and_keeps_staged_writes() {
     assert_eq!(r.log("main", 100).await.unwrap().len(), before + 1);
     let head = r.resolve("main").await.unwrap().to_string();
     assert_eq!(r.list(&head, "run/").await.unwrap().len(), 50);
-    // The staged write is still staged, on top of the new head.
-    assert_eq!(read(&r, &head, "staged.txt").await, None);
-    assert_eq!(read(&r, "main", "staged.txt").await.as_deref(), Some("s"));
-    assert_eq!(r.uncommitted("main").await.unwrap().len(), 1);
+    assert_eq!(r.uncommitted("main").await.unwrap(), vec![]);
 }

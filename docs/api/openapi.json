@@ -4257,7 +4257,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Conflicting paths (`merge-conflict` only)."
+            "description": "Conflicting paths (`merge-conflict`), or uncommitted ones (`dirty-branch`, at most 100)."
           },
           "status": {
             "type": "integer",
@@ -4673,7 +4673,7 @@
         }
       },
       "Conflict": {
-        "description": "`already-exists`, `merge-conflict` (with `paths`), `dirty-branch`, `no-changes` or `nothing-to-merge`",
+        "description": "`already-exists`, `merge-conflict` (with `paths`), `dirty-branch` (with `paths`, at most 100), `no-changes` or `nothing-to-merge`",
         "content": {
           "application/problem+json": {
             "schema": {

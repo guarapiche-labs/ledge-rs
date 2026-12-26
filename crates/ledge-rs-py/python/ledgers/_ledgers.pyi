@@ -21,7 +21,7 @@ class NoChangesError(LedgeError):
 class NothingToMergeError(LedgeError):
     """The destination already contains the source."""
 class DirtyBranchError(LedgeError):
-    """Destination branch has uncommitted changes."""
+    """The branch has uncommitted changes, so nothing can be merged, reverted or batch-committed on it: `commit` or `reset` first. `args[1]` lists its files (at most 100)."""
 class BranchProtectedError(LedgeError):
     """The branch is protected: it accepts only merges."""
 class AuthenticationError(LedgeError):

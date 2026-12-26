@@ -217,11 +217,17 @@ impl Repository {
             }))
             .buffer_unordered(COMMIT_WRITES)
             .try_collect::<Vec<bool>>();
-        let (dirty, _, _) = futures::try_join!(self.is_dirty(state), trees.flush(), store_commits)?;
-        if dirty {
+        let clean = async {
+            match self.ensure_clean(dest, state).await {
+                Err(e @ Error::DestinationDirty { .. }) => Ok(Some(e)),
+                other => other.map(|()| None),
+            }
+        };
+        let (dirty, _, _) = futures::try_join!(clean, trees.flush(), store_commits)?;
+        if let Some(e) = dirty {
             let outcomes = outcomes
-                .into_iter()
-                .map(|_| Outcome::Failed(Error::DestinationDirty(dest.into())))
+                .iter()
+                .map(|_| Outcome::Failed(same_kind(&e)))
                 .collect();
             return Ok(Attempt::AllFailed(outcomes));
         }
@@ -486,7 +492,10 @@ fn same_kind(e: &Error) -> Error {
         Error::ConcurrentUpdate(s) => Error::ConcurrentUpdate(s.clone()),
         Error::NoChanges(s) => Error::NoChanges(s.clone()),
         Error::NothingToMerge(s) => Error::NothingToMerge(s.clone()),
-        Error::DestinationDirty(s) => Error::DestinationDirty(s.clone()),
+        Error::DestinationDirty { branch, paths } => Error::DestinationDirty {
+            branch: branch.clone(),
+            paths: paths.clone(),
+        },
         Error::BranchProtected(s) => Error::BranchProtected(s.clone()),
         Error::Unauthenticated(s) => Error::Unauthenticated(s.clone()),
         Error::Forbidden(s) => Error::Forbidden(s.clone()),

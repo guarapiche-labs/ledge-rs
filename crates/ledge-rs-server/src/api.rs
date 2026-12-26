@@ -252,7 +252,7 @@ fn commit_json(id: CommitId, c: &ledge_rs_core::Commit) -> Value {
 fn change_json(c: &Change) -> Value {
     let kind = match (&c.left, &c.right) {
         (None, Some(_)) => "added",
-        (Some(_), None) => "removed",
+        (_, None) => "removed",
         _ => "changed",
     };
     json!({"path": c.path, "change": kind, "left": c.left, "right": c.right})

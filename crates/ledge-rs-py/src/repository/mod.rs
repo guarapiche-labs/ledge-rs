@@ -42,7 +42,7 @@ fn strategy(s: &str) -> PyResult<core::MergeStrategy> {
 fn change_kind(c: &core::Change) -> &'static str {
     match (&c.left, &c.right) {
         (None, Some(_)) => "added",
-        (Some(_), None) => "removed",
+        (_, None) => "removed",
         _ => "changed",
     }
 }

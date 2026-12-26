@@ -35,8 +35,11 @@ repo.commit("run-7", "run 7: orders")
 back = pl.DataFrame(repo.read_table("run-7", "orders/2026-12-24.parquet", columns=["order", "total"]))
 print(back.shape)                        # (2, 2)
 
-# The same data gives the same bytes, so writing it again changes nothing.
+# The same data gives the same bytes. The write still counts as uncommitted
+# until `commit` (which finds nothing to change) or `reset`.
 repo.write_table("run-7", "orders/2026-12-24.parquet", orders)
+print(repo.uncommitted("run-7"))         # [('orders/2026-12-24.parquet', 'changed')]
+repo.reset("run-7")
 print(repo.uncommitted("run-7"))         # []
 ```
 
@@ -149,7 +152,7 @@ All errors derive from `ledgers.LedgeError`. Four of them are also the matching 
 | --- | --- |
 | `NotFoundError` | No such repository, branch, tag or commit |
 | `ConflictError` | A merge touches the same paths on both sides; `e.args[1]` lists them. Retry with `strategy="source-wins"` or `"dest-wins"`, or fix the branch |
-| `DirtyBranchError` | Merging into a branch with uncommitted changes |
+| `DirtyBranchError` | Merging into, reverting on or `commit_files` to a branch with uncommitted changes; `args[1]` lists them |
 | `BranchProtectedError` | Writing to a protected branch (by default `main`; merge into it instead) |
 | `NoChangesError`, `NothingToMergeError` | Nothing to commit, nothing to merge |
 | `ConcurrentUpdateError` | The branch kept moving under heavy contention; retry |

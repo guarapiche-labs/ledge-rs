@@ -188,9 +188,7 @@ impl Repository {
             self.ensure_not_retired(src).await?;
         }
         let (state, _) = self.branch(dest).await?;
-        if self.is_dirty(&state).await? {
-            return Err(Error::DestinationDirty(dest.into()));
-        }
+        self.ensure_clean(dest, &state).await?;
         let head = state.commit;
         let base = self.merge_base(src, head).await?.ok_or_else(|| {
             Error::NothingToMerge(format!("{source} and {dest} share no history"))

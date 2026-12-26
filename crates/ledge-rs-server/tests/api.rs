@@ -303,15 +303,20 @@ async fn errors_are_problem_json() {
         b"d".to_vec(),
     )
     .await;
-    assert_eq!(
-        s.post(
-            "/api/v1/repos/repo/branches/main/merge",
-            json!({"source": "b"})
-        )
-        .await
-        .1["title"],
-        "dirty-branch"
-    );
+    for (op, body) in [
+        ("merge", json!({"source": "b"})),
+        ("revert", json!({"commit": "main", "parent": 1})),
+        ("commits", json!({"message": "m", "changes": {"f": null}})),
+    ] {
+        let (_, p) = s
+            .post(&format!("/api/v1/repos/repo/branches/main/{op}"), body)
+            .await;
+        assert_eq!(
+            (p["title"].as_str(), &p["paths"]),
+            (Some("dirty-branch"), &json!(["dirty"])),
+            "{op}: {p}"
+        );
+    }
 }
 
 #[tokio::test]

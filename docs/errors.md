@@ -15,7 +15,7 @@ Errors from `ledge-server` are [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457
 | <a id="object-not-found"></a>`object-not-found` | 404 | The ref exists but has no object at that path | Nothing to read |
 | <a id="already-exists"></a>`already-exists` | 409 | Repository, branch or tag already exists | Pick another name |
 | <a id="merge-conflict"></a>`merge-conflict` | 409 | Paths changed differently on both sides; listed in `paths` | Resolve on a branch, or merge with `strategy` `source-wins` / `dest-wins` |
-| <a id="dirty-branch"></a>`dirty-branch` | 409 | Merge or revert into a branch with uncommitted changes | Commit or reset the destination first |
+| <a id="dirty-branch"></a>`dirty-branch` | 409 | Merge, revert or batch commit on a branch with uncommitted changes, even if they equal the committed files. `paths` lists them (at most 100) | Commit or reset the branch first |
 | <a id="no-changes"></a>`no-changes` | 409 | Commit with nothing to commit | Nothing to do |
 | <a id="nothing-to-merge"></a>`nothing-to-merge` | 409 | The destination already contains the source | Nothing to do |
 | <a id="commit-collected"></a>`commit-collected` | 410 | The commit was garbage-collected: GC deleted some of its data, so it can't be read in full, or used to create a branch or tag, reset, merge or revert ([design 0016](design/0016-collected-commits.md)). A branch whose data is all still there stays recoverable; once GC deletes any of it, the commit is gone. CLI exit code 8; Python `CommitCollectedError` (a `NotFoundError`) | Recover from a commit that still has its data, such as an older one, or restore the data from a backup |

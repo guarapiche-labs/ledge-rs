@@ -34,8 +34,11 @@ fn messages_are_stable() {
             "nothing to merge: dev".into(),
         ),
         (
-            Error::DestinationDirty("main".into()),
-            "destination branch main has uncommitted changes".into(),
+            Error::DestinationDirty {
+                branch: "main".into(),
+                paths: vec!["a.csv".into()],
+            },
+            "branch main has uncommitted changes: a.csv (commit or reset them first)".into(),
         ),
         (
             Error::BranchProtected("main".into()),

@@ -203,7 +203,7 @@ async fn revert_conflicts_and_merge_parents() {
     r.put("main", "dirty", b("x")).await.unwrap();
     assert!(matches!(
         r.revert("main", "main", None).await.unwrap_err(),
-        Error::DestinationDirty(_)
+        Error::DestinationDirty { .. }
     ));
 }
 
@@ -224,12 +224,13 @@ async fn object_options_are_stored_and_part_of_identity() {
     // same bytes, different metadata: a change
     r.put("main", "t.parquet", b("x")).await.unwrap();
     assert_eq!(r.uncommitted("main").await.unwrap().len(), 1);
-    // same bytes, same metadata: no change
+    // same bytes, same metadata: nothing to commit
     r.reset("main", ResetScope::All).await.unwrap();
     r.put_with("main", "t.parquet", b("x"), &opts)
         .await
         .unwrap();
-    assert_eq!(r.uncommitted("main").await.unwrap(), vec![]);
+    let e = r.commit("main", "same", BTreeMap::new()).await.unwrap_err();
+    assert!(matches!(e, Error::NoChanges(_)), "{e:?}");
 }
 
 #[tokio::test]

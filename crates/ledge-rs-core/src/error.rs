@@ -57,9 +57,16 @@ pub enum Error {
     #[error("nothing to merge: {0}")]
     NothingToMerge(String),
 
-    /// Merging into a branch with uncommitted changes is refused.
-    #[error("destination branch {0} has uncommitted changes")]
-    DestinationDirty(String),
+    /// A merge, a revert or a batch commit on a branch with uncommitted
+    /// changes is refused, even if they equal the committed files: they
+    /// would hide what it brings in (#395).
+    #[error("branch {branch} has uncommitted changes: {} (commit or reset them first)", preview(.paths))]
+    DestinationDirty {
+        /// The branch.
+        branch: String,
+        /// Its uncommitted paths, sorted: at most 100 of them.
+        paths: Vec<String>,
+    },
 
     /// The branch is protected: it accepts only merges.
     #[error("branch {0} is protected: it accepts only merges")]

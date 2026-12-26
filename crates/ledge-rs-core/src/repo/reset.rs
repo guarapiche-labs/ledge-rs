@@ -192,9 +192,7 @@ impl Repository {
                 backoff(attempt).await;
             }
             let (state, version) = self.branch(branch).await?;
-            if !self.uncommitted(branch).await?.is_empty() {
-                return Err(Error::DestinationDirty(branch.into()));
-            }
+            self.ensure_clean(branch, &state).await?;
             let head = self.commit_info(state.commit).await?;
             // Three-way: base = the commit, "source" = its parent (the undo), dest = branch head.
             let changes = self
