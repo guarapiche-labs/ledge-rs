@@ -4,6 +4,7 @@
 use futures::{StreamExt, TryStreamExt};
 
 use super::layout::{Nav, Page};
+use super::widgets::at_limit;
 use super::{
     Commit, CommitId, Error, Extension, HashMap, Html, Path, Repo, St, State, Ui, UiResult, Who,
     ago, author, enc, glob, html, short, src,
@@ -80,14 +81,7 @@ pub(super) async fn relations(
 }
 
 fn relation_html(r: Option<&Relation>) -> Html {
-    let n = |count: usize, capped: bool| {
-        let more = if capped && count == RELATION_LIMIT {
-            "+"
-        } else {
-            ""
-        };
-        format!("{count}{more}")
-    };
+    let n = |count, capped| at_limit(count, capped, RELATION_LIMIT);
     html! {
         @match r {
             Some(Relation::Same) => span.faint { "up to date" },
