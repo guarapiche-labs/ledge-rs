@@ -42,7 +42,7 @@ pub(crate) fn stdout_failed(e: &std::io::Error) -> ! {
 pub(crate) fn kind(c: &Change) -> &'static str {
     match (&c.left, &c.right) {
         (None, Some(_)) => "added",
-        (Some(_), None) => "removed",
+        (_, None) => "removed",
         _ => "changed",
     }
 }

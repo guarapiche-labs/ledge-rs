@@ -55,7 +55,7 @@ pub struct Problem {
     pub status: u16,
     /// Human-readable detail.
     pub detail: String,
-    /// Conflicting paths (`merge-conflict` only).
+    /// Conflicting paths (`merge-conflict`), or uncommitted ones (`dirty-branch`, at most 100).
     pub paths: Option<Vec<String>>,
 }
 
@@ -495,7 +495,7 @@ impl Modify for ErrorResponses {
             (
                 "409",
                 "Conflict",
-                "`already-exists`, `merge-conflict` (with `paths`), `dirty-branch`, `no-changes` or `nothing-to-merge`",
+                "`already-exists`, `merge-conflict` (with `paths`), `dirty-branch` (with `paths`, at most 100), `no-changes` or `nothing-to-merge`",
             ),
             (
                 "410",

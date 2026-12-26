@@ -247,7 +247,7 @@ pub(crate) async fn changes(
 fn kind(c: &Change) -> &'static str {
     match (&c.left, &c.right) {
         (None, Some(_)) => "added",
-        (Some(_), None) => "removed",
+        (_, None) => "removed",
         _ => "changed",
     }
 }

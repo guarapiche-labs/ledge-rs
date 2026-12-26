@@ -16,6 +16,9 @@ use crate::error::{Error, Result};
 use crate::model::{BranchState, StagedRecord};
 use crate::tree::Change;
 
+/// Uncommitted paths named when an operation refuses a dirty branch.
+const DIRTY_PATHS: usize = 100;
+
 impl Repository {
     /// Upload `bytes` as a new immutable data object, without referencing it
     /// from any branch yet. Use with [`Repository::commit_changes`].
@@ -308,15 +311,46 @@ impl Repository {
         Ok(merged.into_iter().collect())
     }
 
-    /// Uncommitted changes on `branch`, relative to its head commit.
+    /// Uncommitted changes on `branch`, relative to its head commit. One that
+    /// changes nothing (the same file written again, or a path deleted that
+    /// doesn't exist) is listed too: it still makes the branch dirty (#395).
     pub async fn uncommitted(&self, branch: &str) -> Result<Vec<Change>> {
         let (state, _) = self.branch(branch).await?;
         self.uncommitted_at(&state).await
     }
 
-    /// Whether a branch in `state` has uncommitted changes (merges refuse it).
-    pub(super) async fn is_dirty(&self, state: &BranchState) -> Result<bool> {
-        Ok(!self.uncommitted_at(state).await?.is_empty())
+    /// Refuse a branch with any uncommitted change, for an operation that
+    /// moves its head: the staged version would hide the new one, also when
+    /// it changes nothing today (#395). One listing per token; records are
+    /// only read to name a few paths in the error.
+    pub(super) async fn ensure_clean(&self, branch: &str, state: &BranchState) -> Result<()> {
+        let store = &self.inner.store;
+        let mut paths = std::collections::BTreeSet::new();
+        for token in state.tokens() {
+            let mut keys = store.list(&staging_prefix(&token)).await?;
+            keys.truncate(DIRTY_PATHS - paths.len());
+            let named: Vec<Option<String>> =
+                futures::stream::iter(keys.into_iter().map(|k| async move {
+                    match store.get(&k).await? {
+                        Some((b, _)) => from_json::<StagedRecord>(&b, &k).map(|r| Some(r.path)),
+                        None => Ok(None), // reset since the listing
+                    }
+                }))
+                .buffer_unordered(STAGING_CONCURRENCY)
+                .try_collect()
+                .await?;
+            paths.extend(named.into_iter().flatten());
+            if paths.len() == DIRTY_PATHS {
+                break;
+            }
+        }
+        if paths.is_empty() {
+            return Ok(());
+        }
+        Err(Error::DestinationDirty {
+            branch: branch.into(),
+            paths: paths.into_iter().collect(),
+        })
     }
 
     async fn uncommitted_at(&self, state: &BranchState) -> Result<Vec<Change>> {
@@ -325,14 +359,7 @@ impl Repository {
         let mut out = Vec::new();
         for (path, right) in staged {
             let left = self.inner.trees.get(tree, &path).await?;
-            let same = match (&left, &right) {
-                (Some(a), Some(b)) => a.same_as(b),
-                (None, None) => true,
-                _ => false,
-            };
-            if !same {
-                out.push(Change { path, left, right });
-            }
+            out.push(Change { path, left, right });
         }
         Ok(out)
     }

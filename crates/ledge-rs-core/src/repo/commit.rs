@@ -81,8 +81,9 @@ impl Repository {
     /// their whole output, such as a pipeline run.
     ///
     /// Cost is independent of how the entries were produced: one tree apply
-    /// plus one CAS, retried with backoff if the branch moves. Uncommitted
-    /// changes already on the branch stay uncommitted, on top of the new head.
+    /// plus one CAS, retried with backoff if the branch moves. A branch with
+    /// uncommitted changes is refused ([`Error::DestinationDirty`]), as in a
+    /// merge: they would hide the new files (#395).
     pub async fn commit_changes(
         &self,
         branch: &str,
@@ -102,6 +103,7 @@ impl Repository {
                 backoff(attempt).await;
             }
             let (state, version) = self.branch(branch).await?;
+            self.ensure_clean(branch, &state).await?;
             let head = self.commit_info(state.commit).await?;
             let tree = self.inner.trees.apply(head.tree, changes.clone()).await?;
             if tree == head.tree {

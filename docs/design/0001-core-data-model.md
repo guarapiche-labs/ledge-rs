@@ -116,7 +116,7 @@ lakeFS keeps uncommitted metadata in a key-value store under a per-branch *stagi
 
 *Why step 4.* The first version failed fast on a publish conflict, which is the behavior the lakeFS internals page describes. With 3 committers running continuously, that led to livelock: **1 successful commit per run**, because every seal invalidated the others. With rebase, the same workload landed **19–27 commits on `main` per run** over 100 runs, with 0 errors and 0 lost writes (E3).
 
-**Direct commit (`upload` + `commit_changes`).** A writer that knows its whole output, such as a pipeline run, can skip staging: upload the data, then apply all entries to the head tree and CAS in one step, with backoff on conflict. For 20,000 files the commit took **0.05 s and 40 requests, versus 3.27 s and 20,061 requests through staging**, and the write phase was 3× faster (E7). Uncommitted changes already on the branch stay uncommitted on top of the new head. **The milestone 1 run-branch pattern should use this path.**
+**Direct commit (`upload` + `commit_changes`).** A writer that knows its whole output, such as a pipeline run, can skip staging: upload the data, then apply all entries to the head tree and CAS in one step, with backoff on conflict. For 20,000 files the commit took **0.05 s and 40 requests, versus 3.27 s and 20,061 requests through staging**, and the write phase was 3× faster (E7). A branch with uncommitted changes is refused, as in a merge (see "Dirty destination"). **The milestone 1 run-branch pattern should use this path.**
 
 ## Merge
 
@@ -127,7 +127,7 @@ lakeFS keeps uncommitted metadata in a key-value store under a per-branch *stagi
   - changed differently on both sides, including change versus delete: **conflict**.
 - **Strategies:** `Fail` (default), `SourceWins`, `DestWins`. These match lakectl's `--strategy source-wins|dest-wins` ([CLI reference](https://docs.lakefs.io/reference/cli/oss/)). A strategy applies to every conflict in the merge.
 - **Result:** always a new commit with parents `[dest head, source]`, even when a fast-forward would be possible. That keeps "a successful run appears on main as one commit". If the source is already contained in the destination, the result is `NothingToMerge` (compare lakectl's `--allow-empty`, not implemented).
-- **Dirty destination:** merging into a branch with uncommitted changes is refused (`DestinationDirty`). **Decided 2026-12-17 (Gian): merges only go into clean branches.** The protocol could allow it (a merge only replaces `commit` and keeps `staging` and `sealed`), but this is deliberately not offered.
+- **Dirty destination:** merging into a branch with uncommitted changes is refused (`DestinationDirty`). **Decided 2026-12-17 (Gian): merges only go into clean branches.** **Extended 2026-12-26 (Gian, #395):** any staged record makes a branch dirty, also one equal to the committed file, and `status` lists it. Such a record used to be ignored, and then hid the version a merge brought in. Reverts and direct commits (`commit_changes`) refuse a dirty branch too. The error names up to 100 of the files. The protocol could allow it (a merge only replaces `commit` and keeps `staging` and `sealed`), but this is deliberately not offered.
 - **Concurrency:** the merge publishes with a CAS. On conflict it waits a jittered exponential backoff (5 ms to 500 ms, 64 attempts) and recomputes against the new head. On RustFS, 32 simultaneous merges into `main` all landed, needing 163 retries in total; the slowest took 1.6 s (E5).
 
 ## Git-style operations

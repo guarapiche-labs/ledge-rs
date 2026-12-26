@@ -14,7 +14,7 @@ pub struct ApiError {
     pub kind: &'static str,
     /// Human-readable detail.
     pub detail: String,
-    /// Conflicting paths, for merge conflicts.
+    /// Conflicting paths, for merge conflicts; uncommitted ones, for a dirty branch.
     pub paths: Option<Vec<String>>,
     /// `Retry-After` in seconds (rate limits; 503 defaults to 1).
     pub retry_after: Option<u64>,
@@ -55,7 +55,7 @@ impl From<Error> for ApiError {
             Error::NotFound(_) => (StatusCode::NOT_FOUND, "not-found"),
             Error::AlreadyExists(_) => (StatusCode::CONFLICT, "already-exists"),
             Error::Conflict(_) => (StatusCode::CONFLICT, "merge-conflict"),
-            Error::DestinationDirty(_) => (StatusCode::CONFLICT, "dirty-branch"),
+            Error::DestinationDirty { .. } => (StatusCode::CONFLICT, "dirty-branch"),
             Error::NoChanges(_) => (StatusCode::CONFLICT, "no-changes"),
             Error::NothingToMerge(_) => (StatusCode::CONFLICT, "nothing-to-merge"),
             Error::BranchProtected(_) => (StatusCode::FORBIDDEN, "branch-protected"),
@@ -71,7 +71,7 @@ impl From<Error> for ApiError {
             _ => (StatusCode::BAD_GATEWAY, "storage-error"),
         };
         let paths = match e {
-            Error::Conflict(p) => Some(p),
+            Error::Conflict(p) | Error::DestinationDirty { paths: p, .. } => Some(p),
             _ => None,
         };
         Self {

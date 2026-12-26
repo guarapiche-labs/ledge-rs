@@ -82,14 +82,18 @@ pub(crate) async fn problem(resp: Response) -> Error {
     match kind.as_str() {
         "not-found" | "object-not-found" => Error::NotFound(inner("not found: ", "")),
         "already-exists" => Error::AlreadyExists(inner("already exists: ", "")),
-        "merge-conflict" => Error::Conflict(body["paths"].as_array().map_or_default(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(str::to_owned))
-                .collect()
-        })),
-        "dirty-branch" => {
-            Error::DestinationDirty(inner("destination branch ", " has uncommitted changes"))
-        }
+        "merge-conflict" => Error::Conflict(paths(&body)),
+        "dirty-branch" => Error::DestinationDirty {
+            // Servers before 0.2.0 say "destination branch", and no paths.
+            branch: detail
+                .trim_start_matches("destination ")
+                .trim_start_matches("branch ")
+                .split(" has uncommitted changes")
+                .next()
+                .unwrap_or(&detail)
+                .to_owned(),
+            paths: paths(&body),
+        },
         "no-changes" => Error::NoChanges(inner("no changes to commit on branch ", "")),
         "nothing-to-merge" => Error::NothingToMerge(inner("nothing to merge: ", "")),
         "branch-protected" => {
@@ -120,6 +124,15 @@ pub(crate) async fn problem(resp: Response) -> Error {
             detail,
         },
     }
+}
+
+/// A problem's `paths`.
+fn paths(body: &Value) -> Vec<String> {
+    body["paths"].as_array().map_or_default(|a| {
+        a.iter()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect()
+    })
 }
 
 /// `invalid <what>: "<value>"` (the core error's message) back into

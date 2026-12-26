@@ -41,7 +41,7 @@ fn exit_code(e: &Error) -> u8 {
     match e {
         Error::NotFound(_) => 2,
         Error::Conflict(_) => 3,
-        Error::DestinationDirty(_) => 4,
+        Error::DestinationDirty { .. } => 4,
         Error::NoChanges(_) | Error::NothingToMerge(_) => 5,
         Error::BranchProtected(_) => 6,
         // 7: an integrity check found problems (fsck, verify, audit verify).

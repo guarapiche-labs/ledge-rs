@@ -101,7 +101,11 @@ def test_writes_are_staged_until_commit(opts: dict) -> None:
     fs.rm(f"ledge://{r}/feature/final", recursive=True)
     assert not fs.exists(f"ledge://{r}/feature/final")
     fs.rm(f"ledge://{r}/feature/c.csv")
-    assert {p for p, _ in repo.uncommitted("feature")} == {"out/x.csv"}  # back to the committed file, deleted
+    # The committed file is deleted. Paths written and deleted again are listed
+    # too: they would hide what a merge brings in (#395).
+    assert dict(repo.uncommitted("feature")) == dict.fromkeys(
+        ["c.csv", "final/x.csv", "final/y.csv", "out/x.csv", "out/y.csv"], "removed"
+    )
 
 
 def test_auto_commit(opts: dict) -> None:

@@ -502,7 +502,7 @@ async fn a_destination_dirtied_while_merges_wait_fails_them() {
     release.send(()).unwrap();
     let _ = held.await.unwrap(); // it may have checked before the write
     assert!(
-        matches!(a.await.unwrap(), Err(Error::DestinationDirty(b)) if b == "main"),
+        matches!(a.await.unwrap(), Err(Error::DestinationDirty { branch, .. }) if branch == "main"),
         "the waiting merge sees the dirty destination"
     );
     assert!(r.get("main", "a.csv").await.unwrap().is_none());

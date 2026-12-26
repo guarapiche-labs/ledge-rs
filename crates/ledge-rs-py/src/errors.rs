@@ -48,7 +48,8 @@ create_exception!(
     ledgers,
     DirtyBranchError,
     LedgeError,
-    "Destination branch has uncommitted changes."
+    "The branch has uncommitted changes, so nothing can be merged, reverted or batch-committed \
+     on it: `commit` or `reset` first. `args[1]` lists its files (at most 100)."
 );
 create_exception!(
     ledgers,
@@ -157,7 +158,7 @@ pub(crate) fn to_py(e: core::Error) -> PyErr {
         core::Error::ConcurrentUpdate(_) => ConcurrentUpdateError::new_err(msg),
         core::Error::NoChanges(_) => NoChangesError::new_err(msg),
         core::Error::NothingToMerge(_) => NothingToMergeError::new_err(msg),
-        core::Error::DestinationDirty(_) => DirtyBranchError::new_err(msg),
+        core::Error::DestinationDirty { paths, .. } => DirtyBranchError::new_err((msg, paths)),
         core::Error::BranchProtected(_) => BranchProtectedError::new_err(msg),
         core::Error::Unauthenticated(_) => AuthenticationError::new_err(msg),
         core::Error::Forbidden(_) => std_error(|t| &t.permission_denied, msg),

@@ -129,8 +129,11 @@ def test_errors_are_typed(repo: ledgers.Repository) -> None:
     repo.create_branch("dev")
     repo.commit_files("dev", {"x": b"1"}, "x")
     repo.put("main", "dirty", b"1")
-    with pytest.raises(ledgers.DirtyBranchError):
+    with pytest.raises(ledgers.DirtyBranchError) as dirty:
         repo.merge("dev", "main")
+    assert dirty.value.args[1] == ["dirty"]
+    with pytest.raises(ledgers.DirtyBranchError):  # also batch commits (#395)
+        repo.commit_files("main", {"y": b"1"}, "y")
     assert issubclass(ledgers.ConflictError, ledgers.LedgeError)
 
 

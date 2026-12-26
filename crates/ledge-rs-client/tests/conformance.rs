@@ -492,6 +492,20 @@ async fn streaming(r: &dyn Repo) {
         .await
         .unwrap();
     assert_eq!(up.size, 6);
+    // Uncommitted files refuse a batch commit, by name (#395).
+    let batch = BTreeMap::from([("up.txt".into(), Some(up.clone()))]);
+    let dirty = r
+        .commit_changes("stream", batch, "refused", BTreeMap::new(), None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&dirty, Error::DestinationDirty { branch, paths }
+            if branch == "stream" && *paths == ["big.bin"]),
+        "{dirty:?}"
+    );
+    r.commit("stream", "big", BTreeMap::new(), None)
+        .await
+        .unwrap();
     r.commit_changes(
         "stream",
         BTreeMap::from([("up.txt".into(), Some(up))]),
