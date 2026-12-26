@@ -27,6 +27,7 @@ pub enum ErrorKind {
     ObjectNotFound,
     AlreadyExists,
     MergeConflict,
+    HeadMoved,
     DirtyBranch,
     NoChanges,
     NothingToMerge,
@@ -55,8 +56,12 @@ pub struct Problem {
     pub status: u16,
     /// Human-readable detail.
     pub detail: String,
-    /// Conflicting paths (`merge-conflict` only).
+    /// Conflicting paths (`merge-conflict`), or the caller's paths that changed (`head-moved`).
     pub paths: Option<Vec<String>>,
+    /// The head the commit expected (`head-moved` only, design 0017).
+    pub expected: Option<String>,
+    /// The branch's head when it was checked (`head-moved` only).
+    pub head: Option<String>,
 }
 
 /// An object version: where the bytes are and what they are.
@@ -480,7 +485,7 @@ impl Modify for ErrorResponses {
             (
                 "409",
                 "Conflict",
-                "`already-exists`, `merge-conflict` (with `paths`), `dirty-branch`, `no-changes` or `nothing-to-merge`",
+                "`already-exists`, `merge-conflict` (with `paths`), `head-moved` (with `expected`, `head` and `paths`; design 0017), `dirty-branch`, `no-changes` or `nothing-to-merge`",
             ),
             (
                 "410",

@@ -10,8 +10,9 @@ use std::time::Duration;
 use bytes::Bytes;
 use ledge_rs_client::{Client, Credentials};
 use ledge_rs_core::{
-    ByteRange, CopyOptions, DataCheck, Error, FsckOptions, GcOptions, MergeOptions, MergeStrategy,
-    ObjectOptions, Repo, RepoOptions, Repository, ResetScope, TreeConfig,
+    ByteRange, CommitId, CopyOptions, DataCheck, Error, ExpectedHead, FsckOptions, GcOptions,
+    MergeOptions, MergeStrategy, ObjectOptions, Repo, RepoOptions, Repository, ResetScope,
+    TreeConfig,
 };
 use ledge_rs_server::identity::{AuthMode, Authenticator};
 use ledge_rs_server::principals::PrincipalStore;
@@ -215,11 +216,73 @@ async fn suite(r: Arc<dyn Repo>) {
         );
     }
     changes.insert("data/b.csv".into(), None);
-    r.commit_changes("batch", changes, "batch", none(), None)
+    let based_on = r.resolve("batch").await.unwrap();
+    let batch = r
+        .commit_changes(
+            "batch",
+            changes,
+            ExpectedHead::Paths(based_on),
+            "batch",
+            none(),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(r.list("batch", "out/").await.unwrap().len(), 3);
     assert_eq!(r.get("batch", "data/b.csv").await.unwrap(), None);
+
+    // expected head (design 0017): a second writer from the same head
+    let p0 = r
+        .upload(Bytes::from("other"), &ObjectOptions::default())
+        .await
+        .unwrap();
+    let again = |expected| {
+        r.commit_changes(
+            "batch",
+            BTreeMap::from([
+                ("out/p0".to_owned(), Some(p0.clone())),
+                ("out/new".to_owned(), Some(p0.clone())),
+            ]),
+            expected,
+            "late",
+            none(),
+            None,
+        )
+    };
+    match again(ExpectedHead::Paths(based_on)).await.unwrap_err() {
+        Error::HeadMoved {
+            branch,
+            expected,
+            head,
+            paths,
+        } => {
+            assert_eq!(
+                (branch.as_str(), expected, head),
+                ("batch", based_on, batch)
+            );
+            assert_eq!(paths, vec!["out/p0".to_owned()]);
+        }
+        e => panic!("expected HeadMoved, got {e:?}"),
+    }
+    let err = again(ExpectedHead::Exact(based_on)).await.unwrap_err();
+    assert!(
+        matches!(&err, Error::HeadMoved { paths, .. } if paths.is_empty()),
+        "{err:?}"
+    );
+    assert_eq!(
+        r.resolve("batch").await.unwrap(),
+        batch,
+        "nothing committed"
+    );
+    let unknown: CommitId = "0".repeat(64).parse().unwrap();
+    assert!(matches!(
+        again(ExpectedHead::Paths(unknown)).await.unwrap_err(),
+        Error::NotFound(_)
+    ));
+    again(ExpectedHead::Exact(batch)).await.unwrap();
+    r.reset_hard("batch", &batch.to_string()).await.unwrap();
+    again(ExpectedHead::Any).await.unwrap();
+    r.reset_hard("batch", &batch.to_string()).await.unwrap();
 
     // reset, reset --hard, revert, delete
     r.put("batch", "tmp/1", b("t"), &ObjectOptions::default())
@@ -438,6 +501,7 @@ async fn streaming(r: &dyn Repo) {
     r.commit_changes(
         "stream",
         BTreeMap::from([("up.txt".into(), Some(up))]),
+        ExpectedHead::Any,
         "streamed upload",
         BTreeMap::new(),
         None,

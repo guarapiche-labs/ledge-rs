@@ -28,6 +28,7 @@ def opts(request: pytest.FixtureRequest, tmp_path: Path) -> dict:
         "main",
         {"customers.csv": b"id,name\n1,Ada\n2,Grace\n", "raw/2026/a.json": b'{"x":1}\n', "raw/b.txt": b"b"},
         "load",
+        expected_head="any",
     )
     repo.create_branch("feature")
     return {"location": location, "repo": name}

@@ -229,7 +229,7 @@ async fn responses_match_the_documented_types() {
         .call(
             M::POST,
             "/repos/docs/branches/dev/commits",
-            Some(json!({"message": "direct", "changes": {"c.txt": serde_json::to_value(up_entry(&up)).unwrap(), "a/b.csv": null}})),
+            Some(json!({"message": "direct", "changes": {"c.txt": serde_json::to_value(up_entry(&up)).unwrap(), "a/b.csv": null}, "expected_head": "any"})),
         )
         .await;
     let _: Commit = s

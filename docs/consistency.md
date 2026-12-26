@@ -8,20 +8,21 @@ What ledge-rs guarantees when several writers work on the same repository at onc
 - **Contention is serialized, not lost.** When two commits or merges race on one branch, the one that loses the conditional write re-reads the branch and rebuilds on the new head, with backoff. If the branch keeps moving, the call eventually gives up with [`concurrent-update`](errors.md#concurrent-update) (HTTP 503 with `Retry-After`), and nothing has changed.
 - **No split brain, no stale writers.** There is no leader to fail over. A writer working from an outdated branch state is rejected by the conditional write, and a sequence number on every update means an old state can't be mistaken for the current one (no ABA).
 - **Immutable history.** Commits and tree nodes are content-addressed and never rewritten, so a commit ID names the same content for as long as its data exists (see [garbage collection](#garbage-collection-and-old-commit-ids)).
+- **Batch commits don't overwrite each other silently.** `commit_changes` (Python `commit_files`, HTTP `expected_head`) states the commit its changes are based on. If one of its paths changed on the branch since then, it fails with [`head-moved`](errors.md#head-moved), lists those paths, and commits nothing. Writers of different paths (one partition each) don't fail each other; `check: "exact"` fails if the branch moved at all, and `"any"` opts out ([design 0017](design/0017-expected-head.md)).
 - **Merges detect write-write conflicts.** A three-way merge compares whole paths. If both sides changed the same path differently, the merge fails with [`merge-conflict`](errors.md#merge-conflict) and lists the paths, unless you choose a `strategy`. A merge into a branch with uncommitted changes fails with [`dirty-branch`](errors.md#dirty-branch).
 - **The client's automatic retries are safe.** The Rust client (and so Python and the CLI) retries only HTTP 429 (up to three times) and HTTP 503 [`concurrent-update`](errors.md#concurrent-update) (up to twice). The server returns both only when nothing ran or changed. It never resends streamed uploads.
 
 ## Limits today
 
-### `commit_changes` is last-writer-wins per path
+### Requests without an expected head (until 0.3.0)
 
-`commit_changes` (the batch path that commits without staging) applies its changes to whatever the branch head is at that moment. If two writers change the same path at the same time, both calls succeed, and the later one's version is what the branch keeps. The earlier version is still in history, but nobody is told.
-
-**What to do:** give each pipeline run its own branch and merge it. A merge *does* detect that both sides changed the same path. An optional "expected head" check is planned: [#266](https://github.com/guarapiche-labs/ledge-rs/issues/266).
+`ledge-server` 0.2 still accepts a commit with `changes` but no `expected_head`, from older clients. It commits it with no check (last-writer-wins per path, as before 0.2), logs a warning, and answers with a `Deprecation` header. From 0.3.0 the field is required.
 
 ### Retrying after a timeout isn't idempotent
 
 Writes, commits and merges carry no request ID. If a call times out, or its response is lost, you can't tell whether it landed. Retrying it can apply the change twice, or put back an old value over a newer one that another writer wrote in between.
+
+A batch commit retried after a timeout may fail with [`head-moved`](errors.md#head-moved) naming its own paths: the first attempt landed. Check `log` for your commit.
 
 **What to do:** after a timeout, read the branch head (and the path) before retrying, instead of retrying blindly. With a branch per run, repeating a merge that already landed returns [`nothing-to-merge`](errors.md#nothing-to-merge), so treat that as success. Idempotency keys are planned: [#267](https://github.com/guarapiche-labs/ledge-rs/issues/267).
 

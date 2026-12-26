@@ -36,7 +36,14 @@ impl Repository {
     /// bypassing staging. A value is `bytes`, a table (written like
     /// `write_table` with its defaults, by the path's extension), or `None`
     /// to delete the path. Returns the commit id.
-    #[pyo3(signature = (branch, files, message, metadata = None, *, author = None))]
+    ///
+    /// `expected_head` is the commit the files are based on: take
+    /// `repo.resolve(branch)` before preparing them. If one of these paths
+    /// changed on the branch since then, nothing is committed and
+    /// `HeadMovedError` names them. `check="exact"` fails if the branch moved
+    /// at all. `expected_head="any"` commits without a check.
+    #[pyo3(signature = (branch, files, message, metadata = None, *, expected_head, author = None, check = None))]
+    #[allow(clippy::too_many_arguments)] // the Python signature
     fn commit_files(
         &self,
         py: Python<'_>,
@@ -44,8 +51,11 @@ impl Repository {
         files: BTreeMap<String, Option<Bound<'_, PyAny>>>,
         message: &str,
         metadata: Option<BTreeMap<String, String>>,
+        expected_head: &str,
         author: Option<String>,
+        check: Option<&str>,
     ) -> PyResult<String> {
+        let expected = parse_expected(expected_head, check)?;
         let files = content::contents(py, files)?;
         let repo = self.inner.clone();
         let fut = async move {
@@ -68,7 +78,7 @@ impl Repository {
                 .await?;
             let metadata = metadata.unwrap_or_default();
             Ok(repo
-                .commit_changes(branch, changes, message, metadata, author)
+                .commit_changes(branch, changes, expected, message, metadata, author)
                 .await?)
         };
         Ok(content::run(py, fut)?.to_string())
@@ -193,5 +203,29 @@ impl Repository {
                 Ok(d)
             })
             .collect()
+    }
+}
+
+/// `commit_files`' `expected_head` and `check` (design 0017).
+fn parse_expected(expected_head: &str, check: Option<&str>) -> PyResult<core::ExpectedHead> {
+    if expected_head == "any" {
+        return match check {
+            None => Ok(core::ExpectedHead::Any),
+            Some(_) => Err(invalid_argument(
+                "check needs a commit id in expected_head, not 'any'",
+            )),
+        };
+    }
+    let id: core::CommitId = expected_head.parse().map_err(|_| {
+        invalid_argument(format!(
+            "expected_head must be a commit id (repo.resolve(branch)) or 'any', not {expected_head:?}"
+        ))
+    })?;
+    match check {
+        None | Some("paths") => Ok(core::ExpectedHead::Paths(id)),
+        Some("exact") => Ok(core::ExpectedHead::Exact(id)),
+        Some(other) => Err(invalid_argument(format!(
+            "check must be 'paths' or 'exact', not {other:?}"
+        ))),
     }
 }

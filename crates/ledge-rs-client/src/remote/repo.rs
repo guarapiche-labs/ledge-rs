@@ -6,8 +6,8 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use ledge_rs_core::{
     ByteRange, ByteStream, Change, Commit, CommitId, CopyOptions, DataCheck, Entry, Error,
-    FsckOptions, FsckReport, GcOptions, GcReport, Listing, MergeOptions, MergeStrategy,
-    ObjectOptions, Repo, ResetScope, Result, SignatureReport, UploadStream,
+    ExpectedHead, FsckOptions, FsckReport, GcOptions, GcReport, Listing, MergeOptions,
+    MergeStrategy, ObjectOptions, Repo, ResetScope, Result, SignatureReport, UploadStream,
 };
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -404,15 +404,22 @@ impl Repo for RemoteRepository {
         &self,
         branch: &str,
         changes: BTreeMap<String, Option<Entry>>,
+        expected: ExpectedHead,
         message: &str,
         metadata: BTreeMap<String, String>,
         author: Option<String>,
     ) -> Result<CommitId> {
-        self.commit_call(
-            &["branches", branch, "commits"],
-            json!({"message": message, "metadata": metadata, "author": author, "changes": changes}),
-        )
-        .await
+        let mut body =
+            json!({"message": message, "metadata": metadata, "author": author, "changes": changes});
+        match expected {
+            ExpectedHead::Any => body["expected_head"] = json!("any"),
+            ExpectedHead::Paths(id) | ExpectedHead::Exact(id) => {
+                body["expected_head"] = json!(id.to_string());
+                body["check"] = json!(expected.check());
+            }
+        }
+        self.commit_call(&["branches", branch, "commits"], body)
+            .await
     }
 
     async fn merge(

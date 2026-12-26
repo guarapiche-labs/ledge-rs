@@ -62,7 +62,13 @@ async fn main() {
             let entry = repo.upload(Bytes::from(content.to_string())).await.unwrap();
             let changes = BTreeMap::from([((*path).to_string(), Some(entry))]);
             let id = repo
-                .commit_changes("main", changes, "written from Rust", BTreeMap::new())
+                .commit_changes(
+                    "main",
+                    changes,
+                    ledge_rs_core::ExpectedHead::Any,
+                    "written from Rust",
+                    BTreeMap::new(),
+                )
                 .await
                 .unwrap();
             println!("{id}");

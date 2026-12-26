@@ -27,6 +27,45 @@ pub struct MergeOptions {
     pub metadata: BTreeMap<String, String>,
 }
 
+/// What a batch commit ([`Repository::commit_changes`](crate::Repository::commit_changes))
+/// assumes about the branch it commits to (design 0017).
+///
+/// A caller states the head its changes are based on, so two writers that
+/// read the same head can't silently overwrite each other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExpectedHead {
+    /// Fail with [`Error::HeadMoved`](crate::Error::HeadMoved) if any of the
+    /// commit's paths differs between this commit and the branch head: the
+    /// default way to commit. Writers of different paths don't fail each other.
+    Paths(crate::CommitId),
+    /// Fail if the branch head is not exactly this commit.
+    Exact(crate::CommitId),
+    /// No check: apply to whatever the head is. Explicit, so it's never the
+    /// accidental default.
+    Any,
+}
+
+impl ExpectedHead {
+    /// The commit the caller expects, if any.
+    #[must_use]
+    pub fn commit(&self) -> Option<crate::CommitId> {
+        match self {
+            Self::Paths(c) | Self::Exact(c) => Some(*c),
+            Self::Any => None,
+        }
+    }
+
+    /// The check's name: `paths`, `exact` or `any` (the HTTP API's spelling).
+    #[must_use]
+    pub fn check(&self) -> &'static str {
+        match self {
+            Self::Paths(_) => "paths",
+            Self::Exact(_) => "exact",
+            Self::Any => "any",
+        }
+    }
+}
+
 /// Optional attributes of a written object.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ObjectOptions {
