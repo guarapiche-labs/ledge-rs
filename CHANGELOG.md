@@ -1,5 +1,58 @@
 # Changelog
 
+## [0.1.2](https://github.com/guarapiche-labs/ledge-rs/compare/v0.1.1...v0.1.2) (2026-12-26)
+
+
+### Features
+
+* **client:** retry 503 concurrent-update twice after Retry-After: the server ran nothing ([#135](https://github.com/guarapiche-labs/ledge-rs/issues/135)) ([#339](https://github.com/guarapiche-labs/ledge-rs/issues/339)) ([7db7977](https://github.com/guarapiche-labs/ledge-rs/commit/7db797737f4aad115820e1970cebf9d5e4614484))
+* **core:** add BranchStore object_store adapter ([#55](https://github.com/guarapiche-labs/ledge-rs/issues/55)) ([#331](https://github.com/guarapiche-labs/ledge-rs/issues/331)) ([4dbb83b](https://github.com/guarapiche-labs/ledge-rs/commit/4dbb83b4c11bcdfa95b42f964206d73bad61a85a))
+* **core:** merge queue: merges into a branch prepared in parallel, published in batches, one commit each ([#135](https://github.com/guarapiche-labs/ledge-rs/issues/135)) ([#334](https://github.com/guarapiche-labs/ledge-rs/issues/334)) ([a691fa9](https://github.com/guarapiche-labs/ledge-rs/commit/a691fa9f4b49fbffa50fe951e9056ca7b2ff2b30))
+* **python:** DataFrames in and out: write_table, read_table, and tables in put and commit_files ([#300](https://github.com/guarapiche-labs/ledge-rs/issues/300)) ([#326](https://github.com/guarapiche-labs/ledge-rs/issues/326)) ([f67e9b8](https://github.com/guarapiche-labs/ledge-rs/commit/f67e9b8bfdce116fc06daa6c630057c6948b0ec8))
+* **server:** merge queue limits as flags and chart values, its metrics, a dashboard row and an alert; docs ([#135](https://github.com/guarapiche-labs/ledge-rs/issues/135)) ([#337](https://github.com/guarapiche-labs/ledge-rs/issues/337)) ([47a9d09](https://github.com/guarapiche-labs/ledge-rs/commit/47a9d09c12b2db25b5cd6bb464e63708b3fbc34c))
+* **server:** route each branch's merges to one replica: peers from a headless Service, rendezvous ownership, forwarding re-authenticated by the owner ([#135](https://github.com/guarapiche-labs/ledge-rs/issues/135)) ([#340](https://github.com/guarapiche-labs/ledge-rs/issues/340)) ([a4a5f0c](https://github.com/guarapiche-labs/ledge-rs/commit/a4a5f0cccb7e366c929a7350de0026879ce19c38))
+* **ui:** a branch's uncommitted changes with their diffs, and a table's column changes above its diff ([#48](https://github.com/guarapiche-labs/ledge-rs/issues/48)) ([#349](https://github.com/guarapiche-labs/ledge-rs/issues/349)) ([3ae0d19](https://github.com/guarapiche-labs/ledge-rs/commit/3ae0d19938daed614898f4105fdccf55bf896312))
+
+
+### Bug fixes
+
+* **core:** a failed audit flush neither writes a batch's events twice nor stops the stream for good; tests for the writer ([#362](https://github.com/guarapiche-labs/ledge-rs/issues/362), [#348](https://github.com/guarapiche-labs/ledge-rs/issues/348)) ([#364](https://github.com/guarapiche-labs/ledge-rs/issues/364)) ([808702f](https://github.com/guarapiche-labs/ledge-rs/commit/808702f4ff74c0cdfc1c6510c83f7908e0b42028))
+* **core:** audit verify reads the manifest before listing the batches, so a flush meanwhile is no longer reported as a truncated or deleted stream ([#383](https://github.com/guarapiche-labs/ledge-rs/issues/383)) ([#384](https://github.com/guarapiche-labs/ledge-rs/issues/384)) ([7c504f4](https://github.com/guarapiche-labs/ledge-rs/commit/7c504f40fe2c6a2cb034292ff27b9cb943e08610))
+* **core:** resetting a path or a prefix emits an audit event with the discarded paths ([#387](https://github.com/guarapiche-labs/ledge-rs/issues/387)) ([#391](https://github.com/guarapiche-labs/ledge-rs/issues/391)) ([c409539](https://github.com/guarapiche-labs/ledge-rs/commit/c4095390b7b0a5c8c6f03ba9e67f0e897f47b713))
+* **core:** the merge queue answers every member of a failed batch with the same kind, promises nothing after a panic or an unverified CAS, and never moves a branch back past its own batch ([#370](https://github.com/guarapiche-labs/ledge-rs/issues/370)) ([#377](https://github.com/guarapiche-labs/ledge-rs/issues/377)) ([4c91e3f](https://github.com/guarapiche-labs/ledge-rs/commit/4c91e3f5f978c7c8cedb5dc4c673719e3b7d20c6))
+* **core:** the merge queue's limits are checked when a repository is created or opened; a batch of 0 merges hung every merge ([#371](https://github.com/guarapiche-labs/ledge-rs/issues/371)) ([#375](https://github.com/guarapiche-labs/ledge-rs/issues/375)) ([a6a428a](https://github.com/guarapiche-labs/ledge-rs/commit/a6a428a8c4e798450633b2d872d5e2a6dad3ad86))
+* **server:** with routing on, ledge-server starts on a system without CA certificates: forwarding is plain HTTP and loads no roots ([#372](https://github.com/guarapiche-labs/ledge-rs/issues/372)) ([#376](https://github.com/guarapiche-labs/ledge-rs/issues/376)) ([a2f7f1c](https://github.com/guarapiche-labs/ledge-rs/commit/a2f7f1ce5eac07b0ebd9374ec3b7a2a377fb6d70))
+* **ui:** page the repository list (50 per page by name) and read its rows 8 at a time ([#287](https://github.com/guarapiche-labs/ledge-rs/issues/287)) ([#346](https://github.com/guarapiche-labs/ledge-rs/issues/346)) ([e3ef9f1](https://github.com/guarapiche-labs/ledge-rs/commit/e3ef9f16a5df0285a201d3ebacd3cc79d8d2a1ec))
+
+
+### Performance
+
+* **core:** TreeBatch, deferred node writes; tree.rs split into a tree/ module ([#135](https://github.com/guarapiche-labs/ledge-rs/issues/135)) ([#327](https://github.com/guarapiche-labs/ledge-rs/issues/327)) ([01fa72b](https://github.com/guarapiche-labs/ledge-rs/commit/01fa72b2824d61455d1f788b1bca45d673a64e88))
+* **core:** Trees::apply stores its nodes in one round and loads its leaves in one round ([#328](https://github.com/guarapiche-labs/ledge-rs/issues/328)) ([#338](https://github.com/guarapiche-labs/ledge-rs/issues/338)) ([b54f731](https://github.com/guarapiche-labs/ledge-rs/commit/b54f731daa9a5f4e2a190b57b342286ac1d5cc56))
+
+
+### Documentation
+
+* architecture review and craftsmanship audit of 2026-12-25: progress on every earlier finding, AR-17–AR-21, RC-12–RC-16, WF-05–WF-06 ([#374](https://github.com/guarapiche-labs/ledge-rs/issues/374)) ([3961e85](https://github.com/guarapiche-labs/ledge-rs/commit/3961e85384f2caa070feb71e383fc3f0798c1618))
+* **design:** 0012 proposal: per-replica audit stream heads, no cross-replica contention in sync mode ([#191](https://github.com/guarapiche-labs/ledge-rs/issues/191)) ([#380](https://github.com/guarapiche-labs/ledge-rs/issues/380)) ([cc1174e](https://github.com/guarapiche-labs/ledge-rs/commit/cc1174e885ff18285a3776fbc3606235f1e7c2f8))
+* **design:** 0019 merge queue and group commit for hot branches ([#135](https://github.com/guarapiche-labs/ledge-rs/issues/135)) ([#323](https://github.com/guarapiche-labs/ledge-rs/issues/323)) ([5d175f3](https://github.com/guarapiche-labs/ledge-rs/commit/5d175f33ad455e9f6f5543487e3caf1ed5171101))
+* **design:** 0021 idempotency keys for commits and merges, and staged writes that recognise their own committed record ([#267](https://github.com/guarapiche-labs/ledge-rs/issues/267), [#270](https://github.com/guarapiche-labs/ledge-rs/issues/270)) ([#347](https://github.com/guarapiche-labs/ledge-rs/issues/347)) ([ac8b866](https://github.com/guarapiche-labs/ledge-rs/commit/ac8b866d170d3b2e09e1507437aa60b7af87da70))
+* **design:** 0022 merge base and ahead/behind on Repo, and three-dot compare ([#209](https://github.com/guarapiche-labs/ledge-rs/issues/209), [#47](https://github.com/guarapiche-labs/ledge-rs/issues/47)) ([#355](https://github.com/guarapiche-labs/ledge-rs/issues/355)) ([9b57123](https://github.com/guarapiche-labs/ledge-rs/commit/9b57123b7f2dfab0192309d1521aa4f526377cf4))
+* **design:** 0023 bounded-memory listings: streaming Store lists, gc and fsck by shard, paginated list and diff ([#149](https://github.com/guarapiche-labs/ledge-rs/issues/149)) ([#358](https://github.com/guarapiche-labs/ledge-rs/issues/358)) ([73fea47](https://github.com/guarapiche-labs/ledge-rs/commit/73fea47088c3cbf21c874d431ce1430db43e0c4f))
+* **design:** 0024 a recovery window for deleted branches ([#279](https://github.com/guarapiche-labs/ledge-rs/issues/279)) ([#378](https://github.com/guarapiche-labs/ledge-rs/issues/378)) ([5d722b8](https://github.com/guarapiche-labs/ledge-rs/commit/5d722b85c74f1e7de2b79ee3a2aedd8daf51a707))
+* **design:** 0025 fair turns between merge publishers that race on one branch ([#368](https://github.com/guarapiche-labs/ledge-rs/issues/368)) ([#379](https://github.com/guarapiche-labs/ledge-rs/issues/379)) ([4b7cf41](https://github.com/guarapiche-labs/ledge-rs/commit/4b7cf412b2edb5d376b8a508d2aacaa5ca6d6ecc))
+* **design:** 0026 staging compaction: sealed tokens folded into sorted segments ([#39](https://github.com/guarapiche-labs/ledge-rs/issues/39)) ([#381](https://github.com/guarapiche-labs/ledge-rs/issues/381)) ([00e01db](https://github.com/guarapiche-labs/ledge-rs/commit/00e01db2f3f88b68bdafc283fe0b600d02489eee))
+* **design:** 0027 GC checkpoints: a run costs what changed, not all of history ([#269](https://github.com/guarapiche-labs/ledge-rs/issues/269)); index rows and statuses of the merged designs ([#388](https://github.com/guarapiche-labs/ledge-rs/issues/388)) ([6f4c4ab](https://github.com/guarapiche-labs/ledge-rs/commit/6f4c4ab4e2ee846c4a2d9838bc745c70d0297ca8))
+* **design:** index and status lines match main: layout v1 shipped, the storage audit sink, request limits and the wall lock implemented, the merge queue's PRs ([#367](https://github.com/guarapiche-labs/ledge-rs/issues/367)) ([1e21ecc](https://github.com/guarapiche-labs/ledge-rs/commit/1e21eccd07f12e1323362411e5154f6a910551de))
+* status at the end of session 12 (the merge queue and routing done, 0.1.2 next, breaking PRs wait for 0.2.0) ([#361](https://github.com/guarapiche-labs/ledge-rs/issues/361)) ([dbddc95](https://github.com/guarapiche-labs/ledge-rs/commit/dbddc958fb09df0ed4fa8521394f86e0931cf968))
+
+
+### Code refactoring
+
+* **client:** split lib.rs (1,340 lines) by concern: credentials, HTTP and errors, wire parsing, Client, RemoteRepository ([#329](https://github.com/guarapiche-labs/ledge-rs/issues/329)) ([#333](https://github.com/guarapiche-labs/ledge-rs/issues/333)) ([37c55fd](https://github.com/guarapiche-labs/ledge-rs/commit/37c55fd55584c7348490bbc2fd536e119c6c1571))
+* **cli:** split main.rs (1,538 lines) by concern: clap types, opening, output, admin, and one module per command group ([#311](https://github.com/guarapiche-labs/ledge-rs/issues/311)) ([#332](https://github.com/guarapiche-labs/ledge-rs/issues/332)) ([e64b064](https://github.com/guarapiche-labs/ledge-rs/commit/e64b064ab67064a9e9cdb9f653ca3b7368738716))
+* **core:** split audit.rs (1,105 lines) into an audit/ module: events, keys, stored format, writer, reading, verifying, time ([#330](https://github.com/guarapiche-labs/ledge-rs/issues/330)) ([#335](https://github.com/guarapiche-labs/ledge-rs/issues/335)) ([8c0a582](https://github.com/guarapiche-labs/ledge-rs/commit/8c0a582d5543b4dd9e182209a3310c90f7eda2f0))
+
 ## [0.1.1](https://github.com/guarapiche-labs/ledge-rs/compare/v0.1.0...v0.1.1) (2026-12-24)
 
 
