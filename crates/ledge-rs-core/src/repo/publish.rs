@@ -31,11 +31,10 @@ struct Tip {
 
 /// One member's outcome in an attempt.
 enum Outcome {
-    /// Its commit, the tip it was built on, and its bytes (to store).
+    /// Its commit and the tip it was built on.
     Built {
         id: CommitId,
         before: CommitId,
-        bytes: Bytes,
     },
     Failed(Error),
 }
@@ -51,9 +50,11 @@ impl Repository {
         let Batch { members, head } = batch;
         let mut head = head;
         let mut last_err = None;
-        // An attempt whose compare-and-swap failed and couldn't be checked:
-        // it may have landed, so later attempts look for it first (#370).
-        let mut unverified: Option<Unverified> = None;
+        // Attempts whose compare-and-swap failed and may still land (either
+        // because the check failed, or because the branch hasn't moved yet and
+        // a stalled write can still arrive later): later attempts look for
+        // them first (#370).
+        let mut unverified: Vec<Unverified> = Vec::new();
         for attempt in 0..MERGE_ATTEMPTS {
             if attempt > 0 {
                 backoff(attempt).await;
@@ -68,17 +69,19 @@ impl Repository {
                     }
                 },
             };
-            if let Some(u) = unverified.take() {
-                match self.contains(state.commit, u.tip).await {
-                    Ok(true) => {
+            if !unverified.is_empty() {
+                match self
+                    .check_unverified(&mut unverified, &state, &version)
+                    .await
+                {
+                    Ok(Some(u)) => {
                         return self
                             .finish(dest, members, u.before, (state, version), u.outcomes)
                             .await;
                     }
-                    Ok(false) => {} // it didn't land: build again on this head
+                    Ok(None) => {}
                     Err(e) => {
                         last_err = Some(e);
-                        unverified = Some(u);
                         continue;
                     }
                 }
@@ -87,38 +90,82 @@ impl Repository {
                 Ok(Attempt::Published(next, outcomes)) => {
                     return self.finish(dest, members, state, next, outcomes).await;
                 }
-                Ok(Attempt::AllFailed(outcomes)) => {
+                Ok(Attempt::AllFailed(outcomes)) if unverified.is_empty() => {
                     answer(members, outcomes);
                     return (Some((state, version)), Vec::new());
+                }
+                Ok(Attempt::AllFailed(_)) => {
+                    // A stalled CAS on this same branch version may still land,
+                    // so we cannot promise nothing ran (e.g. `DestinationDirty`).
+                    let why = unknown_outcome(format!(
+                        "publishing merges into {dest} failed, and whether they landed is unknown"
+                    ));
+                    reply_all(members, why);
+                    return (None, Vec::new());
                 }
                 Ok(Attempt::Lost) => {
                     self.observe_queue(|o, repo| o.cas_retried(repo, dest));
                 }
                 Ok(Attempt::Unverified(u, e)) => {
                     last_err = Some(e);
-                    unverified = Some(u);
+                    if !unverified.iter().any(|existing| existing.tip == u.tip) {
+                        unverified.push(u);
+                    }
                 }
                 Err(e) => last_err = Some(e),
             }
         }
         // Every member gets the same kind of error (#370): `ConcurrentUpdate`
         // only if every attempt lost (nothing ran), and an outcome unknown
-        // if one of them may have landed.
-        let why = match (last_err, unverified) {
-            (_, Some(_)) => unknown_outcome(format!(
+        // if one of them may still land.
+        let why = match (last_err, unverified.is_empty()) {
+            (Some(e), false) => unknown_outcome(format!(
+                "publishing merges into {dest} failed ({e}), and whether they landed is unknown"
+            )),
+            (None, false) => unknown_outcome(format!(
                 "publishing merges into {dest} failed, and whether they landed is unknown"
             )),
-            (Some(e), None) => e,
-            (None, None) => Error::ConcurrentUpdate(dest.into()),
+            (Some(e), true) => e,
+            (None, true) => Error::ConcurrentUpdate(dest.into()),
         };
-        let mut members = members.into_iter();
-        if let Some(first) = members.next() {
-            for w in members {
-                let _ = w.reply.send(Err(same_kind(&why)));
-            }
-            let _ = first.reply.send(Err(why));
-        }
+        reply_all(members, why);
         (None, Vec::new())
+    }
+
+    /// Check previously unverified attempts against the current branch state.
+    /// Returns one that landed, drops any whose `If-Match` version is now dead
+    /// (the branch moved elsewhere), and keeps any whose branch state and
+    /// version haven't changed (a stalled put could still land).
+    async fn check_unverified(
+        &self,
+        unverified: &mut Vec<Unverified>,
+        state: &BranchState,
+        version: &Version,
+    ) -> Result<Option<Unverified>> {
+        let mut i = 0;
+        while i < unverified.len() {
+            if state.commit == unverified[i].before.commit {
+                // A commit built on `before` has strictly higher generation
+                // than `before`, so it cannot be in `state.commit`'s history.
+                if *version == unverified[i].before_version && *state == unverified[i].before {
+                    i += 1;
+                } else {
+                    unverified.swap_remove(i);
+                }
+                continue;
+            }
+            if self.contains(state.commit, unverified[i].tip).await? {
+                return Ok(Some(unverified.swap_remove(i)));
+            }
+            // The branch moved elsewhere without our tip. Drop it once its
+            // `If-Match` version can no longer match.
+            if *version != unverified[i].before_version || *state != unverified[i].before {
+                unverified.swap_remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        Ok(None)
     }
 
     /// Whether `head` is `tip` or descends from it.
@@ -143,6 +190,7 @@ impl Repository {
         let trees = self.inner.trees.batch();
         let mut pending = PendingCommits::new();
         let mut outcomes = Vec::with_capacity(members.len());
+        let mut commits: Vec<(CommitId, Bytes)> = Vec::with_capacity(members.len());
         for w in members {
             let built = self.build(&trees, &pending, &w.merge, tip).await;
             outcomes.push(match built {
@@ -150,7 +198,8 @@ impl Repository {
                     let before = tip.id;
                     tip = next;
                     pending.insert(id, commit);
-                    Outcome::Built { id, before, bytes }
+                    commits.push((id, bytes));
+                    Outcome::Built { id, before }
                 }
                 Err(e) => Outcome::Failed(e),
             });
@@ -159,13 +208,6 @@ impl Repository {
             return Ok(Attempt::AllFailed(outcomes)); // nothing to publish
         }
         // One round: the dirty check, every new node, every new commit.
-        let commits: Vec<(CommitId, Bytes)> = outcomes
-            .iter()
-            .filter_map(|o| match o {
-                Outcome::Built { id, bytes, .. } => Some((*id, bytes.clone())),
-                Outcome::Failed(_) => None,
-            })
-            .collect();
         let store_commits =
             futures::stream::iter(commits.into_iter().map(|(id, bytes)| async move {
                 self.inner
@@ -198,12 +240,16 @@ impl Repository {
                 };
                 match landed {
                     Ok((true, now, v)) => Ok(Attempt::Published((now, v), outcomes)),
-                    Ok((false, _, _)) => Err(e),
-                    // Couldn't look: the next attempt looks again (#370).
-                    Err(_) => Ok(Attempt::Unverified(
+                    // Another writer already moved the branch without our tip,
+                    // so this CAS's `If-Match` version can never match again.
+                    Ok((false, now, v)) if now != *state || v != *version => Err(e),
+                    // Couldn't look, or the branch is still on the same state
+                    // and version so a stalled put can still land later.
+                    Ok((false, _, _)) | Err(_) => Ok(Attempt::Unverified(
                         Unverified {
                             tip: tip.id,
                             before: state.clone(),
+                            before_version: version.clone(),
                             outcomes,
                         },
                         e,
@@ -367,7 +413,7 @@ impl Repository {
                 (Outcome::Built { .. }, Ok(true)) => {
                     let _ = w.reply.send(Err(Error::CommitCollected(w.merge.src)));
                 }
-                (Outcome::Built { id, before, .. }, Ok(false)) => {
+                (Outcome::Built { id, before }, Ok(false)) => {
                     published += 1;
                     let h = &w.merge.handle;
                     let paths = h.observed().then(|| w.merge.changed.clone());
@@ -389,18 +435,21 @@ impl Repository {
     }
 }
 
-/// A built batch whose compare-and-swap may have landed: its tip, the head
-/// it was built on, and its members' outcomes.
+/// A built batch whose compare-and-swap may have landed or may still land:
+/// its tip, the head and store version it was built on, and its members'
+/// outcomes.
 struct Unverified {
     tip: CommitId,
     before: BranchState,
+    before_version: Version,
     outcomes: Vec<Outcome>,
 }
 
 enum Attempt {
     Published((BranchState, Version), Vec<Outcome>),
-    /// The compare-and-swap failed, and the branch couldn't be read to see
-    /// whether it had been applied anyway.
+    /// The compare-and-swap failed and may still land (either the branch
+    /// couldn't be read, or it is still on the same version so a stalled put
+    /// can still arrive later).
     Unverified(Unverified, Error),
     /// Nothing was published: every member failed (or the branch is dirty).
     AllFailed(Vec<Outcome>),
@@ -453,6 +502,17 @@ fn same_kind(e: &Error) -> Error {
         },
         Error::Conflict(p) => Error::Conflict(p.clone()),
         Error::CommitCollected(id) => Error::CommitCollected(*id),
+    }
+}
+
+/// Answer every member of a batch that gave up with the same error kind.
+fn reply_all(members: Vec<Waiting>, why: Error) {
+    let mut members = members.into_iter();
+    if let Some(first) = members.next() {
+        for w in members {
+            let _ = w.reply.send(Err(same_kind(&why)));
+        }
+        let _ = first.reply.send(Err(why));
     }
 }
 
