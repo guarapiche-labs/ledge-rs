@@ -18,7 +18,7 @@ JSON objects with a schema version. Three kinds:
 
 | Kind | When | Fields (besides `v`, `kind`, `time`, `request_id`, `principal`) |
 | --- | --- | --- |
-| `ref` | Every time a branch or tag ref changes, emitted by **core** at the compare-and-swap that moves it | `repo`, `ref` (`branch:main`, `tag:v1`), `before` and `after` commit ids (`null` for create and delete), `op` (`commit`, `merge`, `reset`, `revert`, `create`, `delete`, …) |
+| `ref` | Every time a branch or tag ref changes, emitted by **core** at the compare-and-swap that moves it. Also when uncommitted changes are discarded: `reset` has the same `before` and `after`, and, for one path or a prefix, lists the paths (#387) | `repo`, `ref` (`branch:main`, `tag:v1`), `before` and `after` commit ids (`null` for create and delete), `op` (`commit`, `merge`, `reset`, `revert`, `create`, `delete`, …) |
 | `request` | Every API and UI request, **reads included** (`audit.reads`, default on), and every failed authentication. Health checks, metrics and static assets are not logged | `method`, `route` (the template, e.g. `/repos/{repo}/branches/{branch}/commits`), `repo`, `status`, `duration_ms`, `client` (peer address; `X-Forwarded-For` only from trusted proxies) |
 | `admin` | Principals, keys, role bindings, repository settings, repository create and delete | `action` (`principal.create`, `key.create`, `binding.grant`, `settings.protected_branches`, …), `subject`, `details` (e.g. role and scope; **never** secrets) |
 
