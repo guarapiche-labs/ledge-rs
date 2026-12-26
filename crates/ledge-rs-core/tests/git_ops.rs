@@ -37,12 +37,12 @@ async fn ref_expressions_and_prefixes() {
     let r = repo().await;
     let root = r.resolve("main").await.unwrap();
     r.put("main", "a", b("1")).await.unwrap();
-    let c1 = r.commit("main", "c1", BTreeMap::new()).await.unwrap();
+    let c1 = r.commit("main", "c1", BTreeMap::new()).await.unwrap().id;
     r.put("main", "a", b("2")).await.unwrap();
-    let c2 = r.commit("main", "c2", BTreeMap::new()).await.unwrap();
+    let c2 = r.commit("main", "c2", BTreeMap::new()).await.unwrap().id;
     r.create_branch("side", &c1.to_string()).await.unwrap();
     r.put("side", "s", b("s")).await.unwrap();
-    let s1 = r.commit("side", "s1", BTreeMap::new()).await.unwrap();
+    let s1 = r.commit("side", "s1", BTreeMap::new()).await.unwrap().id;
     let m = r
         .merge("side", "main", &MergeOptions::default())
         .await
@@ -89,6 +89,7 @@ async fn ambiguous_prefix_is_reported() {
             r.commit("main", "c", BTreeMap::new())
                 .await
                 .unwrap()
+                .id
                 .to_string(),
         );
     }
@@ -135,7 +136,7 @@ async fn reset_scopes() {
 async fn reset_hard_moves_the_branch() {
     let r = repo().await;
     r.put("main", "a", b("1")).await.unwrap();
-    let c1 = r.commit("main", "c1", BTreeMap::new()).await.unwrap();
+    let c1 = r.commit("main", "c1", BTreeMap::new()).await.unwrap().id;
     r.put("main", "a", b("2")).await.unwrap();
     r.commit("main", "c2", BTreeMap::new()).await.unwrap();
     r.put("main", "dirty", b("x")).await.unwrap();
@@ -157,7 +158,8 @@ async fn revert_undoes_a_commit() {
     let bad = r
         .commit("main", "bad change", BTreeMap::new())
         .await
-        .unwrap();
+        .unwrap()
+        .id;
     r.put("main", "d", b("later")).await.unwrap();
     r.commit("main", "later", BTreeMap::new()).await.unwrap();
 
@@ -179,7 +181,7 @@ async fn revert_undoes_a_commit() {
 async fn revert_conflicts_and_merge_parents() {
     let r = repo().await;
     r.put("main", "a", b("1")).await.unwrap();
-    let c1 = r.commit("main", "c1", BTreeMap::new()).await.unwrap();
+    let c1 = r.commit("main", "c1", BTreeMap::new()).await.unwrap().id;
     r.put("main", "a", b("2")).await.unwrap();
     r.commit("main", "c2", BTreeMap::new()).await.unwrap();
     // reverting c1 (which added a) conflicts: a changed again in c2
@@ -293,7 +295,11 @@ async fn author_and_committer_are_recorded_per_handle() {
     let r = repo().await;
     let ci = r.with_identity("ci-pipeline", Some("alice@example.com".into()));
     ci.put("main", "a", b("1")).await.unwrap();
-    let id = ci.commit("main", "run 7", BTreeMap::new()).await.unwrap();
+    let id = ci
+        .commit("main", "run 7", BTreeMap::new())
+        .await
+        .unwrap()
+        .id;
     let c = r.commit_info(id).await.unwrap();
     assert_eq!(
         (c.committer.as_str(), c.author.as_deref()),
@@ -303,7 +309,7 @@ async fn author_and_committer_are_recorded_per_handle() {
     assert_eq!(r.committer(), "ledge");
     r.put("main", "b", b("1")).await.unwrap();
     let c2 = r
-        .commit_info(r.commit("main", "x", BTreeMap::new()).await.unwrap())
+        .commit_info(r.commit("main", "x", BTreeMap::new()).await.unwrap().id)
         .await
         .unwrap();
     assert_eq!((c2.committer.as_str(), c2.author), ("ledge", None));

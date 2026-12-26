@@ -72,7 +72,8 @@ pub struct RefEvent {
     /// `branch:<name>` or `tag:<name>`.
     #[serde(rename = "ref")]
     pub reference: String,
-    /// `create`, `delete`, `commit`, `merge`, `revert`, `reset`, `reset-hard`.
+    /// `create`, `delete`, `commit`, `commit-combined` (design 0018),
+    /// `merge`, `revert`, `reset`, `reset-hard`.
     pub op: &'static str,
     /// Commit before (`None` for a new ref).
     pub before: Option<CommitId>,
@@ -96,6 +97,10 @@ pub struct RefEvent {
     /// The change set was known but too large to list.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub paths_truncated: bool,
+    /// `commit-combined` only: the staging token whose changes another
+    /// commit published (design 0018).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
 }
 
 /// Receives [`RefEvent`]s. Called after the ref moved, on the task that

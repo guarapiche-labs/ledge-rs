@@ -94,6 +94,10 @@ pub struct Commit {
     pub metadata: BTreeMap<String, String>,
     /// The server's signature (ADR 0009); null for unsigned commits.
     pub signature: Option<CommitSignature>,
+    /// Staged commits only, present when `true` (design 0018): another commit
+    /// published changes staged on the branch before this one, possibly
+    /// including the caller's, so this is the commit whose history holds them.
+    pub combined: Option<bool>,
 }
 
 /// A commit signature (ADR 0009).

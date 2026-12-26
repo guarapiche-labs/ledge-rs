@@ -37,14 +37,20 @@ pub(crate) async fn commit(
 ) -> ApiResult<Response> {
     need_on_branch(&s, &p, &repo, &branch).await?;
     let r = repo_as(&s, &repo, &p, b.author).await?;
-    let id = match b.changes {
-        Some(changes) => {
-            r.commit_changes(&branch, changes, &b.message, b.metadata)
-                .await?
-        }
-        None => r.commit(&branch, &b.message, b.metadata).await?,
+    let (id, combined) = if let Some(changes) = b.changes {
+        let id = r
+            .commit_changes(&branch, changes, &b.message, b.metadata)
+            .await?;
+        (id, false)
+    } else {
+        let c = r.commit(&branch, &b.message, b.metadata).await?;
+        (c.id, c.combined)
     };
-    Ok(created(commit_json(id, &r.commit_info(id).await?)))
+    let mut body = commit_json(id, &r.commit_info(id).await?);
+    if combined {
+        body["combined"] = json!(true); // design 0018
+    }
+    Ok(created(body))
 }
 
 #[derive(Deserialize, ToSchema)]

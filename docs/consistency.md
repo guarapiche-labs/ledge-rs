@@ -39,9 +39,19 @@ A merge knows which paths each side *wrote*, not which paths a job *read*. Two j
 
 ### Overlapping commits can be combined
 
-If two `commit` calls on one branch overlap, the later one can publish the earlier one's staged changes together with its own. Both calls succeed and no data is lost, but the earlier commit's message, metadata and author are missing from history.
+Uncommitted changes belong to the branch, not to a writer. If two `commit` calls on one branch overlap, the later one can publish the earlier one's staged changes together with its own. No data is lost, but the earlier commit's message, metadata and author are missing from history.
 
-**What to do:** if commit messages matter for lineage or audit, don't commit concurrently to one branch. Use a branch per writer. A fix is tracked in [#268](https://github.com/guarapiche-labs/ledge-rs/issues/268).
+This is no longer silent ([design 0018](design/0018-combined-commits.md)). A `commit` whose changes went into another commit succeeds and says so:
+- Rust: `Committed { combined: true, .. }`;
+- HTTP: `"combined": true` in the response;
+- Python: a `ledgers.CommitCombinedWarning`;
+- CLI: a note on stderr.
+
+It also emits a `commit-combined` audit event, and the server counts `ledge_commits_combined_total`. `combined` can be a false positive for your own changes, when only another writer's were taken.
+
+One case stays unreported: a writer whose staged changes were all published by another commit *before* it called `commit` gets `no-changes`. Staged changes record no writer, so nothing tells that writer apart from one that never wrote.
+
+**What to do:** if commit messages matter for lineage or audit, don't commit concurrently to one branch. Use a branch per writer, or `commit_changes`, which never combines.
 
 ### Garbage collection and old commit IDs
 
