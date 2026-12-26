@@ -178,9 +178,14 @@ impl Repository {
             }
         }
 
-        // Newly referenced staging tokens keep their data too.
-        for e in self.read_staged(&new_tokens).await?.into_values().flatten() {
-            m.live.insert(e.address);
+        // Newly referenced staging tokens keep their data too: every record
+        // of every token. Each token is read on its own, because reading
+        // several merges them by path, and one branch's uncommitted file
+        // would hide another's at the same path (#389).
+        for token in &new_tokens {
+            let records = self.read_staged(std::slice::from_ref(token)).await?;
+            m.live
+                .extend(records.into_values().flatten().map(|e| e.address));
         }
         Ok(())
     }
