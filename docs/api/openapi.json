@@ -2106,7 +2106,7 @@
           "history"
         ],
         "summary": "How many commits each ref has that the other doesn't, and their merge base (`reader`)",
-        "operationId": "compareCounts",
+        "operationId": "compare_counts",
         "parameters": [
           {
             "name": "repo",

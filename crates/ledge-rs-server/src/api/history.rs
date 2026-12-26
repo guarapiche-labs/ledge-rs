@@ -276,7 +276,7 @@ pub(crate) struct CountsQuery {
     get,
     path = "/api/v1/repos/{repo}/compare/{spec}/counts",
     tag = "history",
-    operation_id = "compareCounts",
+    operation_id = "compare_counts",
     summary = "How many commits each ref has that the other doesn't, and their merge base (`reader`)",
     params(("repo" = String, Path, description = "Repository name"), ("spec" = String, Path, description = "`<left>...<right>`: two ref expressions"), CountsQuery),
     responses((status = 200, description = "Commits only on the left (`ahead`) and only on the right (`behind`), as `git rev-list --left-right --count` counts them", body = crate::openapi::CompareCounts))
