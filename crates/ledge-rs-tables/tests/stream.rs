@@ -47,7 +47,7 @@ async fn repo_with(path: &str, bytes: Vec<u8>) -> (Arc<dyn Repo>, String) {
     .unwrap();
     r.set_protected_branches(vec![]).await.unwrap();
     r.put("main", path, Bytes::from(bytes)).await.unwrap();
-    let c = r.commit("main", "t", BTreeMap::new()).await.unwrap();
+    let c = r.commit("main", "t", BTreeMap::new()).await.unwrap().id;
     (Arc::new(r), c.to_string())
 }
 
@@ -151,7 +151,7 @@ async fn parquet_fetches_only_the_columns_asked_for() {
     r.put("main", "t.parquet", Bytes::from(bytes))
         .await
         .unwrap();
-    let commit = r.commit("main", "t", BTreeMap::new()).await.unwrap();
+    let commit = r.commit("main", "t", BTreeMap::new()).await.unwrap().id;
     let repo: Arc<dyn Repo> = Arc::new(r);
     let before = store.stats().bytes_read;
     let table = open(

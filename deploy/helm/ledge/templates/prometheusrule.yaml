@@ -47,6 +47,12 @@ spec:
           annotations:
             summary: 'Merges into {{ "{{" }} $labels.repo {{ "}}" }} were refused ({{ "{{" }} $labels.reason {{ "}}" }})'
             description: 'The merge queue refused merges in the last 10 minutes (design 0019): full or paths means more merges at once than mergeQueue allows; deadline means a branch publishes slower than merges arrive. Callers got 503 concurrent-update and nothing changed; ledge-rs-client retries it.'
+        - alert: LedgeCommitsCombined
+          expr: sum by (repo) (increase(ledge_commits_combined_total{ {{- $sel }}}[1h])) > 0
+          labels: {severity: info}
+          annotations:
+            summary: 'Commits into {{ "{{" }} $labels.repo {{ "}}" }} were combined'
+            description: 'Concurrent commits of one branch published each other''s staged changes in the last hour (design 0018): nothing was lost, but some commit messages, authors and metadata may be missing from history. Writers share a branch; give each run its own branch and merge it, or use commit_changes.'
         - alert: LedgeFsckProblems
           expr: max by (repo) (ledge_fsck_problems{ {{- $sel }}}) > 0
           labels: {severity: critical}

@@ -666,7 +666,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let head = r.commit("main", "many", BTreeMap::new()).await.unwrap();
+        let head = r.commit("main", "many", BTreeMap::new()).await.unwrap().id;
         assert!(r.fsck(&FsckOptions::default()).await.unwrap().is_clean());
 
         let c = r.commit_info(head).await.unwrap();

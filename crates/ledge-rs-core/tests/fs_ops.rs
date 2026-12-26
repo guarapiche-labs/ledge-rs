@@ -408,7 +408,7 @@ async fn copy_from_collected_commit_fails() {
     let r = repo_with(TreeConfig::default()).await;
     r.create_branch("tmp", "main").await.unwrap();
     r.put("tmp", "f", b("gone")).await.unwrap();
-    let orphan = r.commit("tmp", "f", BTreeMap::new()).await.unwrap();
+    let orphan = r.commit("tmp", "f", BTreeMap::new()).await.unwrap().id;
     r.delete_branch("tmp").await.unwrap();
     assert_eq!(r.gc(gc_now()).await.unwrap().data_deleted, 1);
     let e = r

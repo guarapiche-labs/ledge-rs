@@ -305,6 +305,9 @@ impl Audit {
 
 impl RefObserver for Audit {
     fn ref_moved(&self, event: &RefEvent) {
+        if event.op == "commit-combined" {
+            crate::observability::commit_combined(&event.repo);
+        }
         self.record("ref", serde_json::to_value(event).unwrap_or(Value::Null));
     }
 }

@@ -27,6 +27,16 @@ create_exception!(
 );
 create_exception!(
     ledgers,
+    CommitCombinedWarning,
+    PyUserWarning,
+    "`commit` succeeded, but another commit published changes staged on the branch before \
+     this one, possibly including yours, so your message, author and metadata may not be in \
+     history (design 0018). The returned id's history holds your changes. Give each run its \
+     own branch, or use `commit_files`, for exact lineage; turn this into an error with \
+     `warnings` filters."
+);
+create_exception!(
+    ledgers,
     ConflictError,
     LedgeError,
     "Merge conflict; `args[1]` lists the paths."

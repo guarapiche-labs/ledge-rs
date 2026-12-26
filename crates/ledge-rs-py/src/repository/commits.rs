@@ -10,11 +10,15 @@ use pyo3::types::PyDict;
 use super::{Repository, UPLOAD_CONCURRENCY, change_kind, strategy};
 use crate::block;
 use crate::content::{self, Failed};
-use crate::errors::invalid_argument;
+use crate::errors::{CommitCombinedWarning, invalid_argument};
 
 #[pymethods]
 impl Repository {
     /// Commit uncommitted changes on `branch`. Returns the commit id.
+    ///
+    /// If another commit published changes staged on the branch before this
+    /// one, possibly including yours, it warns with `CommitCombinedWarning`
+    /// and returns the commit whose history holds them (design 0018).
     #[pyo3(signature = (branch, message, metadata = None, *, author = None))]
     fn commit(
         &self,
@@ -24,12 +28,25 @@ impl Repository {
         metadata: Option<BTreeMap<String, String>>,
         author: Option<String>,
     ) -> PyResult<String> {
-        Ok(block(
+        let c = block(
             py,
             self.inner
                 .commit(branch, message, metadata.unwrap_or_default(), author),
-        )?
-        .to_string())
+        )?;
+        if c.combined {
+            let msg = format!(
+                "commit on {branch}: another commit published changes staged before this one, \
+                 possibly including yours; they are in the history of {}",
+                c.id
+            );
+            PyErr::warn(
+                py,
+                &py.get_type::<CommitCombinedWarning>(),
+                &std::ffi::CString::new(msg).map_err(|e| invalid_argument(e.to_string()))?,
+                1,
+            )?;
+        }
+        Ok(c.id.to_string())
     }
 
     /// Upload `files` and commit them to `branch` in one atomic step,

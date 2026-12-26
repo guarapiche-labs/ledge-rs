@@ -34,7 +34,7 @@ fn b(s: &str) -> Bytes {
 }
 
 async fn commit(r: &Repository, branch: &str, msg: &str) -> CommitId {
-    r.commit(branch, msg, BTreeMap::new()).await.unwrap()
+    r.commit(branch, msg, BTreeMap::new()).await.unwrap().id
 }
 
 async fn ids(r: &Repository, reference: &str, path: &str) -> Vec<CommitId> {

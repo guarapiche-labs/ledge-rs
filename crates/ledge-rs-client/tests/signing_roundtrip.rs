@@ -67,7 +67,8 @@ async fn client_decoded_commits_match_stored_bytes_and_verify_offline() {
             Some("anonymous".into()),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .id;
 
     // 2. Commit with a distinct author, multi-key metadata, and characters needing JSON escaping.
     remote
@@ -91,7 +92,8 @@ async fn client_decoded_commits_match_stored_bytes_and_verify_offline() {
             Some("alice@example.com".into()),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .id;
 
     // Open embedded directly on storage to inspect the exact stored commits.
     let embedded = Repository::open(store, "lake/repos/sales", RepoOptions::default())

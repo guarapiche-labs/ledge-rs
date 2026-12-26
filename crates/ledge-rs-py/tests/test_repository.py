@@ -1,6 +1,8 @@
 """Behavior of the Python API (in-memory store; no services needed)."""
 
+import threading
 import uuid
+import warnings
 from pathlib import Path
 
 import pytest
@@ -117,6 +119,41 @@ def test_conflicts_and_strategies(repo: ledgers.Repository) -> None:
     assert repo.resolve("main") == head
     repo.merge("b", "main", strategy="source-wins")
     assert repo.get("main", "shared") == b"b"
+
+
+def test_combined_commits_warn(repo: ledgers.Repository) -> None:
+    """Design 0018: a commit whose staged changes another commit published warns."""
+    repo.create_branch("dev")
+    repo.put("dev", "solo", b"1")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # a lone commit never warns
+        solo = repo.commit("dev", "solo")
+    assert repo.resolve("dev") == solo
+    assert issubclass(ledgers.CommitCombinedWarning, UserWarning)
+
+    def commit(i: int, round_: int) -> None:
+        try:
+            repo.commit("dev", f"r{round_} c{i}")
+        except ledgers.NoChangesError:
+            pass  # sealed after everything was already published
+
+    # One `catch_warnings` around all threads: it swaps global state, so it
+    # isn't safe to open one per thread.
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        for round_ in range(20):
+            for i in range(8):
+                repo.put("dev", f"r{round_}/{i}", b"x")
+            threads = [threading.Thread(target=commit, args=(i, round_)) for i in range(8)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            if any(issubclass(w.category, ledgers.CommitCombinedWarning) for w in caught):
+                break
+    combined = [w for w in caught if issubclass(w.category, ledgers.CommitCombinedWarning)]
+    assert combined, "no commit was combined in 20 rounds"
+    assert "another commit published changes staged before this one" in str(combined[0].message)
 
 
 def test_errors_are_typed(repo: ledgers.Repository) -> None:

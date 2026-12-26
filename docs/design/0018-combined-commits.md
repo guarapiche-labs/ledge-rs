@@ -1,6 +1,6 @@
 # Combined commits: report them, count them
 
-- **Status:** Draft, for review
+- **Status:** Accepted (PR #321). Implemented for 0.2.0 (#268), with the open questions answered as proposed
 - **Date:** 2026-12-24
 - **Crates:** `ledge-rs-core` (`commit`, the `Repo` trait, audit events), `ledge-rs-server` (response, metric), `ledge-rs-client`, `ledge-rs-py`, `ledge-rs-cli`
 - **Issue:** #268 (F5 of the distributed-systems review). Decision: #264, question 8 (Gian, 2026-12-24)
@@ -61,7 +61,7 @@ pub struct Committed {
 
 - A combined commit is **not an error**: the data is committed, and the branch is consistent. The caller is still told, and decides what it means.
 - When fully combined, `id` is the branch head we observed. The changes are in that head's history, but not necessarily in the head commit itself (several commits may have landed in between). Finding the exact commit would need tokens recorded in commits, which they aren't, and that's out of scope (option (c)).
-- `commit_changes` never combines: it returns `Committed { combined: false, … }` for symmetry.
+- `commit_changes` never combines, so it keeps returning a bare `CommitId` (see "Decisions").
 
 ### Surfaces
 | Surface | Report |
@@ -79,7 +79,8 @@ pub struct Committed {
 
 ### Invariants
 - A `commit` call never returns a commit that doesn't contain its changes: `id`'s history includes them.
-- `combined` is `true` exactly when another commit published a token from `mine`. It can be a false positive for the caller's own writes (see "Detecting it"), never a false negative: if the caller's writes went into another commit, `combined` is `true`.
+- `combined` is `true` exactly when another commit published a token from `mine`. It can be a false positive for the caller's own writes (see "Detecting it"). It is never a false negative **for changes still unpublished when the call seals**: if those went into another commit, `combined` is `true`.
+- **Not covered:** changes a writer staged that another commit published *before* this writer's `commit` sealed. They aren't in `mine`, and staged records don't name their writer, so the call can't tell them apart from changes it never made: it gets `no-changes`, as before. The implementation's stress test found this case (design 0018 first claimed no false negatives at all). Only option (c) would close it.
 - No storage format change: tokens, sealed lists and commits are unchanged (`FORMAT = 1`).
 
 ## Tests
@@ -88,10 +89,16 @@ pub struct Committed {
 - HTTP, client, Python (the warning, its message and category) and CLI (the stderr note, exit 0).
 - a stress test across seeds, in debug and release, with N concurrent committers on one branch. Every call reports either its own commit or `combined: true`; no change is lost; the count of `combined` matches the commits that are missing a message.
 
-## Open questions (for review)
-1. **Python:** a `CommitCombinedWarning` while `commit()` keeps returning a `str` (proposed: no break for Python callers), or a typed result now?
-2. **The metric's label:** `repo` only (proposed), or also `branch`, which is more useful but has higher cardinality?
-3. **Turning `no-changes` into a combined success** when tokens were taken (proposed): agreed? It changes an error into a success for that case.
+## Decisions (PR #321 approved as proposed; #268)
+1. **Python:** `commit()` keeps returning a `str` and emits `ledgers.CommitCombinedWarning` (a `UserWarning`) when combined.
+2. **The metric's label:** `repo` only.
+3. **`no-changes` becomes a combined success** when tokens were taken.
+
+Found while implementing:
+- **`commit_changes` keeps returning `CommitId`**, not `Committed { combined: false }`. It can never combine, and changing its return type would only add churn to a signature #266 also changes.
+- **`Committed` is not `#[must_use]`**, like `CommitId`. The flag is in the type every caller receives, and the audit event and metric track it regardless.
+- **The audit event** `commit-combined` has `before == after ==` the returned commit (the ref didn't move because of it) and a new optional `token` field. It is emitted in addition to `commit` when the caller published its own commit and some of `mine` was taken.
+- **The pre-seal case** is not covered (see "Invariants").
 
 ## Alternatives considered
 - **(b) record all messages:** the combining commit lists every combined caller's message and author in its metadata. It needs the sealing caller's message to be stored with the token at seal time (or a second write), and it's still coarse per file. Not planned (#264).
