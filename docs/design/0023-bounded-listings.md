@@ -1,6 +1,6 @@
 # Bounded-memory listings: streaming `Store` lists, GC and fsck, paginated `list` and `diff`
 
-- **Status:** Draft, for review
+- **Status:** Accepted (PR #358). Not implemented yet
 - **Date:** 2026-12-24
 - **Crates:** `ledge-rs-core` (`Store`, `Trees`, `gc`, `fsck`, the `Repo` trait), `ledge-rs-server` (`/compare`), `ledge-rs-client`, `ledge-rs-cli`, `ledge-rs-ui`
 - **Issue:** #149 (`AR-07` of the architecture review)

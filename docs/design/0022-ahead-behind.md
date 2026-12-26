@@ -1,6 +1,6 @@
 # Merge base and ahead/behind on `Repo`, and three-dot compare
 
-- **Status:** Draft, for review
+- **Status:** Accepted (PR #355). Not implemented yet
 - **Date:** 2026-12-24
 - **Crates:** `ledge-rs-core` (the `Repo` trait, `Repository`), `ledge-rs-server` (one read route), `ledge-rs-client` (`RemoteRepository`), `ledge-rs-ui` (Overview, Compare), `ledge-rs-py` (later)
 - **Issues:** #209 (merge base on `Repo`; git-accurate ahead/behind in the Overview), #47 (three-dot compare)

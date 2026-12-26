@@ -1,6 +1,6 @@
 # A recovery window for deleted branches and tags
 
-- **Status:** Draft, for review
+- **Status:** Accepted (PR #378). Not implemented yet
 - **Date:** 2026-12-25
 - **Crates:** `ledge-rs-core` (`delete_branch`, `reset_hard`, GC, a listing); `ledge-rs-server` (routes, the setting); `ledge-rs-client`, `ledge-rs-cli`, `ledge-rs-py` (the listing and restore); `deploy/helm/ledge` (the setting)
 - **Issue:** [#279](https://github.com/guarapiche-labs/ledge-rs/issues/279); follows [design 0016](0016-collected-commits.md), decision 1

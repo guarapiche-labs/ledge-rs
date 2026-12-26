@@ -1,6 +1,6 @@
 # Fair turns between merge publishers that race on one branch
 
-- **Status:** Draft, for review
+- **Status:** Accepted (PR #379). Not implemented yet
 - **Date:** 2026-12-25
 - **Crates:** `ledge-rs-core` (`repo/publish.rs`, `repo/queue.rs`)
 - **Issue:** [#368](https://github.com/guarapiche-labs/ledge-rs/issues/368); follows [design 0019](0019-merge-queue.md) ("Several replicas")

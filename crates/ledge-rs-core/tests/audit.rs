@@ -140,3 +140,49 @@ async fn every_ref_move_is_reported_with_context_and_paths() {
     assert_eq!(v["context"]["request_id"], "req-1");
     assert!(v.get("paths_truncated").is_none());
 }
+
+/// #387: discarding the uncommitted changes to one path or a prefix is
+/// reported, with the paths; discarding nothing is not.
+#[tokio::test]
+async fn resetting_a_path_or_a_prefix_is_reported_with_its_paths() {
+    let rec = Arc::new(Recorder::default());
+    let catalog = Catalog::new(Arc::new(InMemory::new()), "").with_observer(rec.clone(), 2);
+    let r = catalog.create("lake", "main").await.unwrap();
+    r.create_branch("dev", "main").await.unwrap();
+    for p in ["a.csv", "b.csv", "tmp/1", "tmp/2", "tmp/3", "tmpfile"] {
+        r.put("dev", p, Bytes::from_static(b"x")).await.unwrap();
+    }
+    let head = r.resolve("dev").await.unwrap();
+    rec.take();
+
+    r.reset("dev", ResetScope::Path("a.csv".into()))
+        .await
+        .unwrap();
+    r.reset("dev", ResetScope::Path("a.csv".into()))
+        .await
+        .unwrap(); // nothing left
+    r.reset("dev", ResetScope::Prefix("tmp/".into()))
+        .await
+        .unwrap();
+    r.reset("dev", ResetScope::Prefix("none/".into()))
+        .await
+        .unwrap();
+
+    let events = rec.take();
+    assert_eq!(events.len(), 2, "{events:?}");
+    for e in &events {
+        assert_eq!((e.op, e.reference.as_str()), ("reset", "branch:dev"));
+        assert_eq!((e.before, e.after), (Some(head), Some(head)));
+    }
+    assert_eq!(events[0].paths, Some(vec!["a.csv".to_string()]));
+    // more paths than audit_max_paths (2): only the count
+    assert_eq!((&events[1].paths, events[1].changed), (&None, Some(3)));
+    let left: Vec<String> = r
+        .uncommitted("dev")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|c| c.path)
+        .collect();
+    assert_eq!(left, ["b.csv", "tmpfile"]);
+}

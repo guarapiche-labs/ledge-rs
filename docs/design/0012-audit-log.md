@@ -1,6 +1,6 @@
 # Audit log: who moved which ref, and what else changed
 
-- **Status:** Accepted by Gian on 2026-12-20, with the answers under *Decisions* below. A proposed change (per-replica stream heads, #191) is a draft, marked in its section. **Implemented:** ref, request and admin events, stdout `ledge::audit` sink (#177), MAC-chained `_ledge/audit/` storage sink, `_ledge/audit/streams.json` replica manifest, `GET /api/v1/audit`, `ledge audit log` and `ledge audit verify` (#153).
+- **Status:** Accepted by Gian on 2026-12-20, with the answers under *Decisions* below. A further change (per-replica stream heads, #191) is accepted (PR #380) and not implemented yet; its section says so. **Implemented:** ref, request and admin events, stdout `ledge::audit` sink (#177), MAC-chained `_ledge/audit/` storage sink, `_ledge/audit/streams.json` replica manifest, `GET /api/v1/audit`, `ledge audit log` and `ledge audit verify` (#153).
 - **Date:** 2026-12-19
 - **Crates:** `ledge-rs-core` (a ref-update hook), `ledge-rs-server` (events, sinks, API), `ledge-rs-cli` (`ledge audit`), Helm chart
 
@@ -18,7 +18,7 @@ JSON objects with a schema version. Three kinds:
 
 | Kind | When | Fields (besides `v`, `kind`, `time`, `request_id`, `principal`) |
 | --- | --- | --- |
-| `ref` | Every time a branch or tag ref changes, emitted by **core** at the compare-and-swap that moves it | `repo`, `ref` (`branch:main`, `tag:v1`), `before` and `after` commit ids (`null` for create and delete), `op` (`commit`, `merge`, `reset`, `revert`, `create`, `delete`, …) |
+| `ref` | Every time a branch or tag ref changes, emitted by **core** at the compare-and-swap that moves it. Also when uncommitted changes are discarded: `reset` has the same `before` and `after`, and, for one path or a prefix, lists the paths (#387) | `repo`, `ref` (`branch:main`, `tag:v1`), `before` and `after` commit ids (`null` for create and delete), `op` (`commit`, `merge`, `reset`, `revert`, `create`, `delete`, …) |
 | `request` | Every API and UI request, **reads included** (`audit.reads`, default on), and every failed authentication. Health checks, metrics and static assets are not logged | `method`, `route` (the template, e.g. `/repos/{repo}/branches/{branch}/commits`), `repo`, `status`, `duration_ms`, `client` (peer address; `X-Forwarded-For` only from trusted proxies) |
 | `admin` | Principals, keys, role bindings, repository settings, repository create and delete | `action` (`principal.create`, `key.create`, `binding.grant`, `settings.protected_branches`, …), `subject`, `details` (e.g. role and scope; **never** secrets) |
 
@@ -48,9 +48,9 @@ Both sinks are on by default, and both ship in **v0.1** (#31 and #153; decided 2
 - `ledge audit verify` checks every replica's chain and MACs and reports gaps and forgeries. It can run while replicas write: it reads the manifest first and lists the batches after, and a writer stores a batch before recording its head, so a flush in between never looks like tampering (#383).
 - **`fsck` (#108):** replays the `ref` events per ref. A ref whose current commit differs from the last audited `after` is reported as `ref-moved-outside-ledge`, with both commit ids. Only refs created while the audit log was on are checked.
 
-### Proposed: per-replica stream heads (#191, AR-16)
+### Next: per-replica stream heads (#191, AR-16)
 
-> **Status of this section:** draft, updated after Gian's review of #380 (2026-12-25). Not implemented. Everything above describes `main`.
+> **Status of this section:** accepted (PR #380), not implemented yet. Everything above describes `main`.
 
 **Problem.** Every batch updates `_ledge/audit/streams.json` with compare-and-swap (`record_stream_head`). At the default 5 s window, that is 0.2 writes per second per replica, and contention is negligible. With `audit.storage.sync=true`, every request writes a batch, so every replica races on that one object for every request. Each lost race re-reads, re-verifies the MAC and retries, and after 16 losses the flush fails. Ten replicas at a few hundred requests per second each make the manifest the bottleneck of the whole service.
 

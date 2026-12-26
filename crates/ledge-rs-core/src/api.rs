@@ -13,7 +13,7 @@ use crate::error::Result;
 use crate::id::CommitId;
 use crate::model::Commit;
 use crate::repo::{
-    CopyOptions, FsckOptions, FsckReport, GcOptions, GcReport, Listing, MergeOptions,
+    AheadBehind, CopyOptions, FsckOptions, FsckReport, GcOptions, GcReport, Listing, MergeOptions,
     ObjectOptions, Repository, ResetScope, SignatureReport,
 };
 use crate::tree::Change;
@@ -124,6 +124,23 @@ pub trait Repo: Send + Sync + std::fmt::Debug {
     async fn uncommitted(&self, branch: &str) -> Result<Vec<Change>>;
     /// Committed differences between two refs.
     async fn diff(&self, left: &str, right: &str) -> Result<Vec<Change>>;
+    /// The best common ancestor of two refs (git's merge base), or `None`
+    /// if their histories don't meet.
+    async fn merge_base(&self, left: &str, right: &str) -> Result<Option<CommitId>> {
+        Ok(self.ahead_behind(left, right, 1).await?.merge_base)
+    }
+    /// How many commits each ref has that the other doesn't, through merges,
+    /// as `git rev-list --left-right --count left...right` counts them, and
+    /// their merge base. Each count stops at `limit`; the merge base is
+    /// always found (design 0022).
+    async fn ahead_behind(&self, left: &str, right: &str, limit: usize) -> Result<AheadBehind> {
+        let (l, r) = (self.resolve(left).await?, self.resolve(right).await?);
+        crate::repo::relation::ahead_behind(l, r, limit, |id| async move {
+            let c = self.commit_info(id).await?;
+            Ok((c.generation, c.parents))
+        })
+        .await
+    }
 
     /// Commit staged changes.
     async fn commit(
@@ -302,6 +319,13 @@ impl Repo for Repository {
     }
     async fn uncommitted(&self, branch: &str) -> Result<Vec<Change>> {
         Repository::uncommitted(self, branch).await
+    }
+    async fn merge_base(&self, left: &str, right: &str) -> Result<Option<CommitId>> {
+        let (l, r) = (self.resolve(left).await?, self.resolve(right).await?);
+        self.merge_base(l, r).await
+    }
+    async fn ahead_behind(&self, left: &str, right: &str, limit: usize) -> Result<AheadBehind> {
+        self.ahead_behind(left, right, limit).await
     }
     async fn diff(&self, left: &str, right: &str) -> Result<Vec<Change>> {
         Repository::diff(self, left, right).await

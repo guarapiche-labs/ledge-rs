@@ -1,6 +1,6 @@
 # Staging compaction: commit cost that doesn't grow with staged records
 
-- **Status:** Draft, for review
+- **Status:** Accepted (PR #381). Not implemented yet
 - **Date:** 2026-12-25
 - **Crates:** `ledge-rs-core` (staging, commit, a `compact` operation); `ledge-rs-server` (a background trigger, a route); `ledge-rs-client`, `ledge-rs-cli`, `ledge-rs-py` (`compact`)
 - **Issue:** [#39](https://github.com/guarapiche-labs/ledge-rs/issues/39); design 0001, "Known limitations" 1
