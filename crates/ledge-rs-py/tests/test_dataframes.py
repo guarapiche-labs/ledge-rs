@@ -88,15 +88,18 @@ def test_writing_the_same_table_again_is_a_no_op(repo: ledgers.Repository, path:
     df = pl.from_arrow(EXPECTED)
     repo.write_table("main", path, df)
     first = repo.commit("main", "first")
-    # Same data, same settings: the same bytes, so nothing changed.
+    # Same data, same settings: the same bytes, so there is nothing to commit.
+    # Until then the write counts as uncommitted all the same (#395).
     repo.write_table("main", path, pl.from_arrow(EXPECTED))
-    assert repo.uncommitted("main") == []
+    assert repo.uncommitted("main") == [(path, "changed")]
     with pytest.raises(ledgers.NoChangesError):
         repo.commit("main", "again")
     assert repo.resolve("main") == first
     # A different batching of the same rows still gives the same bytes.
     rebatched = pa.Table.from_batches(EXPECTED.to_batches(max_chunksize=1))
     repo.write_table("main", path, pl.from_arrow(rebatched, rechunk=False))
+    with pytest.raises(ledgers.NoChangesError):
+        repo.commit("main", "rebatched")
     assert repo.uncommitted("main") == []
 
 
