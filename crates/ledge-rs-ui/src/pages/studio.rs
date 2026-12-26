@@ -6,7 +6,9 @@ use super::SQL_SLOTS;
 use super::layout::{Nav, Page};
 use super::versions::{file_versions, last_change_html};
 use super::widgets::{query_box, result_panel};
-use super::{Deserialize, Entry, HashMap, Html, LAST_CHANGE_DEPTH, Path, Query, RESULT_ROWS, Repo};
+use super::{
+    Arc, Deserialize, Entry, HashMap, Html, LAST_CHANGE_DEPTH, Path, Query, RESULT_ROWS, Repo,
+};
 use super::{St, State, Table, Ui, UiResult, Who, enc, html, size, src};
 use crate::sql;
 
@@ -114,7 +116,7 @@ pub(crate) async fn sql(
         q.q.clone()
     };
     let (result, queried_paths) =
-        run_sql(r.as_ref(), &reference, &tables, catalog_truncated, &query).await;
+        run_sql(r.clone(), &reference, &tables, catalog_truncated, &query).await;
     let columns = all_columns(r.as_ref(), &reference, &tables).await;
     let branches = r.branches().await?;
     let tags: Vec<String> = r.tags().await?.into_iter().map(|(t, _)| t).collect();
@@ -319,12 +321,15 @@ impl Catalog<'_> {
     }
 }
 
-/// Run `query`, loading only the tables referenced in its SQL AST, and return
-/// `(result, loaded_file_paths)`. `None` result if `query` is blank.
+/// Run `query`, registering only the tables referenced in its SQL AST, and
+/// return `(result, loaded_file_paths)`. `None` result if `query` is blank.
+///
+/// Parquet files are registered over [`ledge_rs_core::RefStore`] for ranged
+/// reads (#51); CSV, TSV and JSON-lines files are loaded into memory.
 #[cfg_attr(not(feature = "sql"), allow(clippy::unused_async))]
 #[allow(clippy::too_many_lines)] // one resolution step per table reference
 pub(super) async fn run_sql(
-    repo: &dyn Repo,
+    repo: Arc<dyn Repo>,
     reference: &str,
     tables: &[(String, String, Entry)],
     catalog_truncated: bool,
@@ -352,7 +357,8 @@ pub(super) async fn run_sql(
         let mut inputs = Vec::new();
         let mut loaded_paths = Vec::new();
         let mut registered = std::collections::HashSet::new();
-        let mut total = 0u64;
+        let mut in_memory_bytes = 0u64;
+        let mut resolved_commit: Option<(ledge_rs_core::CommitId, String)> = None;
 
         for tr in refs {
             // 1. Quoted exact path match (works for collided names and files beyond a truncated catalog).
@@ -411,8 +417,48 @@ pub(super) async fn run_sql(
             if !registered.insert(reg_name.clone()) {
                 continue;
             }
-            total += entry.size;
-            if total > sql::MAX_INPUT {
+            let Some(fmt) = sql::format_of(&path) else {
+                continue;
+            };
+            if fmt == sql::Format::Parquet {
+                let (_, commit_str) = if let Some(c) = &resolved_commit {
+                    c
+                } else {
+                    let id = match repo.resolve(reference).await {
+                        Ok(id) => id,
+                        Err(e) => {
+                            return (Some(Err(sql::SqlError::Storage(e.to_string()))), Vec::new());
+                        }
+                    };
+                    let s = id.to_string();
+                    resolved_commit.insert((id, s))
+                };
+                // Pin committed Parquet files to the resolved commit for
+                // snapshot-isolated multi-range reads; fall back to live
+                // following only for files staged/modified on a branch.
+                let uncommitted = if reference == commit_str.as_str() {
+                    false
+                } else {
+                    match repo.stat(commit_str, &path).await {
+                        Ok(Some(committed)) => !committed.same_as(&entry),
+                        Ok(None) => true,
+                        Err(e) => {
+                            return (Some(Err(sql::SqlError::Storage(e.to_string()))), Vec::new());
+                        }
+                    }
+                };
+                loaded_paths.push(path.clone());
+                inputs.push(sql::TableInput::Parquet {
+                    name: reg_name,
+                    path,
+                    size: entry.size,
+                    uncommitted,
+                });
+                continue;
+            }
+
+            in_memory_bytes = in_memory_bytes.saturating_add(entry.size);
+            if in_memory_bytes > sql::MAX_INPUT {
                 return (
                     Some(Err(sql::SqlError::Input(format!(
                         "the tables in this query are over {} in total, the most the UI reads \
@@ -423,19 +469,27 @@ pub(super) async fn run_sql(
                     Vec::new(),
                 );
             }
-            let Some(fmt) = sql::format_of(&path) else {
-                continue;
-            };
             let bytes = match repo.get(reference, &path).await {
                 Ok(Some(b)) => b,
                 Ok(None) => continue,
                 Err(e) => return (Some(Err(sql::SqlError::Storage(e.to_string()))), Vec::new()),
             };
             loaded_paths.push(path);
-            inputs.push((reg_name, fmt, bytes));
+            inputs.push(sql::TableInput::Memory {
+                name: reg_name,
+                format: fmt,
+                bytes,
+            });
         }
 
-        let result = sql::query(inputs, query, RESULT_ROWS).await;
+        let parquet_ctx = resolved_commit.map(|(commit, _)| sql::ParquetContext {
+            repo,
+            reference: reference.to_owned(),
+            commit,
+            budget: sql::MAX_INPUT.saturating_sub(in_memory_bytes),
+            limit_label: size(sql::MAX_INPUT),
+        });
+        let result = sql::query(inputs, parquet_ctx, query, RESULT_ROWS).await;
         (Some(result), loaded_paths)
     }
     #[cfg(not(feature = "sql"))]
