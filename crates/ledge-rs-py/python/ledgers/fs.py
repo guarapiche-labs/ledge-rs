@@ -27,6 +27,7 @@ The filesystem is registered for the ``ledge`` protocol through the
 from __future__ import annotations
 
 import datetime
+import io
 import os
 from typing import Any
 
@@ -301,7 +302,7 @@ class LedgeFileSystem(AbstractFileSystem):
 
 
 class LedgeFile(AbstractBufferedFile):
-    """A file on a ref (read) or a branch (write, staged on close).
+    """A file on a ref (read) or a branch (write, streamed in chunks).
 
     Reads of a committed object are **ranged**: only the blocks a reader
     touches are fetched (fsspec's read-ahead cache), so reading a Parquet
@@ -309,9 +310,15 @@ class LedgeFile(AbstractBufferedFile):
     pinned to the commit the ref pointed to when the file was opened, so
     every range comes from the same version even if the branch moves.
     An object that is uncommitted on a branch is fetched whole, once, and
-    every range is served from memory. Writes are buffered and stored on
-    close.
+    every range is served from memory.
+
+    Writes stream in 8 MiB chunks through :meth:`ledgers.Repository.open_write`
+    in constant memory rather than buffering the entire file before close.
+    Exiting a ``with`` block on an exception discards the upload without
+    staging a partial file.
     """
+
+    WRITE_BLOCK_SIZE = 8 * 1024 * 1024
 
     def __init__(
         self,
@@ -324,12 +331,17 @@ class LedgeFile(AbstractBufferedFile):
     ) -> None:
         self._data: bytes | None = None
         self._pinned: str | None = None
+        self._writer: ledgers.ObjectWriter | None = None
+        self._branch: str = ""
+        default_block = self.WRITE_BLOCK_SIZE if mode == "wb" else "default"
         super().__init__(
-            fs, path, mode=mode, block_size=block_size or "default", cache_options=cache_options, **kwargs
+            fs, path, mode=mode, block_size=block_size or default_block, cache_options=cache_options, **kwargs
         )
         if mode == "rb":
             self._r, ref, self._key = fs._file(self.path)
             self._pinned = self._pin(ref)
+        else:
+            self._r, self._branch, self._key = fs._file(self.path)
 
     def _pin(self, ref: str) -> str | None:
         """The commit to read ranges from, if the opened bytes are committed there."""
@@ -355,10 +367,38 @@ class LedgeFile(AbstractBufferedFile):
         return self._data[start:end]
 
     def _initiate_upload(self) -> None:
-        pass
+        self._writer = self._r.open_write(self._branch, self._key)
 
     def _upload_chunk(self, final: bool = False) -> bool:
-        if not final:
-            return False  # keep buffering: ledge stores each object in one write
-        self.fs.pipe_file(self.path, self.buffer.getvalue())
+        if self._writer is None:
+            self._initiate_upload()
+        assert self._writer is not None
+        try:
+            data = self.buffer.getvalue()
+            if data:
+                self._writer.write(data)
+            if not final:
+                return True
+            writer = self._writer
+            self._writer = None
+            writer.finish()
+        except Exception:
+            self.discard()
+            raise
+        self.fs._changed(self._r, self._branch, f"Write {self._key}")
         return True
+
+    def discard(self) -> None:
+        if self._writer is not None:
+            writer = self._writer
+            self._writer = None
+            writer.abort()
+        self.buffer = io.BytesIO()
+        self.forced = True
+        self.closed = True
+
+    def __exit__(self, *args: object) -> None:
+        if self.mode == "wb" and args and args[0] is not None:
+            self.discard()
+            return
+        super().__exit__(*args)

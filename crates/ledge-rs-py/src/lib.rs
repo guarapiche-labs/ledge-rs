@@ -22,12 +22,14 @@ mod content;
 #[cfg(feature = "tables")]
 mod dataframes;
 mod errors;
+mod records;
 mod repository;
 #[cfg(feature = "tables")]
 mod row_diff;
 #[cfg(feature = "tables")]
 mod rows;
 mod stores;
+mod stream_upload;
 
 use catalog::Catalog;
 use errors::{
@@ -35,8 +37,10 @@ use errors::{
     DirtyBranchError, LedgeError, NoChangesError, NothingToMergeError, std_errors, to_py,
 };
 use repository::Repository;
+use repository::run_branch::RunBranch;
 #[cfg(feature = "tables")]
 use row_diff::{RowDiff, Rows};
+use stream_upload::ObjectWriter;
 
 fn runtime() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -65,6 +69,8 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", core::VERSION)?;
     m.add_class::<Repository>()?;
     m.add_class::<Catalog>()?;
+    m.add_class::<ObjectWriter>()?;
+    m.add_class::<RunBranch>()?;
     #[cfg(feature = "tables")]
     {
         m.add_class::<RowDiff>()?;

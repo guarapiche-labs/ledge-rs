@@ -1,6 +1,15 @@
 import os
 from collections.abc import Iterator
-from typing import Literal, Protocol, TypedDict, overload
+from typing import BinaryIO, Literal, Protocol, TypedDict, overload
+
+from ledgers._records import (
+    Change,
+    CommitInfo,
+    FsckReport,
+    GcReport,
+    ObjectStat,
+    SignatureReport,
+)
 
 __version__: str
 
@@ -44,28 +53,6 @@ ChangeKind = Literal["added", "removed", "changed"]
 Compression = Literal["none", "snappy", "gzip", "lz4", "zstd", "brotli"]
 Strategy = Literal["fail", "source-wins", "dest-wins"]
 
-class CommitInfo(TypedDict):
-    """One commit, as returned by `log` (also with `path=`, a file's history). `time_ms` is Unix milliseconds; `author` is set only when it differs from `committer`."""
-
-    id: str
-    message: str
-    parents: list[str]
-    committer: str
-    author: str | None
-    time_ms: int
-    metadata: dict[str, str]
-
-class ObjectStat(TypedDict):
-    """An object's metadata, as returned by `stat`. `checksum` is the hex BLAKE3 of the bytes; `mtime` is when they were written (Unix ms)."""
-
-    path: str
-    size: int
-    checksum: str
-    content_type: str | None
-    mtime_ms: int
-    metadata: dict[str, str]
-    address: str
-
 class ListEntry(TypedDict, total=False):
     """`list(..., detail=True)`: directories have only `path` and `type`."""
 
@@ -77,54 +64,58 @@ class ListEntry(TypedDict, total=False):
     mtime_ms: int
     metadata: dict[str, str]
 
-class FsckProblem(TypedDict):
-    """One problem found by `fsck`: what kind, and where."""
+class ObjectWriter:
+    """A chunked streaming writer for one object on a branch (`Repository.open_write`).
 
-    kind: str
-    key: str
-    detail: str
+    Chunks written via `write()` stream straight to storage through a bounded
+    queue (`Repo::put_stream`), keeping memory constant regardless of object
+    size. Call `finish()` (or use as a context manager) to stage the object;
+    `abort()` or exiting with an exception discards the upload without staging
+    a partial file."""
 
-class FsckReport(TypedDict):
-    """The result of `fsck`: what was checked, and the problems found (empty when the repository is healthy)."""
+    @property
+    def closed(self) -> bool:
+        """`True` after `finish()`, `abort()` or `close()`."""
+    def write(self, data: bytes | bytearray | memoryview) -> int:
+        """Stream one chunk of bytes into the upload. Returns the number of bytes written."""
+    def finish(self) -> None:
+        """Finish the upload and stage the object on the branch."""
+    def abort(self) -> None:
+        """Abort the upload without staging any partial object."""
+    def close(self) -> None:
+        """Alias for `finish()`."""
+    def __enter__(self) -> ObjectWriter: ...
+    def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> bool: ...
 
-    refs: int
-    commits: int
-    nodes: int
-    staged_records: int
-    data_objects: int
-    data_verified: int
-    rescanned: bool
-    problems: list[FsckProblem]
+class RunBranch:
+    """Context manager returned by `Repository.run_branch`.
 
-class SignatureProblem(TypedDict):
-    """One commit that failed `verify_signatures`, and why."""
+    Entering creates the branch and yields its name (`str`). On clean exit,
+    uncommitted changes are committed, then merged into `merge_into` (if set),
+    and the branch is deleted (if `delete_on_merge=True`). If the block raises
+    (including `KeyboardInterrupt`), the branch is deleted when
+    `delete_on_error=True` **only if no commits were made on it**; if commits
+    already exist on the branch, it is preserved so committed work is never
+    lost. Likewise, if `merge` itself fails (for example `ConflictError`), the
+    committed branch is kept."""
 
-    commit: str
-    kind: Literal["signature-invalid", "commit-unsigned"]
-    detail: str
-
-class SignatureReport(TypedDict):
-    """The result of `verify_signatures`: how many commits were checked and signed, and the problems found (ADR 0009)."""
-
-    commits: int
-    signed: int
-    verified: int
-    trusted_keys: int
-    problems: list[SignatureProblem]
-
-class GcReport(TypedDict):
-    """The result of `gc`: what was found and deleted (nothing is deleted in a dry run)."""
-
-    dry_run: bool
-    roots: int
-    commits: int
-    live_data: int
-    data_deleted: int
-    data_bytes_deleted: int
-    data_kept_young: int
-    tokens_deleted: int
-    records_deleted: int
-    commits_retired: int
+    @property
+    def name(self) -> str:
+        """Name of the run branch."""
+    @property
+    def source(self) -> str:
+        """Ref the run branch is created from."""
+    @property
+    def merge_into(self) -> str | None:
+        """Destination branch to merge into on clean exit, or `None`."""
+    @property
+    def commit_id(self) -> str | None:
+        """Commit id created on exit for uncommitted changes, or `None`."""
+    @property
+    def merge_commit_id(self) -> str | None:
+        """Merge commit id created on `merge_into`, or `None`."""
+    def __enter__(self) -> str: ...
+    def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> bool: ...
 
 class Rows:
     """Rows of a table, exported through the Arrow `PyCapsule` interface: pass
@@ -284,6 +275,51 @@ class Repository:
         `data` is `bytes`, or a table (a Polars, pandas, PyArrow or DuckDB
         frame, or anything with `__arrow_c_stream__`), written like
         `write_table` with its defaults."""
+    def put_file(
+        self,
+        branch: str,
+        path: str,
+        source: str | os.PathLike[str] | BinaryIO,
+        *,
+        content_type: str | None = None,
+        metadata: dict[str, str] | None = None,
+    ) -> None:
+        """Stream a local file (`str` or `os.PathLike`) or readable binary
+        file-like object to `path` on `branch` in constant memory (uncommitted
+        until `commit`)."""
+    def open_write(
+        self,
+        branch: str,
+        path: str,
+        *,
+        content_type: str | None = None,
+        metadata: dict[str, str] | None = None,
+    ) -> ObjectWriter:
+        """Open a chunked streaming writer (`ObjectWriter`) for `path` on `branch`
+        (uncommitted until `commit`)."""
+    def run_branch(
+        self,
+        name: str,
+        *,
+        source: str | None = None,
+        merge_into: str | None = None,
+        message: str | None = None,
+        metadata: dict[str, str] | None = None,
+        strategy: Strategy = "fail",
+        author: str | None = None,
+        delete_on_merge: bool = True,
+        delete_on_error: bool = True,
+    ) -> RunBranch:
+        """Context manager for an ephemeral run branch: creates `name` from
+        `source` (default: `merge_into` if set, otherwise `default_branch`),
+        yields `name`, commits uncommitted changes and merges into `merge_into`
+        on success, and cleans up on an exception (`delete_on_error`).
+
+        On an exception (including `KeyboardInterrupt`), the branch is deleted
+        only when no commits were made on it; if commits already exist on the
+        branch, it is kept so committed work is never lost. After a successful
+        merge, the run branch is deleted unless `delete_on_merge=False`. If
+        `merge` fails (e.g. `ConflictError`), the committed branch is preserved."""
     def write_table(
         self,
         branch: str,
@@ -332,7 +368,7 @@ class Repository:
         `write_table`. With `columns`, only those columns, in that order; for
         Parquet, only their bytes are fetched (ranged reads)."""
     def stat(self, reference: str, path: str) -> ObjectStat | None:
-        """Metadata of `path` on `reference` as a dict, or `None`."""
+        """Metadata of `path` on `reference` as an `ObjectStat`, or `None`."""
     def reset(self, branch: str, *, prefix: str | None = None, path: str | None = None) -> None:
         """Discard uncommitted changes on `branch`: all, those under `prefix`, or one `path`."""
     def reset_hard(self, branch: str, to: str) -> str:
@@ -406,30 +442,48 @@ class Repository:
         self, source: str, dest: str, strategy: Strategy = "fail", message: str = "", *, author: str | None = None
     ) -> str:
         """Merge `source` into branch `dest`. `strategy`: 'fail', 'source-wins' or 'dest-wins'."""
-    def diff(self, left: str, right: str) -> list[tuple[str, ChangeKind]]:
-        """Committed differences between two refs: list of `(path, 'added'|'removed'|'changed')`."""
+    @overload
+    def diff(self, left: str, right: str, *, detail: Literal[False] = False) -> list[tuple[str, ChangeKind]]: ...
+    @overload
+    def diff(self, left: str, right: str, *, detail: Literal[True]) -> list[Change]: ...
+    def diff(
+        self, left: str, right: str, *, detail: bool = False
+    ) -> list[tuple[str, ChangeKind]] | list[Change]:
+        """Committed differences between two refs: list of
+        `(path, 'added'|'removed'|'changed')`, or with `detail=True`, list of
+        `Change` records carrying `before` and `after` `ObjectStat` entries."""
     def diff_rows(self, left: str, right: str, path: str) -> RowDiff:
         """Row-level diff of a tabular file (CSV, TSV, Parquet, JSON lines)
         between the commits `left` and `right` point at: the rows only in
         `left` (`removed`) and only in `right` (`added`), as multisets."""
-    def uncommitted(self, branch: str) -> list[tuple[str, ChangeKind]]:
-        """Uncommitted changes on `branch`: list of `(path, kind)`."""
+    @overload
+    def uncommitted(self, branch: str, *, detail: Literal[False] = False) -> list[tuple[str, ChangeKind]]: ...
+    @overload
+    def uncommitted(self, branch: str, *, detail: Literal[True]) -> list[Change]: ...
+    def uncommitted(
+        self, branch: str, *, detail: bool = False
+    ) -> list[tuple[str, ChangeKind]] | list[Change]:
+        """Uncommitted changes on `branch`: list of `(path, kind)`, or with
+        `detail=True`, list of `Change` records carrying `before` and `after`
+        `ObjectStat` entries."""
     def log(self, reference: str, limit: int = 100, *, path: str | None = None) -> list[CommitInfo]:
-        """First-parent history: list of dicts with `id`, `message`, `parents`, `committer`, `author`, `time_ms`, `metadata`.
+        """First-parent history: list of `CommitInfo` records (`id`, `message`,
+        `parents`, `committer`, `author`, `committed_at`, `time_ms`, `metadata`).
         With `path`, only the commits that changed it (a file, and the directory
         `path/`; with a trailing `/`, only the directory)."""
     def gc(self, *, grace_seconds: float = 86400.0, dry_run: bool = True) -> GcReport:
         """Delete unreferenced data objects and staging tokens older than
-        `grace_seconds`. A dry run (the default) only reports. Returns a dict report."""
+        `grace_seconds`. A dry run (the default) only reports. Returns a
+        `GcReport`."""
     def fsck(self, *, verify_data: Literal["none", "all"] = "none", sample: float | None = None) -> FsckReport:
         """Check integrity: refs, commits, tree nodes, uncommitted records and
         data (read-only). `verify_data="all"` also re-hashes every data
-        object; `sample=0.01` re-hashes a random 1%. Returns a dict report;
-        `report["problems"]` is empty when all is well."""
+        object; `sample=0.01` re-hashes a random 1%. Returns an `FsckReport`;
+        `report.problems` is empty when all is well."""
     def verify_signatures(self, reference: str | None = None) -> SignatureReport:
         """Check the commit signatures in the history of `reference` (ADR 0009)
         against the keys the server (or this repository) trusts. Returns a
-        dict report; `report["problems"]` is empty when all is well."""
+        `SignatureReport`; `report.problems` is empty when all is well."""
 
 class Catalog:
     """Many repositories under one storage root (`<root>/repos/<name>/`), or on
