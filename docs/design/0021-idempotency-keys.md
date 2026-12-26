@@ -1,6 +1,6 @@
 # Idempotency keys: a retried commit or merge lands once
 
-- **Status:** Draft, for review
+- **Status:** Accepted (PR #347). Not implemented yet
 - **Date:** 2026-12-24
 - **Crates:** `ledge-rs-core` (commits, merges, the merge queue, staged writes, GC), `ledge-rs-server` (the `Idempotency-Key` header), `ledge-rs-client`, `ledge-rs-py`, `ledge-rs-cli`
 - **Issue:** #267 (F3 of the distributed-systems review, High). Also fixes F10 (#270) for writes. Builds on #266 (design 0017) and #268 (design 0018); the merge queue (#135, design 0019) relies on it for clients that time out.
