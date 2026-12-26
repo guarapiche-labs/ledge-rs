@@ -4,8 +4,8 @@ description: >-
   ledge-rs — git-style version control for data lakes (stateless HTTP service
   over object storage)
 type: application
-version: 0.1.1
-appVersion: 0.1.1
+version: 0.1.2
+appVersion: 0.1.2
 home: https://github.com/guarapiche-labs/ledge-rs
 icon: >-
   https://raw.githubusercontent.com/guarapiche-labs/ledge-rs/main/docs/assets/brand/isotype_squared.png
