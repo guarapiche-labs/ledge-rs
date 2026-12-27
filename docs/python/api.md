@@ -80,23 +80,29 @@ Every error is a `LedgeError`. Some are also the matching standard exception, so
 
 ## Return types
 
-Some methods return dicts with a fixed shape, typed as `TypedDict`s in the stubs.
+Metadata methods return shallowly immutable `dict` subclasses with typed attributes (so `pandas.DataFrame(...)`, `polars.DataFrame(...)`, `json.dumps(...)`, `pickle`, and `rec["field"]` all work alongside `rec.field`). `list(..., detail=True)` returns plain dicts typed as `ListEntry`.
 
-::: ledgers._ledgers.CommitInfo
+::: ledgers.CommitInfo
     options: {heading_level: 3, show_root_heading: true}
-::: ledgers._ledgers.ObjectStat
+::: ledgers.ObjectStat
+    options: {heading_level: 3, show_root_heading: true}
+::: ledgers.Change
     options: {heading_level: 3, show_root_heading: true}
 ::: ledgers._ledgers.ListEntry
     options: {heading_level: 3, show_root_heading: true}
-::: ledgers._ledgers.FsckReport
+::: ledgers.FsckReport
     options: {heading_level: 3, show_root_heading: true}
-::: ledgers._ledgers.FsckProblem
+::: ledgers.FsckProblem
     options: {heading_level: 3, show_root_heading: true}
-::: ledgers._ledgers.SignatureReport
+::: ledgers.SignatureReport
     options: {heading_level: 3, show_root_heading: true}
-::: ledgers._ledgers.SignatureProblem
+::: ledgers.SignatureProblem
     options: {heading_level: 3, show_root_heading: true}
-::: ledgers._ledgers.GcReport
+::: ledgers.GcReport
+    options: {heading_level: 3, show_root_heading: true}
+::: ledgers.ObjectWriter
+    options: {heading_level: 3, show_root_heading: true}
+::: ledgers.RunBranch
     options: {heading_level: 3, show_root_heading: true}
 
 ## `ledge://` paths (fsspec)
