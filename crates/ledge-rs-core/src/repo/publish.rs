@@ -3,13 +3,14 @@
 //! new node and commit in one concurrent round, then move the branch with
 //! one compare-and-swap.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use bytes::Bytes;
 use futures::{StreamExt, TryStreamExt};
 
 use super::merge::{Decision, PendingCommits, Prepared, decide};
 use super::queue::{Batch, Waiting};
+use super::turns::{ASK_AFTER, Request};
 use super::{FORMAT, MERGE_ATTEMPTS, Repository, backoff, commit_key, now_ms};
 use crate::entry::Entry;
 use crate::error::{Error, Result};
@@ -17,6 +18,9 @@ use crate::id::{CommitId, TreeId};
 use crate::model::{BranchState, Commit};
 use crate::store::Version;
 use crate::tree::TreeBatch;
+
+/// Attempts right after asking for a turn that follow each other quickly.
+const QUICK_RETRIES: usize = 16;
 
 /// Commits stored at once when a batch is written.
 const COMMIT_WRITES: usize = 32;
@@ -55,9 +59,18 @@ impl Repository {
         // a stalled write can still arrive later): later attempts look for
         // them first (#370).
         let mut unverified: Vec<Unverified> = Vec::new();
+        // Lost to other publishers in a row, and the turn asked for then
+        // (design 0025). Dropping the request withdraws it.
+        let mut losses = 0;
+        let mut request: Option<(Request, usize)> = None;
         for attempt in 0..MERGE_ATTEMPTS {
-            if attempt > 0 {
-                backoff(attempt).await;
+            match &request {
+                // Someone is about to make room: be there. Not for long, or
+                // a racer that never yields (a plain commit) would use up
+                // the attempts in no time.
+                Some((_, asked)) if attempt - asked <= QUICK_RETRIES => backoff(1).await,
+                _ if attempt > 0 => backoff(attempt).await,
+                _ => {}
             }
             let (state, version) = match head.take() {
                 Some(h) => h,
@@ -87,8 +100,19 @@ impl Repository {
                 }
             }
             match self.attempt(dest, &members, &state, &version).await {
-                Ok(Attempt::Published(next, outcomes)) => {
-                    return self.finish(dest, members, state, next, outcomes).await;
+                Ok(Attempt::Published(next, outcomes, waiting)) => {
+                    drop(request);
+                    let (published, requeue) =
+                        self.finish(dest, members, state, next, outcomes).await;
+                    return match published {
+                        // Everyone is answered: now let the others publish.
+                        // The next batch then has to read the branch.
+                        Some(_) if !waiting.is_empty() => {
+                            self.yield_turn(dest, &waiting).await;
+                            (None, requeue)
+                        }
+                        published => (published, requeue),
+                    };
                 }
                 Ok(Attempt::AllFailed(outcomes)) if unverified.is_empty() => {
                     answer(members, outcomes);
@@ -105,6 +129,10 @@ impl Repository {
                 }
                 Ok(Attempt::Lost) => {
                     self.observe_queue(|o, repo| o.cas_retried(repo, dest));
+                    losses += 1;
+                    if losses == ASK_AFTER {
+                        request = Some((self.ask_for_turn(dest), attempt));
+                    }
                 }
                 Ok(Attempt::Unverified(u, e)) => {
                     last_err = Some(e);
@@ -207,7 +235,8 @@ impl Repository {
         if tip.id == state.commit {
             return Ok(Attempt::AllFailed(outcomes)); // nothing to publish
         }
-        // One round: the dirty check, every new node, every new commit.
+        // One round: the dirty check, every new node, every new commit, and
+        // which other publishers want a turn.
         let store_commits =
             futures::stream::iter(commits.into_iter().map(|(id, bytes)| async move {
                 self.inner
@@ -217,7 +246,9 @@ impl Repository {
             }))
             .buffer_unordered(COMMIT_WRITES)
             .try_collect::<Vec<bool>>();
-        let (dirty, _, _) = futures::try_join!(self.is_dirty(state), trees.flush(), store_commits)?;
+        let turns = async { Ok(self.turns_wanted(dest).await) };
+        let (dirty, _, _, waiting) =
+            futures::try_join!(self.is_dirty(state), trees.flush(), store_commits, turns)?;
         if dirty {
             let outcomes = outcomes
                 .into_iter()
@@ -229,7 +260,7 @@ impl Repository {
         next.commit = tip.id;
         next.seq += 1;
         match self.cas_branch(dest, &next, version).await {
-            Ok(Some(v)) => Ok(Attempt::Published((next, v), outcomes)),
+            Ok(Some(v)) => Ok(Attempt::Published((next, v), outcomes, waiting)),
             Ok(None) => Ok(Attempt::Lost),
             Err(e) => {
                 // The put may or may not have been applied: look (design
@@ -239,7 +270,7 @@ impl Repository {
                     Err(check) => Err(check),
                 };
                 match landed {
-                    Ok((true, now, v)) => Ok(Attempt::Published((now, v), outcomes)),
+                    Ok((true, now, v)) => Ok(Attempt::Published((now, v), outcomes, waiting)),
                     // Another writer already moved the branch without our tip,
                     // so this CAS's `If-Match` version can never match again.
                     Ok((false, now, v)) if now != *state || v != *version => Err(e),
@@ -446,7 +477,8 @@ struct Unverified {
 }
 
 enum Attempt {
-    Published((BranchState, Version), Vec<Outcome>),
+    /// Landed; and the other publishers that asked for a turn.
+    Published((BranchState, Version), Vec<Outcome>, HashSet<String>),
     /// The compare-and-swap failed and may still land (either the branch
     /// couldn't be read, or it is still on the same version so a stalled put
     /// can still arrive later).

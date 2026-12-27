@@ -30,6 +30,6 @@ The **Sources** section is required. It is how ledge-rs shows that its behavior 
 | [0022](0022-ahead-behind.md) | Merge base and ahead/behind on `Repo`, and three-dot compare (#209, #47) | Implemented (#393) |
 | [0023](0023-bounded-listings.md) | Bounded-memory listings: streaming `Store` lists, GC and fsck, paginated `list` and `diff` (#149, AR-07) | Accepted; paginated `list` and `diff` implemented |
 | [0024](0024-recovery-window.md) | A recovery window for deleted branches: tombstones GC keeps as roots for 7 days (#279) | Accepted; not implemented yet |
-| [0025](0025-fair-publishers.md) | Fair turns between merge publishers that race on one branch: turn requests, no starvation without routing (#368) | Accepted; not implemented yet |
+| [0025](0025-fair-publishers.md) | Fair turns between merge publishers that race on one branch: turn requests, no starvation without routing (#368) | Implemented (#368) |
 | [0026](0026-staging-compaction.md) | Staging compaction: sealed tokens folded into sorted segments, so commits don't pay one GET per staged file (#39) | Accepted; not implemented yet |
 | [0027](0027-gc-checkpoints.md) | GC checkpoints: a run costs what changed, not all of history (#269, F7) | Accepted; part 1 written, not merged |

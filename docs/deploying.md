@@ -208,6 +208,7 @@ ledge-server exports Prometheus metrics on the `metrics` port (9090, `/metrics`)
 | `ledge_merge_batch_size`, `ledge_merge_queue_wait_seconds` | `repo` | Histograms: merges per compare-and-swap, and time from queued to published |
 | `ledge_merge_queue_rejected_total` | `repo`, `reason` (`full`, `paths`, `deadline`) | Merges the queue refused with `503 concurrent-update` |
 | `ledge_ref_cas_retries_total` | `repo`, `op` (`merge`) | Lost compare-and-swaps on a branch, retried |
+| `ledge_merge_turns_requested_total`, `ledge_merge_yield_seconds` | `repo` | A batch kept losing to another replica or process and asked for a turn; and a histogram of the time spent leaving the branch to one ([design 0025](design/0025-fair-publishers.md)). On a cluster, a rising rate means that routing isn't working: check `ledge_peers` |
 | `ledge_merge_forwarded_total`, `ledge_peers` | `result` | Merges forwarded to their branch's owner, and the size of the peer set ([routing](#merge-throughput)) |
 
 **Memory.** Tree nodes and commits are cached in one budget for all repositories, `LEDGE_CACHE_MIB` (chart: `cacheMiB`, default 128). Entries are weighed by their size in memory, and the least useful ones are evicted first. Keep the budget well below `resources.limits.memory` (512 Mi by default) and raise both together. A low hit ratio (`ledge_cache_hits_total` against `ledge_cache_misses_total`) under steady load means the budget is too small for the working set.
