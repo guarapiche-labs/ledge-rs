@@ -1,5 +1,6 @@
 //! `ledge status`, `log`, `verify`, `show` and `diff`: looking at changes and history.
 
+use futures::TryStreamExt as _;
 use ledge_rs_core::Repo;
 use serde_json::json;
 
@@ -73,6 +74,16 @@ pub(crate) async fn run(cmd: Cmd, r: &dyn Repo, json_out: bool) -> Result<(), Fa
             paths,
             rows,
         } => {
+            if !json_out && !rows {
+                // Printed as they come, however many there are.
+                let mut changes = ledge_rs_core::diff_stream(r, &left, &right);
+                while let Some(c) = changes.try_next().await? {
+                    if paths.is_empty() || paths.iter().any(|p| matches_path(p, &c.path)) {
+                        print_changes(false, &[c]);
+                    }
+                }
+                return Ok(());
+            }
             let mut changes = r.diff(&left, &right).await?;
             if !paths.is_empty() {
                 changes.retain(|c| paths.iter().any(|p| matches_path(p, &c.path)));

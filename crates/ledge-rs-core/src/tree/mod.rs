@@ -232,6 +232,19 @@ impl Trees {
         self.io().scan(root, prefix).await
     }
 
+    /// Entries whose path starts with `prefix`, in order, after `after`: at
+    /// most `limit`. The flag says whether more follow. Reads the leaves it
+    /// returns, and the inner nodes above them (design 0023).
+    pub async fn scan_page(
+        &self,
+        root: TreeId,
+        prefix: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<(String, Entry)>, bool)> {
+        self.io().scan_page(root, prefix, after, limit).await
+    }
+
     /// The children of directory `prefix` (`""` or ending in `/`): files
     /// directly in it and its sub-directories, in key order, starting after
     /// `after`. At most `limit`; the flag says whether more follow.
@@ -273,6 +286,19 @@ impl Trees {
     /// trees are skipped without being loaded.
     pub async fn diff(&self, left: TreeId, right: TreeId) -> Result<Vec<Change>> {
         self.io().diff(left, right).await
+    }
+
+    /// Differences between two trees, in path order, after `after`: at most
+    /// `limit`. The flag says whether more follow. Loads the inner nodes, and
+    /// the unshared leaves from `after` on, a few at a time (design 0023).
+    pub async fn diff_page(
+        &self,
+        left: TreeId,
+        right: TreeId,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<Change>, bool)> {
+        self.io().diff_page(left, right, after, limit).await
     }
 
     fn io(&self) -> Io<'_> {

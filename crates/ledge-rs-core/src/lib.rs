@@ -36,7 +36,7 @@ pub mod signing;
 pub mod store;
 pub mod tree;
 
-pub use api::{ByteStream, Repo, UploadStream};
+pub use api::{ByteStream, Repo, UploadStream, diff_stream, list_stream};
 pub use audit::{
     AUDIT_SCHEMA, AuditContext, AuditFilter, AuditKey, AuditProblem, AuditVerifyReport,
     AuditWriter, MAX_BATCH_EVENTS, MIN_AUDIT_SECRET_LEN, RefEvent, RefObserver, format_utc_day,
@@ -54,7 +54,7 @@ pub use range::ByteRange;
 pub use ref_store::RefStore;
 pub use repo::{
     AheadBehind, CopyOptions, DataCheck, FsckOptions, FsckProblem, FsckReport, GcOptions, GcReport,
-    HistoryPage, Listing, MergeOptions, MergeQueueOptions, MergeStrategy, ObjectOptions,
+    HistoryPage, Listing, MergeOptions, MergeQueueOptions, MergeStrategy, ObjectOptions, Page,
     ProblemKind, QueueObserver, QueueRejection, RepoOptions, Repository, ResetScope,
     SignatureProblem, SignatureReport,
 };
