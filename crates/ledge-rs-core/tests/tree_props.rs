@@ -170,8 +170,8 @@ async fn empty_trees() {
 
 /// A random tree, and one with some of its keys changed, added and removed.
 async fn two_trees(t: &Trees, rng: &mut StdRng) -> [(BTreeMap<String, Entry>, TreeId); 2] {
-    let n = rng.random_range(0..500);
-    let a: BTreeMap<String, Entry> = (0..n)
+    let files = rng.random_range(0..500);
+    let a: BTreeMap<String, Entry> = (0..files)
         .map(|_| (key(rng, 1000), entry(rng.random())))
         .collect();
     let mut b = a.clone();
