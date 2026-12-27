@@ -20,6 +20,9 @@ use crate::{Ui, UiResult, Viewer, diff};
 type St = State<Arc<Ui>>;
 type Who = Option<Extension<Viewer>>;
 
+/// Changed files read for one compare page (#149).
+const MAX_LISTED_FILES: usize = 1000;
+
 /// Files with a full diff on one compare page; the rest are listed only.
 const MAX_DIFFED_FILES: usize = 50;
 /// Rows shown per table preview or row diff.

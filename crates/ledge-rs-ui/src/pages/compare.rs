@@ -5,8 +5,8 @@ use super::layout::{Nav, Page};
 use super::widgets::{at_limit, column_diff_html, commit_rows, row_diff_table};
 use super::{
     Bytes, Change, Commit, CommitId, Deserialize, Entry, FILE_DIFF_LINES, FILE_DIFF_TIME, HashMap,
-    Html, Instant, MAX_DIFFED_FILES, PAGE_DIFF_LINES, PAGE_DIFF_TIME, Path, Query, Repo, St, State,
-    Ui, UiResult, Who, diff, diff_work, enc, html, short, size, sql, src,
+    Html, Instant, MAX_DIFFED_FILES, MAX_LISTED_FILES, PAGE_DIFF_LINES, PAGE_DIFF_TIME, Path,
+    Query, Repo, St, State, Ui, UiResult, Who, diff, diff_work, enc, html, short, size, sql, src,
 };
 
 #[derive(Deserialize)]
@@ -121,7 +121,8 @@ pub(crate) async fn compare(
         Some(id) if !two_dot => id.to_string(),
         _ => base.clone(),
     };
-    let changes = r.diff(&left, &head).await?;
+    let page = r.diff_page(&left, &head, None, MAX_LISTED_FILES).await?;
+    let (changes, cut_off) = (page.items, page.next.is_some());
     let diffs = render_changes(
         &ui,
         &name,
@@ -155,7 +156,7 @@ pub(crate) async fn compare(
             span.meta {
                 b { (n(counts.ahead)) } @if counts.ahead == 1 { " commit ahead, " } @else { " commits ahead, " }
                 (n(counts.behind)) " behind · "
-                b { (changes.len()) } " files · "
+                b { (changes.len()) @if cut_off { "+" } } " files · "
                 span.plus { "+" (diffs.plus) } " " span.minus { "−" (diffs.minus) } " rows/lines"
             }
             div.actions {
@@ -169,6 +170,12 @@ pub(crate) async fn compare(
         }
         (compared_with(&ui, &name, (&base, &head), counts.merge_base, two_dot))
         (commits_panel(&ui, &name, &new_commits))
+        @if cut_off {
+            div.panel { div.empty {
+                "Only the first " (MAX_LISTED_FILES) " changed files are shown. For all of them: "
+                code { "ledge diff " (left) " " (head) }
+            } }
+        }
         (diffs.html)
     };
     let tags: Vec<String> = r.tags().await?.into_iter().map(|(t, _)| t).collect();

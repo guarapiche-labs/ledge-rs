@@ -454,6 +454,47 @@ async fn collected_commit_surfaces_as_not_found() {
     assert!(matches!(pinned.get(&p).await, Err(Error::NotFound { .. })));
 }
 
+/// Listings are fetched a page at a time (1,000 entries): one longer than
+/// two pages is complete, in order, and can start anywhere.
+#[tokio::test]
+async fn a_listing_longer_than_a_page_is_complete() {
+    let repo = new_repo_with_branch("many").await;
+    let e = repo.upload(Bytes::from_static(b"x")).await.unwrap();
+    let files: BTreeMap<String, _> = (0..2500)
+        .map(|i| (format!("d/{i:04}"), Some(e.clone())))
+        .collect();
+    let id = repo
+        .commit_changes("many", files, "many", BTreeMap::new())
+        .await
+        .unwrap();
+    repo.put("many", "d/0999x", Bytes::from_static(b"y"))
+        .await
+        .unwrap(); // staged, right at a page's end
+    repo.delete("many", "d/2000").await.unwrap();
+    let names = async |s: &RefStore, after: Option<&str>| -> Vec<String> {
+        let prefix = Path::from("d");
+        let list = match after {
+            Some(a) => s.list_with_offset(Some(&prefix), &Path::from(a)),
+            None => s.list(Some(&prefix)),
+        };
+        list.map_ok(|m| m.location.to_string())
+            .try_collect()
+            .await
+            .unwrap()
+    };
+    let pinned = RefStore::at_commit(repo.clone(), id);
+    let all = names(&pinned, None).await;
+    assert_eq!(
+        all,
+        (0..2500).map(|i| format!("d/{i:04}")).collect::<Vec<_>>()
+    );
+    assert_eq!(names(&pinned, Some("d/1700")).await, all[1701..]);
+    let branch = names(&RefStore::following(repo, "many"), None).await;
+    assert_eq!(branch.len(), 2500);
+    assert!(branch.is_sorted());
+    assert_eq!(branch[1000], "d/0999x");
+}
+
 #[tokio::test]
 async fn list_directory_boundaries_offset_and_delimiter() {
     let repo = new_repo_with_branch("feat").await;

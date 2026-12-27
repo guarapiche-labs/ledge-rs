@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use ledge_rs_core::{Entry, Store, TreeConfig, Trees};
+use ledge_rs_core::{Cache, Entry, Store, TreeConfig, TreeId, Trees};
 use object_store::memory::InMemory;
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
@@ -166,4 +166,133 @@ async fn empty_trees() {
         .await
         .unwrap();
     assert_eq!(back, empty);
+}
+
+/// A random tree, and one with some of its keys changed, added and removed.
+async fn two_trees(t: &Trees, rng: &mut StdRng) -> [(BTreeMap<String, Entry>, TreeId); 2] {
+    let n = rng.random_range(0..500);
+    let a: BTreeMap<String, Entry> = (0..n)
+        .map(|_| (key(rng, 1000), entry(rng.random())))
+        .collect();
+    let mut b = a.clone();
+    let edits = [0, 1, 5, 200][rng.random_range(0..4)];
+    for _ in 0..edits {
+        let k = key(rng, 1000);
+        if rng.random_bool(0.4) {
+            // A run of keys, so whole leaves go.
+            let gone: Vec<String> = b.range(k..).take(5).map(|(k, _)| k.clone()).collect();
+            b.retain(|k, _| !gone.contains(k));
+        } else {
+            b.insert(k, entry(rng.random()));
+        }
+    }
+    let ra = t.build(a.clone().into_iter().collect()).await.unwrap();
+    let rb = t.build(b.clone().into_iter().collect()).await.unwrap();
+    [(a, ra), (b, rb)]
+}
+
+/// Pages put together are the whole listing and the whole diff, whatever
+/// their size and wherever they start.
+#[tokio::test]
+async fn pages_put_together_are_the_whole() {
+    let t = trees(SMALL);
+    let (mut listed, mut changed) = (0, 0);
+    for seed in 0..150u64 {
+        let mut rng = StdRng::seed_from_u64(seed);
+        let [(model, a), (_, b)] = two_trees(&t, &mut rng).await;
+        let limit = [1, 2, 7, 64, 1000][rng.random_range(0..5)];
+        // Also starting from a key that isn't there, and past the end.
+        let start = [None, Some("dir4/"), Some("dir7/file-00500x"), Some("e")]
+            [rng.random_range(0..4)]
+        .map(str::to_owned);
+        let at = format!("seed {seed}, limit {limit}, after {start:?}");
+        let rest = |k: &String| start.as_ref().is_none_or(|s| k > s);
+
+        for prefix in ["", "dir3/", "dir3/file-00", "nope", "zzz"] {
+            let want: Vec<String> = model
+                .keys()
+                .filter(|k| k.starts_with(prefix) && rest(k))
+                .cloned()
+                .collect();
+            let (mut got, mut after) = (Vec::new(), start.clone());
+            loop {
+                let (page, more) = t
+                    .scan_page(a, prefix, after.as_deref(), limit)
+                    .await
+                    .unwrap();
+                assert!(
+                    page.len() <= limit && (!more || page.len() == limit),
+                    "{at}"
+                );
+                got.extend(page.into_iter().map(|(k, _)| k));
+                if !more {
+                    break;
+                }
+                after = got.last().cloned();
+            }
+            assert_eq!(got, want, "{at}, prefix {prefix}");
+            listed += got.len();
+        }
+
+        for (l, r) in [(a, b), (b, a), (a, a)] {
+            let mut want = t.diff(l, r).await.unwrap();
+            want.retain(|c| rest(&c.path));
+            let (mut got, mut after) = (Vec::new(), start.clone());
+            loop {
+                let (page, more) = t.diff_page(l, r, after.as_deref(), limit).await.unwrap();
+                assert!(
+                    page.len() <= limit && (!more || page.len() == limit),
+                    "{at}"
+                );
+                after = page.last().map(|c| c.path.clone()).or(after);
+                got.extend(page);
+                if !more {
+                    break;
+                }
+            }
+            assert_eq!(got, want, "{at}");
+            changed += got.len();
+        }
+    }
+    assert!(listed > 10_000 && changed > 1000, "{listed} {changed}");
+}
+
+/// A page reads its own leaves, not the tree: 20,000 files, a few reads.
+#[tokio::test]
+async fn a_page_reads_only_what_it_returns() {
+    let store = Store::new(Arc::new(InMemory::new()), "");
+    let t = Trees::with_cache(store.clone(), TreeConfig::default(), Cache::new(0));
+    let files = |v: u64| -> Vec<(String, Entry)> {
+        (0..20_000)
+            .map(|i| (format!("f{i:06}"), entry(i + v)))
+            .collect()
+    };
+    let (a, b) = (
+        t.build(files(0)).await.unwrap(),
+        t.build(files(1)).await.unwrap(),
+    );
+    let start = store.stats();
+    let mut last = 0;
+    // Reads since the last call.
+    let mut reads = || {
+        let total = (store.stats() - start).gets;
+        total - std::mem::replace(&mut last, total)
+    };
+    t.scan(a, "").await.unwrap();
+    let whole = reads();
+    for after in [None, Some("f010000"), Some("f019990")] {
+        let (page, _) = t.scan_page(a, "", after, 10).await.unwrap();
+        let n = reads();
+        assert!(
+            !page.is_empty() && n <= 6 && n * 5 < whole,
+            "{n} of {whole}"
+        );
+    }
+    let (page, more) = t.diff_page(a, b, Some("f010000"), 10).await.unwrap();
+    let n = reads();
+    assert_eq!((page.len(), more), (10, true));
+    assert!(
+        n * 3 < whole * 2,
+        "{n} for a page, {whole} for one whole tree"
+    );
 }

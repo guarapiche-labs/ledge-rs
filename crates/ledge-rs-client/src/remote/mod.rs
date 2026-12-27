@@ -1,12 +1,12 @@
 //! [`RemoteRepository`]: one repository on a ledge-server, through the [`Repo`](ledge_rs_core::Repo) trait.
 
-use ledge_rs_core::{ByteStream, CommitId, Entry, Error, ObjectOptions, Result};
+use ledge_rs_core::{ByteStream, Change, CommitId, Entry, Error, ObjectOptions, Page, Result};
 use reqwest::{Method, RequestBuilder, Response, StatusCode, Url};
 use serde_json::Value;
 
 use crate::client::Client;
 use crate::http::{problem, transport};
-use crate::wire::commit_from;
+use crate::wire::{change_from, commit_from};
 
 mod repo;
 
@@ -107,6 +107,37 @@ impl RemoteRepository {
         Ok(commit_from(&v)?.0)
     }
 
+    /// One page of `compare/{spec}`, and the same comparison as
+    /// `<commit>...<commit>`.
+    async fn compare_page(
+        &self,
+        spec: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<(Page<Change>, Option<String>)> {
+        let mut url = self.url(&["compare", spec]);
+        page_query(&mut url, after, limit);
+        let v = self.client.json(Method::GET, url, None).await?;
+        let changes = |v: &Value| -> Result<Vec<Change>> {
+            v.as_array()
+                .map_or_else(|| Ok(Vec::new()), |a| a.iter().map(change_from).collect())
+        };
+        // A server before 0.2.0 ignores the query and sends every change. They
+        // are one page then, whatever `limit` says: cut into pages, a stream
+        // would fetch all of them again for each.
+        if v.is_array() {
+            let mut items = changes(&v)?;
+            items.retain(|c| after.is_none_or(|a| c.path.as_str() > a));
+            return Ok((Page { items, next: None }, None));
+        }
+        let commits = v["base"].as_str().zip(v["head"].as_str());
+        let page = Page {
+            items: changes(&v["changes"])?,
+            next: v["next"].as_str().map(str::to_owned),
+        };
+        Ok((page, commits.map(|(b, h)| format!("{b}...{h}"))))
+    }
+
     /// Fetch every page of a paginated listing.
     async fn pages(
         &self,
@@ -137,5 +168,14 @@ impl RemoteRepository {
         }
         out.truncate(max);
         Ok(out)
+    }
+}
+
+/// Add `limit` and `after` to a listing's URL.
+pub(crate) fn page_query(url: &mut Url, after: Option<&str>, limit: usize) {
+    let mut q = url.query_pairs_mut();
+    q.append_pair("limit", &limit.to_string());
+    if let Some(a) = after {
+        q.append_pair("after", a);
     }
 }
