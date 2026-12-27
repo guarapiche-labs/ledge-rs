@@ -139,7 +139,7 @@ pub trait Repo: Send + Sync + std::fmt::Debug {
     async fn get(&self, reference: &str, path: &str) -> Result<Option<Bytes>>;
     /// The bytes `range` of `reference:path`, or `None` if there is no
     /// such object. A range outside the object is
-    /// [`Error::RangeNotSatisfiable`](crate::Error::RangeNotSatisfiable).
+    /// [`Error::RangeNotSatisfiable`].
     async fn get_range(
         &self,
         reference: &str,
@@ -153,7 +153,7 @@ pub trait Repo: Send + Sync + std::fmt::Debug {
     -> Result<Option<(Entry, ByteStream)>>;
     /// Entry, the resolved range, and a stream of the bytes `range` of
     /// `reference:path`, or `None` if there is no such object. A range outside
-    /// the object is [`Error::RangeNotSatisfiable`](crate::Error::RangeNotSatisfiable).
+    /// the object is [`Error::RangeNotSatisfiable`].
     async fn read_range(
         &self,
         reference: &str,
