@@ -93,6 +93,35 @@ async fn problem_type(resp: reqwest::Response) -> String {
         .to_owned()
 }
 
+/// A proxy may add its own `X-Forwarded-For` line below the client's, rather
+/// than extend it. The client's own line must not decide which address its
+/// failures count for, however often it changes it.
+#[tokio::test]
+async fn a_second_forwarded_for_line_is_read() {
+    let base = start(
+        Some(LimitsConfig {
+            auth_failures_per_minute: 3,
+            ..LimitsConfig::default()
+        }),
+        BodyLimits::default(),
+    )
+    .await;
+    let bad = basic(ADMIN_ID, "not-the-secret");
+    let mut statuses = Vec::new();
+    for i in 0..5 {
+        let resp = Client::new()
+            .get(format!("{base}/api/v1/whoami"))
+            .header("x-forwarded-for", format!("192.0.2.{i}")) // the client's
+            .header("x-forwarded-for", "203.0.113.50") // the proxy's
+            .header("authorization", &bad)
+            .send()
+            .await
+            .unwrap();
+        statuses.push(resp.status().as_u16());
+    }
+    assert_eq!(statuses, [401, 401, 401, 429, 429]);
+}
+
 /// A client that keeps failing to authenticate is refused before its
 /// credentials are checked, so even a correct key gets `429` until the limit
 /// recovers. Other clients, and requests without credentials, are unaffected.

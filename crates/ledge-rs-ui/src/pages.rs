@@ -1,6 +1,6 @@
 //! Page handlers and the shared layout.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -19,6 +19,9 @@ use crate::{Ui, UiResult, Viewer, diff};
 
 type St = State<Arc<Ui>>;
 type Who = Option<Extension<Viewer>>;
+
+/// Changed files read for one compare page (#149).
+const MAX_LISTED_FILES: usize = 1000;
 
 /// Files with a full diff on one compare page; the rest are listed only.
 const MAX_DIFFED_FILES: usize = 50;

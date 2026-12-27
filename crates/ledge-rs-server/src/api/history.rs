@@ -2,9 +2,10 @@
 //! signature checks, uncommitted changes and diffs.
 
 use super::{
-    ApiError, ApiResult, AppState, Arc, Deserialize, Entry, Error, Extension, IntoParams, Json,
-    Path, Principal, Query, Role, State, Value, change_json, commit_json, json, need,
+    ApiError, ApiResult, AppState, Arc, Deserialize, Error, Extension, IntoParams, Json, Path,
+    Principal, Query, Role, State, Value, change_json, commit_json, json, need,
 };
+use axum::response::{IntoResponse, Response};
 
 #[utoipa::path(
     get,
@@ -161,23 +162,16 @@ pub(crate) async fn tree(
             )));
         }
     }
-    let all = r.list(&reference, &q.prefix).await?;
-    let mut rest = all
-        .into_iter()
-        .filter(|(p, _)| q.after.as_ref().is_none_or(|a| p > a))
-        .peekable();
-    let page: Vec<(String, Entry)> = rest.by_ref().take(limit).collect();
-    let next = if rest.peek().is_some() {
-        page.last().map(|(p, _)| p.clone())
-    } else {
-        None
-    };
+    let page = r
+        .list_page(&reference, &q.prefix, q.after.as_deref(), limit)
+        .await?;
     let entries: Vec<Value> = page
+        .items
         .into_iter()
         .map(|(p, e)| json!({"path": p, "entry": e}))
         .collect();
     Ok(Json(
-        json!({"entries": entries, "prefixes": Vec::<String>::new(), "next": next}),
+        json!({"entries": entries, "prefixes": Vec::<String>::new(), "next": page.next}),
     ))
 }
 
@@ -238,26 +232,100 @@ pub(crate) async fn status(
     )))
 }
 
+/// A page of changes. Without either, every change comes at once, as a plain
+/// array; that is deprecated.
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct CompareQuery {
+    /// Changes per page (default 1000, at most 10000).
+    limit: Option<usize>,
+    /// The `next` of the page before.
+    after: Option<String>,
+}
+
+/// When answering with every change at once was deprecated (2026-12-26, RFC 9745).
+const UNPAGED_DEPRECATED: &str = "@1798243200";
+
 #[utoipa::path(
     get,
     path = "/api/v1/repos/{repo}/compare/{spec}",
     tag = "history",
     operation_id = "compare",
-    summary = "Committed differences between two refs (`reader`)",
-    params(("repo" = String, Path, description = "Repository name"), ("spec" = String, Path, description = "`<base>...<head>`: two ref expressions")),
-    responses((status = 200, description = "Changes, sorted by path", body = Vec<crate::openapi::Change>))
+    summary = "Committed differences between two refs, paginated with `limit` or `after` (`reader`)",
+    params(("repo" = String, Path, description = "Repository name"), ("spec" = String, Path, description = "`<base>...<head>`: two ref expressions"), CompareQuery),
+    responses((status = 200, description = "A page of changes, sorted by path. Without `limit` and `after`: every change, as an array, with a `Deprecation` header", body = crate::openapi::Comparison))
 )]
 pub(crate) async fn compare(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
     Path((repo, spec)): Path<(String, String)>,
+    Query(q): Query<CompareQuery>,
+) -> ApiResult<Response> {
+    need(&s, &p, &repo, Role::Reader).await?;
+    let (base, head) = split_spec(&spec)?;
+    let r = s.catalog.get(&repo).await?;
+    let changes = |c: &[ledge_rs_core::Change]| c.iter().map(change_json).collect::<Vec<_>>();
+    if q.limit.is_none() && q.after.is_none() {
+        let all = r.diff(base, head).await?;
+        let header = [("deprecation", UNPAGED_DEPRECATED)];
+        return Ok((header, Json(json!(changes(&all)))).into_response());
+    }
+    // Resolved once and returned, so the next pages can name the same commits.
+    let base = r.resolve(base).await?.to_string();
+    let head = r.resolve(head).await?.to_string();
+    let limit = q.limit.unwrap_or(1000).clamp(1, 10_000);
+    let page = r.diff_page(&base, &head, q.after.as_deref(), limit).await?;
+    Ok(Json(json!({
+        "changes": changes(&page.items), "next": page.next, "base": base, "head": head,
+    }))
+    .into_response())
+}
+
+/// Commits counted per side by `compare/{spec}/counts`, by default and at most.
+const COUNTS_DEFAULT: usize = 1000;
+const COUNTS_MAX: usize = 10_000;
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct CountsQuery {
+    /// Where each count stops (default 1000, at most 10000). The merge base
+    /// is found whatever the limit.
+    limit: Option<usize>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/repos/{repo}/compare/{spec}/counts",
+    tag = "history",
+    operation_id = "compare_counts",
+    summary = "How many commits each ref has that the other doesn't, and their merge base (`reader`)",
+    params(("repo" = String, Path, description = "Repository name"), ("spec" = String, Path, description = "`<left>...<right>`: two ref expressions"), CountsQuery),
+    responses((status = 200, description = "Commits only on the left (`ahead`) and only on the right (`behind`), as `git rev-list --left-right --count` counts them", body = crate::openapi::CompareCounts))
+)]
+pub(crate) async fn compare_counts(
+    State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
+    Path((repo, spec)): Path<(String, String)>,
+    Query(q): Query<CountsQuery>,
 ) -> ApiResult<Json<Value>> {
     need(&s, &p, &repo, Role::Reader).await?;
-    let (base, head) = spec
-        .split_once("...")
-        .ok_or_else(|| ApiError::invalid("compare spec must be <base>...<head>"))?;
-    let changes = s.catalog.get(&repo).await?.diff(base, head).await?;
-    Ok(Json(json!(
-        changes.iter().map(change_json).collect::<Vec<_>>()
-    )))
+    let (left, right) = split_spec(&spec)?;
+    let limit = q.limit.unwrap_or(COUNTS_DEFAULT).min(COUNTS_MAX);
+    let c = s
+        .catalog
+        .get(&repo)
+        .await?
+        .ahead_behind(left, right, limit)
+        .await?;
+    Ok(Json(json!({
+        "ahead": c.ahead,
+        "behind": c.behind,
+        "capped": c.capped,
+        "merge_base": c.merge_base.map(|id| id.to_string()),
+    })))
+}
+
+fn split_spec(spec: &str) -> ApiResult<(&str, &str)> {
+    spec.split_once("...")
+        .ok_or_else(|| ApiError::invalid("compare spec must be <base>...<head>"))
 }

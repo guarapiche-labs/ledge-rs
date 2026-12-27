@@ -39,6 +39,7 @@ ledge stores `path -> Entry`. A **directory** is any prefix that ends in `/` and
 
 Two checks close this:
 - **Validate after write**, like the staging write protocol. After its records are written, the copy reads the source again and checks that it still references every copied address. If it does, any GC mark either listed the staging records after the copy's records existed (and saw them), or ran while the source still held the address. GC keeps the whole history, so a committed source stays reachable unless its branch is deleted or reset with `--hard`, and GC's ref re-check catches refs that move during its mark phase. If validation fails, the copy returns `ConcurrentUpdate` and says which paths to reset.
+  - **A copy onto its own sources** (`mv a/b/ a/` with `a/b/x` and `a/b/b/x`: the second lands on the first) is staged in rounds. A path that is still waiting to be copied is not overwritten, and each round is validated before the next one overwrites its sources (#394). Other copies are one round.
 - **Sources that are bare commit ids** may be unreachable already (for example, after a `reset --hard`), and GC may have collected their data. For those, the copy checks with a `HEAD` request that every data object still exists, before staging anything. Sources named through a branch or tag (`main`, `v1~2`) are reachable, so the per-file `HEAD` is skipped.
 
 The GC module comment and design 0001 are updated: addresses may be shared, and the reasoning above is why that is still safe.

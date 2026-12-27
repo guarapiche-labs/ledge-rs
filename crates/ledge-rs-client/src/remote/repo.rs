@@ -5,16 +5,18 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 use bytes::Bytes;
 use ledge_rs_core::{
-    ByteRange, ByteStream, Change, Commit, CommitId, CopyOptions, DataCheck, Entry, Error,
-    FsckOptions, FsckReport, GcOptions, GcReport, Listing, MergeOptions, MergeStrategy,
-    ObjectOptions, Repo, ResetScope, Result, SignatureReport, UploadStream,
+    AheadBehind, ByteRange, ByteStream, Change, Commit, CommitId, CopyOptions, DataCheck, Entry,
+    Error, FsckOptions, FsckReport, GcOptions, GcReport, Listing, MergeOptions, MergeStrategy,
+    ObjectOptions, Page, Repo, ResetScope, Result, SignatureReport, UploadStream,
 };
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
-use super::{READ_ATTEMPTS, RemoteRepository, byte_stream, etag_is, with_object_headers};
+use super::{
+    READ_ATTEMPTS, RemoteRepository, byte_stream, etag_is, page_query, with_object_headers,
+};
 use crate::http::{problem, transport};
-use crate::wire::{self, change_from, commit_from, count, parse, str_field};
+use crate::wire::{self, ahead_behind_from, change_from, commit_from, count, parse, str_field};
 
 #[async_trait]
 impl Repo for RemoteRepository {
@@ -292,6 +294,27 @@ impl Repo for RemoteRepository {
             .collect()
     }
 
+    async fn list_page(
+        &self,
+        reference: &str,
+        prefix: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Page<(String, Entry)>> {
+        let mut url = self.url(&["refs", reference, "tree"]);
+        url.query_pairs_mut().append_pair("prefix", prefix);
+        page_query(&mut url, after, limit);
+        let v = self.client.json(Method::GET, url, None).await?;
+        let items = v["entries"]
+            .as_array()
+            .map_or_default(Clone::clone)
+            .iter()
+            .map(|e| Ok((str_field(e, "path")?, parse(e["entry"].clone(), "entry")?)))
+            .collect::<Result<_>>()?;
+        let next = v["next"].as_str().map(str::to_owned);
+        Ok(Page { items, next })
+    }
+
     async fn list_dir(
         &self,
         reference: &str,
@@ -353,11 +376,37 @@ impl Repo for RemoteRepository {
             .map_or_else(|| Ok(Vec::new()), |a| a.iter().map(change_from).collect())
     }
 
+    async fn ahead_behind(&self, left: &str, right: &str, limit: usize) -> Result<AheadBehind> {
+        let mut url = self.url(&["compare", &format!("{left}...{right}"), "counts"]);
+        url.query_pairs_mut()
+            .append_pair("limit", &limit.to_string());
+        ahead_behind_from(&self.client.json(Method::GET, url, None).await?)
+    }
+
     async fn diff(&self, left: &str, right: &str) -> Result<Vec<Change>> {
+        let mut out = Vec::new();
+        let (mut spec, mut after) = (format!("{left}...{right}"), None);
+        loop {
+            let (page, commits) = self.compare_page(&spec, after.as_deref(), 10_000).await?;
+            out.extend(page.items);
+            if page.next.is_none() {
+                return Ok(out);
+            }
+            // The next pages compare the same commits, wherever the refs go.
+            spec = commits.unwrap_or(spec);
+            after = page.next;
+        }
+    }
+
+    async fn diff_page(
+        &self,
+        left: &str,
+        right: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Page<Change>> {
         let spec = format!("{left}...{right}");
-        let v = self.call(Method::GET, &["compare", &spec], None).await?;
-        v.as_array()
-            .map_or_else(|| Ok(Vec::new()), |a| a.iter().map(change_from).collect())
+        Ok(self.compare_page(&spec, after, limit).await?.0)
     }
 
     async fn commit(

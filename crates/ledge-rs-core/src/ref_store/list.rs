@@ -10,35 +10,15 @@ use object_store::{Extensions, ListResult, ObjectMeta};
 use super::RefStore;
 use super::convert::{dir_prefix, entry_to_meta, map_error};
 
-/// Page size for [`crate::Repo::list_dir`] loops in `list_with_delimiter`.
-const LIST_DIR_PAGE_SIZE: usize = 1000;
+/// Entries asked for at once.
+const LIST_PAGE_SIZE: usize = 1000;
 
 impl RefStore {
     pub(super) fn list_impl(
         &self,
         prefix: Option<&Path>,
     ) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
-        let repo = Arc::clone(&self.repo);
-        let reference = self.reference.clone();
-        let pfx = dir_prefix(prefix);
-        let err_path = prefix.cloned().unwrap_or_default();
-
-        stream::once(async move {
-            let entries = repo
-                .list(&reference, &pfx)
-                .await
-                .map_err(|e| map_error(e, &err_path))?;
-            let items: Vec<object_store::Result<ObjectMeta>> = entries
-                .into_iter()
-                .map(|(key, entry)| {
-                    let location = Path::parse(&key)?;
-                    Ok(entry_to_meta(location, &entry))
-                })
-                .collect();
-            Ok::<_, object_store::Error>(stream::iter(items))
-        })
-        .try_flatten()
-        .boxed()
+        self.list_after(prefix, None)
     }
 
     pub(super) fn list_with_offset_impl(
@@ -46,16 +26,39 @@ impl RefStore {
         prefix: Option<&Path>,
         offset: &Path,
     ) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
-        let offset = offset.clone();
-        self.list_impl(prefix)
-            .filter(move |res| {
-                let keep = match res {
-                    Ok(meta) => meta.location > offset,
-                    Err(_) => true,
-                };
-                futures::future::ready(keep)
-            })
-            .boxed()
+        self.list_after(prefix, Some(offset.to_string()))
+    }
+
+    /// Objects under `prefix` after `after`, a page at a time (design 0023).
+    fn list_after(
+        &self,
+        prefix: Option<&Path>,
+        after: Option<String>,
+    ) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
+        let repo = Arc::clone(&self.repo);
+        let reference = self.reference.clone();
+        let pfx = dir_prefix(prefix);
+        let err_path = prefix.cloned().unwrap_or_default();
+        // `Some(after)` while there may be another page.
+        stream::try_unfold(Some(after), move |state| {
+            let (repo, reference) = (Arc::clone(&repo), reference.clone());
+            let (pfx, err_path) = (pfx.clone(), err_path.clone());
+            async move {
+                let Some(after) = state else { return Ok(None) };
+                let page = repo
+                    .list_page(&reference, &pfx, after.as_deref(), LIST_PAGE_SIZE)
+                    .await
+                    .map_err(|e| map_error(e, &err_path))?;
+                let items: Vec<object_store::Result<ObjectMeta>> = page
+                    .items
+                    .into_iter()
+                    .map(|(key, entry)| Ok(entry_to_meta(Path::parse(&key)?, &entry)))
+                    .collect();
+                Ok::<_, object_store::Error>(Some((stream::iter(items), page.next.map(Some))))
+            }
+        })
+        .try_flatten()
+        .boxed()
     }
 
     pub(super) async fn list_with_delimiter_impl(
@@ -71,7 +74,7 @@ impl RefStore {
         loop {
             let page = self
                 .repo
-                .list_dir(&self.reference, &pfx, after.as_deref(), LIST_DIR_PAGE_SIZE)
+                .list_dir(&self.reference, &pfx, after.as_deref(), LIST_PAGE_SIZE)
                 .await
                 .map_err(|e| map_error(e, &err_path))?;
 

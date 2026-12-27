@@ -168,6 +168,44 @@ pub struct Change {
     pub right: Option<Entry>,
 }
 
+/// A page of the differences between two commits, sorted by path.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChangePage {
+    pub changes: Vec<Change>,
+    /// Pass as `after` for the next page; absent on the last page.
+    pub next: Option<String>,
+    /// The commit `base` resolved to. Ask for the next page with it, in case
+    /// the ref moves.
+    pub base: String,
+    /// The commit `head` resolved to.
+    pub head: String,
+}
+
+/// A comparison: a page, or every change if the request had neither `limit`
+/// nor `after`.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(untagged)]
+pub enum Comparison {
+    Page(ChangePage),
+    All(Vec<Change>),
+}
+
+/// How two refs relate.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CompareCounts {
+    /// Commits reachable from the left ref and not from the right one.
+    pub ahead: usize,
+    /// Commits reachable from the right ref and not from the left one.
+    pub behind: usize,
+    /// A side has more commits than `limit`: a count equal to the limit
+    /// means "at least".
+    pub capped: bool,
+    /// The best common ancestor; null only if the histories don't meet.
+    pub merge_base: Option<String>,
+}
+
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RepoInfo {
@@ -377,7 +415,7 @@ pub struct AuditLogPage {
         crate::api::commits::commit, crate::api::commits::merge, crate::api::commits::reset, crate::api::commits::revert,
         crate::api::refs::list_tags, crate::api::refs::create_tag, crate::api::refs::delete_tag,
         crate::api::history::rev_parse, crate::api::history::log, crate::api::history::tree, crate::api::objects::get_object, crate::api::objects::stat,
-        crate::api::history::show_commit, crate::api::history::compare, crate::api::objects::upload, crate::api::maintenance::gc, crate::api::maintenance::fsck,
+        crate::api::history::show_commit, crate::api::history::compare, crate::api::history::compare_counts, crate::api::objects::upload, crate::api::maintenance::gc, crate::api::maintenance::fsck,
     ),
     components(schemas(
         Problem, ErrorKind, Entry, Commit, Change, ChangeKind, RepoInfo, Settings, NamedRef, BranchInfo,

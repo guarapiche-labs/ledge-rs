@@ -4,17 +4,20 @@
 //! `Arc<dyn Repo>` so they work with either.
 
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use bytes::Bytes;
+use futures::{StreamExt, TryStreamExt};
 
 use crate::entry::Entry;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::id::CommitId;
 use crate::model::Commit;
 use crate::repo::{
-    CopyOptions, FsckOptions, FsckReport, GcOptions, GcReport, Listing, MergeOptions,
-    ObjectOptions, Repository, ResetScope, SignatureReport,
+    AheadBehind, CopyOptions, FsckOptions, FsckReport, GcOptions, GcReport, Listing, MergeOptions,
+    ObjectOptions, Page, Repository, ResetScope, SignatureReport,
 };
 use crate::tree::Change;
 
@@ -22,6 +25,62 @@ use crate::tree::Change;
 pub type ByteStream = futures::stream::BoxStream<'static, Result<Bytes>>;
 /// A body to upload, as a stream.
 pub type UploadStream = futures::stream::BoxStream<'static, std::io::Result<Bytes>>;
+
+/// Items per request of [`list_stream`] and [`diff_stream`].
+const STREAM_PAGE: usize = 1000;
+
+/// The items of all pages, each fetched when the ones before it are used up.
+fn paged<'a, T, F, Fut>(page: F) -> impl futures::Stream<Item = Result<T>> + Send + 'a
+where
+    T: Send + 'a,
+    F: Fn(Option<String>) -> Fut + Send + 'a,
+    Fut: Future<Output = Result<Page<T>>> + Send + 'a,
+{
+    // `Some(after)` while there may be another page.
+    futures::stream::try_unfold((Some(None), page), |(state, page)| async move {
+        let Some(after) = state else {
+            return Ok::<_, Error>(None);
+        };
+        let got = page(after).await?;
+        let items = futures::stream::iter(got.items.into_iter().map(Ok));
+        Ok(Some((items, (got.next.map(Some), page))))
+    })
+    .try_flatten()
+}
+
+/// Entries under `prefix` on `reference`, as [`Repo::list`] returns them, but
+/// a page at a time: memory doesn't grow with their number (design 0023).
+/// Pass a commit id to get one version of a branch that may move meanwhile.
+pub fn list_stream<'a>(
+    repo: &'a dyn Repo,
+    reference: &'a str,
+    prefix: &'a str,
+) -> futures::stream::BoxStream<'a, Result<(String, Entry)>> {
+    paged(move |after| async move {
+        repo.list_page(reference, prefix, after.as_deref(), STREAM_PAGE)
+            .await
+    })
+    .boxed()
+}
+
+/// Differences between two refs, as [`Repo::diff`] returns them, but a page
+/// at a time. The refs are resolved once, so all pages belong together.
+pub fn diff_stream<'a>(
+    repo: &'a dyn Repo,
+    left: &'a str,
+    right: &'a str,
+) -> futures::stream::BoxStream<'a, Result<Change>> {
+    futures::stream::once(async move {
+        let (l, r) = futures::try_join!(repo.resolve(left), repo.resolve(right))?;
+        let (l, r) = (Arc::new(l.to_string()), Arc::new(r.to_string()));
+        Ok::<_, Error>(paged(move |after| {
+            let (l, r) = (l.clone(), r.clone());
+            async move { repo.diff_page(&l, &r, after.as_deref(), STREAM_PAGE).await }
+        }))
+    })
+    .try_flatten()
+    .boxed()
+}
 
 /// Git-style operations on one repository. `author`, where present, is
 /// recorded on the commit created (the committer is the caller's identity).
@@ -80,7 +139,7 @@ pub trait Repo: Send + Sync + std::fmt::Debug {
     async fn get(&self, reference: &str, path: &str) -> Result<Option<Bytes>>;
     /// The bytes `range` of `reference:path`, or `None` if there is no
     /// such object. A range outside the object is
-    /// [`Error::RangeNotSatisfiable`](crate::Error::RangeNotSatisfiable).
+    /// [`Error::RangeNotSatisfiable`].
     async fn get_range(
         &self,
         reference: &str,
@@ -94,7 +153,7 @@ pub trait Repo: Send + Sync + std::fmt::Debug {
     -> Result<Option<(Entry, ByteStream)>>;
     /// Entry, the resolved range, and a stream of the bytes `range` of
     /// `reference:path`, or `None` if there is no such object. A range outside
-    /// the object is [`Error::RangeNotSatisfiable`](crate::Error::RangeNotSatisfiable).
+    /// the object is [`Error::RangeNotSatisfiable`].
     async fn read_range(
         &self,
         reference: &str,
@@ -105,6 +164,19 @@ pub trait Repo: Send + Sync + std::fmt::Debug {
     async fn stat(&self, reference: &str, path: &str) -> Result<Option<Entry>>;
     /// Entries under `prefix` (branches include uncommitted changes).
     async fn list(&self, reference: &str, prefix: &str) -> Result<Vec<(String, Entry)>>;
+    /// One page of [`Repo::list`], in path order: at most `limit` entries
+    /// after `after` (design 0023). A backend may return fewer; `next` says
+    /// whether there are more. Pass a commit id to get pages of one version.
+    async fn list_page(
+        &self,
+        reference: &str,
+        prefix: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Page<(String, Entry)>> {
+        let all = self.list(reference, prefix).await?;
+        Ok(Page::cut(all, |(p, _)| p, after, limit))
+    }
     /// One page of directory `prefix` on `reference`: files directly in it
     /// and its sub-directories (design 0006). Pass `next` back as `after`.
     async fn list_dir(
@@ -124,6 +196,35 @@ pub trait Repo: Send + Sync + std::fmt::Debug {
     async fn uncommitted(&self, branch: &str) -> Result<Vec<Change>>;
     /// Committed differences between two refs.
     async fn diff(&self, left: &str, right: &str) -> Result<Vec<Change>>;
+    /// One page of [`Repo::diff`], in path order: at most `limit` changes
+    /// after `after`, like [`Repo::list_page`].
+    async fn diff_page(
+        &self,
+        left: &str,
+        right: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Page<Change>> {
+        let all = self.diff(left, right).await?;
+        Ok(Page::cut(all, |c| &c.path, after, limit))
+    }
+    /// The best common ancestor of two refs (git's merge base), or `None`
+    /// if their histories don't meet.
+    async fn merge_base(&self, left: &str, right: &str) -> Result<Option<CommitId>> {
+        Ok(self.ahead_behind(left, right, 1).await?.merge_base)
+    }
+    /// How many commits each ref has that the other doesn't, through merges,
+    /// as `git rev-list --left-right --count left...right` counts them, and
+    /// their merge base. Each count stops at `limit`; the merge base is
+    /// always found (design 0022).
+    async fn ahead_behind(&self, left: &str, right: &str, limit: usize) -> Result<AheadBehind> {
+        let (l, r) = (self.resolve(left).await?, self.resolve(right).await?);
+        crate::repo::relation::ahead_behind(l, r, limit, |id| async move {
+            let c = self.commit_info(id).await?;
+            Ok((c.generation, c.parents))
+        })
+        .await
+    }
 
     /// Commit staged changes.
     async fn commit(
@@ -282,6 +383,15 @@ impl Repo for Repository {
     async fn list(&self, reference: &str, prefix: &str) -> Result<Vec<(String, Entry)>> {
         Repository::list(self, reference, prefix).await
     }
+    async fn list_page(
+        &self,
+        reference: &str,
+        prefix: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Page<(String, Entry)>> {
+        Repository::list_page(self, reference, prefix, after, limit).await
+    }
     async fn list_dir(
         &self,
         reference: &str,
@@ -303,8 +413,24 @@ impl Repo for Repository {
     async fn uncommitted(&self, branch: &str) -> Result<Vec<Change>> {
         Repository::uncommitted(self, branch).await
     }
+    async fn merge_base(&self, left: &str, right: &str) -> Result<Option<CommitId>> {
+        let (l, r) = (self.resolve(left).await?, self.resolve(right).await?);
+        self.merge_base(l, r).await
+    }
+    async fn ahead_behind(&self, left: &str, right: &str, limit: usize) -> Result<AheadBehind> {
+        self.ahead_behind(left, right, limit).await
+    }
     async fn diff(&self, left: &str, right: &str) -> Result<Vec<Change>> {
         Repository::diff(self, left, right).await
+    }
+    async fn diff_page(
+        &self,
+        left: &str,
+        right: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Page<Change>> {
+        Repository::diff_page(self, left, right, after, limit).await
     }
     async fn commit(
         &self,

@@ -125,6 +125,7 @@ pub fn router_with_routing(
         .route("/repos/{repo}/refs/{reference}/stat/{*path}", get(stat))
         .route("/repos/{repo}/commits/{id}", get(show_commit))
         .route("/repos/{repo}/compare/{spec}", get(compare))
+        .route("/repos/{repo}/compare/{spec}/counts", get(compare_counts))
         .route("/repos/{repo}/uploads", post(upload))
         .route("/repos/{repo}/gc", post(gc))
         .route("/repos/{repo}/fsck", post(fsck))
@@ -381,7 +382,7 @@ pub(crate) mod repos;
 // The handlers, for the router above.
 use bindings::{grant_access, list_access, revoke_access};
 use commits::{commit, merge, reset, revert};
-use history::{compare, log, rev_parse, show_commit, status, tree, verify};
+use history::{compare, compare_counts, log, rev_parse, show_commit, status, tree, verify};
 use maintenance::{fsck, gc};
 use objects::{
     copy, delete_object, delete_prefix, get_object, move_paths, put_object, stat, upload,

@@ -366,8 +366,32 @@ pub fn emit(kind: &str, fields: Value) {
     tracing::info!(target: "ledge::audit", "{line}");
 }
 
+/// Every `X-Forwarded-For` hop of a request, in order, as one comma-separated
+/// list. A proxy may add its own line below the client's instead of extending
+/// it, so all lines count (RFC 9110, section 5.3), and the last one matters
+/// most. A line that isn't text stays in the list as an unreadable hop.
+#[must_use]
+pub fn forwarded_for(headers: &axum::http::HeaderMap) -> Option<String> {
+    let lines: Vec<&str> = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .map(|v| v.to_str().unwrap_or("unknown"))
+        .collect();
+    (!lines.is_empty()).then(|| lines.join(", "))
+}
+
+/// One hop: an address, or an address with a port, as some proxies write it.
+fn hop_ip(hop: &str) -> Option<IpAddr> {
+    let hop = hop.trim();
+    hop.parse()
+        .ok()
+        .or_else(|| hop.parse::<SocketAddr>().ok().map(|a| a.ip()))
+}
+
 /// Resolve the client IP address from peer `ConnectInfo` and `X-Forwarded-For`
-/// (believed only when `peer` matches `trusted_proxies`, walking right-to-left).
+/// ([`forwarded_for`]; believed only when `peer` matches `trusted_proxies`,
+/// walking right-to-left). A hop that can't be read ends the walk at the last
+/// trusted proxy: whatever is left of it may be the client's invention.
 #[must_use]
 pub fn resolve_client_ip(
     peer: Option<IpAddr>,
@@ -378,18 +402,15 @@ pub fn resolve_client_ip(
     let peer_trusted =
         !trusted_proxies.is_empty() && trusted_proxies.iter().any(|net| net.contains(peer));
     if peer_trusted && let Some(header) = xff {
-        let mut leftmost_valid: Option<IpAddr> = None;
+        let mut last = peer;
         for hop in header.rsplit(',') {
-            if let Ok(ip) = hop.trim().parse::<IpAddr>() {
-                leftmost_valid = Some(ip);
-                if !trusted_proxies.iter().any(|net| net.contains(ip)) {
-                    return Some(ip.to_string());
-                }
+            let Some(ip) = hop_ip(hop) else { break };
+            last = ip;
+            if !trusted_proxies.iter().any(|net| net.contains(ip)) {
+                break;
             }
         }
-        if let Some(ip) = leftmost_valid {
-            return Some(ip.to_string());
-        }
+        return Some(last.to_string());
     }
     Some(peer.to_string())
 }
@@ -467,11 +488,7 @@ pub async fn requests(req: Request, next: Next) -> Response {
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0.ip());
-    let xff = req
-        .headers()
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_owned);
+    let xff = forwarded_for(req.headers());
     let client = resolve_client_ip(peer, xff.as_deref(), &audit.trusted_proxies);
 
     let start = Instant::now();
@@ -584,6 +601,22 @@ mod tests {
             ),
             Some("198.51.100.42".into())
         );
+        // A hop that can't be read ends the walk: what is left of it is the
+        // client's own claim.
+        for (xff, want) in [
+            ("1.1.1.1, unknown", "10.1.2.3"),
+            ("1.1.1.1, unknown, 10.9.8.7", "10.9.8.7"),
+            ("1.1.1.1, ", "10.1.2.3"),
+            // Some proxies add the port.
+            ("1.1.1.1, 198.51.100.42:50123", "198.51.100.42"),
+            ("1.1.1.1, [2001:db8::7]:443, 10.9.8.7:80", "2001:db8::7"),
+        ] {
+            assert_eq!(
+                resolve_client_ip(Some(proxy_peer), Some(xff), &trusted).as_deref(),
+                Some(want),
+                "{xff}"
+            );
+        }
         // IPv6 CIDR matching.
         let v6_proxy: IpAddr = "fd00::1".parse().unwrap();
         assert_eq!(
