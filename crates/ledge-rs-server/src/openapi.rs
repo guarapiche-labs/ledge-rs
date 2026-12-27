@@ -168,6 +168,29 @@ pub struct Change {
     pub right: Option<Entry>,
 }
 
+/// A page of the differences between two commits, sorted by path.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChangePage {
+    pub changes: Vec<Change>,
+    /// Pass as `after` for the next page; absent on the last page.
+    pub next: Option<String>,
+    /// The commit `base` resolved to. Ask for the next page with it, in case
+    /// the ref moves.
+    pub base: String,
+    /// The commit `head` resolved to.
+    pub head: String,
+}
+
+/// A comparison: a page, or every change if the request had neither `limit`
+/// nor `after`.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(untagged)]
+pub enum Comparison {
+    Page(ChangePage),
+    All(Vec<Change>),
+}
+
 /// How two refs relate.
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]

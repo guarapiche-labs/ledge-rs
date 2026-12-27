@@ -1,6 +1,7 @@
 //! `ledge put`, `cat`, `stat`, `ls`, `rm`, `cp` and `mv`: files on a branch.
 
 use bytes::Bytes;
+use futures::TryStreamExt as _;
 use ledge_rs_core::{CopyOptions, Error, ObjectOptions, Repo};
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -50,15 +51,16 @@ pub(crate) async fn run(cmd: Cmd, r: &dyn Repo, json_out: bool) -> Result<(), Fa
             prefix,
             recursive: true,
         } => {
-            let entries = r.list(&reference, &prefix).await?;
             if json_out {
+                let entries = r.list(&reference, &prefix).await?;
                 let v: Vec<_> = entries
                     .iter()
                     .map(|(p, e)| json!({"path": p, "type": "file", "size": e.size}))
                     .collect();
                 outln!("{}", serde_json::Value::Array(v));
             } else {
-                for (p, e) in entries {
+                let mut entries = ledge_rs_core::list_stream(r, &reference, &prefix);
+                while let Some((p, e)) = entries.try_next().await? {
                     outln!("{:>12}  {p}", e.size);
                 }
             }

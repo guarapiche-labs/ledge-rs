@@ -12,9 +12,9 @@ use base64::Engine;
 use ledge_rs_server::access::Binding;
 use ledge_rs_server::identity::{AuthMode, Authenticator};
 use ledge_rs_server::openapi::{
-    AuditLogPage, BranchInfo, Change, Commit, CompareCounts, Count, FsckReport, GcReport, LogPage,
-    NamedRef, NewKey, PathEntry, PrincipalInfo, Problem, RepoInfo, ResetResult, ResolvedRef,
-    Settings, SignatureReport, SigningKeys, TreePage, Uploaded, Whoami,
+    AuditLogPage, BranchInfo, Change, ChangePage, Commit, CompareCounts, Count, FsckReport,
+    GcReport, LogPage, NamedRef, NewKey, PathEntry, PrincipalInfo, Problem, RepoInfo, ResetResult,
+    ResolvedRef, Settings, SignatureReport, SigningKeys, TreePage, Uploaded, Whoami,
 };
 use ledge_rs_server::principals::PrincipalStore;
 use ledge_rs_server::{AppState, Catalog, router};
@@ -300,6 +300,9 @@ async fn responses_match_the_documented_types() {
         )
         .await;
     let _: Vec<Change> = s.call(M::GET, "/repos/docs/compare/v1...dev~2", None).await;
+    let _: ChangePage = s
+        .call(M::GET, "/repos/docs/compare/v1...dev~2?limit=1", None)
+        .await;
     let counts: CompareCounts = s
         .call(
             M::GET,

@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.1.3](https://github.com/guarapiche-labs/ledge-rs/compare/v0.1.2...v0.1.3) (2026-12-27)
+
+
+### Features
+
+* **core:** processes that merge into one branch take turns, so none is starved ([#368](https://github.com/guarapiche-labs/ledge-rs/issues/368), design 0025) ([#405](https://github.com/guarapiche-labs/ledge-rs/issues/405)) ([9a961d4](https://github.com/guarapiche-labs/ledge-rs/commit/9a961d481ebe9ddf3d7feb45aacebd00f913d7a5))
+* list and diff by pages on every backend, and compare is paginated over HTTP ([#149](https://github.com/guarapiche-labs/ledge-rs/issues/149)) ([#404](https://github.com/guarapiche-labs/ledge-rs/issues/404)) ([03f651b](https://github.com/guarapiche-labs/ledge-rs/commit/03f651bfbd18fbf5ce2e4c32fd2724180398d594))
+
+
+### Bug fixes
+
+* **core:** gc keeps every uncommitted file's data; two branches with the same uncommitted path lost one of them ([#389](https://github.com/guarapiche-labs/ledge-rs/issues/389)) ([#390](https://github.com/guarapiche-labs/ledge-rs/issues/390)) ([d4d2984](https://github.com/guarapiche-labs/ledge-rs/commit/d4d29840236e448d49bb238d766f1db146bcd1fd))
+
+
+### Documentation
+
+* **design:** 0027 GC checkpoints: Gian's decisions, the scheduled full run and the commit graph ([#269](https://github.com/guarapiche-labs/ledge-rs/issues/269)) ([#402](https://github.com/guarapiche-labs/ledge-rs/issues/402)) ([a790702](https://github.com/guarapiche-labs/ledge-rs/commit/a790702c946bc6f4f2329a6d8b8adf12eb0bb7f4))
+
 ## [0.1.2](https://github.com/guarapiche-labs/ledge-rs/compare/v0.1.1...v0.1.2) (2026-12-26)
 
 

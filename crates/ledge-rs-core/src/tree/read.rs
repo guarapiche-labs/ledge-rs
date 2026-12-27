@@ -115,6 +115,92 @@ impl Io<'_> {
         Ok(out)
     }
 
+    /// The leaves that hold the first `need` keys from `from` on (or all of
+    /// them, if there are fewer), in key order, without a look at the rest of
+    /// the tree: a child's `count` says when enough are below it. Stops past
+    /// `prefix`, which `from` starts with or equals.
+    async fn leaves_from(
+        &self,
+        root: TreeId,
+        prefix: &str,
+        from: &str,
+        need: usize,
+    ) -> Result<Vec<TreeId>> {
+        let mut level = vec![root];
+        loop {
+            let nodes = self.load_many(level).await?;
+            // All nodes of a level are leaves, or none are.
+            let Some(Node::Inner { .. }) = nodes.first().map(|n| &**n) else {
+                return Ok(Vec::new()); // `root` itself is a leaf: see `scan_page`
+            };
+            let mut below: Vec<TreeId> = Vec::new();
+            let mut at_leaves = false;
+            // Keys surely at or after `from`: all but those of the first
+            // child, which `from` may fall in the middle of.
+            let mut sure = 0u64;
+            'level: for n in &nodes {
+                let Node::Inner { level, children } = &**n else {
+                    return Err(Error::corrupt(root.to_string(), "unbalanced tree"));
+                };
+                at_leaves = *level == 1;
+                for c in &children[children.partition_point(|c| c.last_key.as_str() < from)..] {
+                    if !below.is_empty() {
+                        sure += c.count;
+                    }
+                    below.push(c.id);
+                    let past = c.last_key.as_str() > prefix && !c.last_key.starts_with(prefix);
+                    if past || sure >= need as u64 {
+                        break 'level;
+                    }
+                }
+            }
+            if at_leaves || below.is_empty() {
+                return Ok(below);
+            }
+            level = below;
+        }
+    }
+
+    /// Entries whose path starts with `prefix`, in order, after `after`: at
+    /// most `limit`. The flag says whether more follow. Reads the leaves it
+    /// returns, and the inner nodes above them (design 0023).
+    pub(super) async fn scan_page(
+        &self,
+        root: TreeId,
+        prefix: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<(String, Entry)>, bool)> {
+        // `after` itself is excluded: the next possible key ends in a NUL.
+        let from = after.map_or_else(String::new, |a| format!("{a}\0"));
+        let from = from.as_str().max(prefix);
+        let leaves = match &*self.load(root).await? {
+            Node::Leaf(_) => vec![root],
+            Node::Inner { .. } => {
+                self.leaves_from(root, prefix, from, limit.saturating_add(1))
+                    .await?
+            }
+        };
+        let mut out = Vec::new();
+        for batch in leaves.chunks(FETCH_CONCURRENCY) {
+            for n in self.load_many(batch.to_vec()).await? {
+                let Node::Leaf(entries) = &*n else {
+                    return Err(Error::corrupt(root.to_string(), "expected leaf"));
+                };
+                for (k, e) in &entries[entries.partition_point(|(k, _)| k.as_str() < from)..] {
+                    if !k.starts_with(prefix) {
+                        return Ok((out, false));
+                    }
+                    if out.len() == limit {
+                        return Ok((out, true));
+                    }
+                    out.push((k.clone(), e.clone()));
+                }
+            }
+        }
+        Ok((out, false))
+    }
+
     /// The children of directory `prefix` (`""` or ending in `/`): files
     /// directly in it and its sub-directories, in key order, starting after
     /// `after`. At most `limit`; the flag says whether more follow.

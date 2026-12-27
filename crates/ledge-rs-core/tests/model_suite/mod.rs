@@ -517,6 +517,7 @@ impl Pair {
     }
 
     /// Every view of every branch, and the diff of two commits.
+    #[allow(clippy::too_many_lines)] // one block per view
     async fn check(&mut self) {
         let at = self.log.join("\n");
         let names: Vec<String> = self.model.branches.keys().cloned().collect();
@@ -560,6 +561,8 @@ impl Pair {
             self.pick(&["", "a/", "a/b/", "c/"]),
             self.pick(&[1, 2, 3, 50]),
         );
+        let prefix = self.pick(&["", "a", "a/b/", "c", "x"]);
+        let start = self.pick(&[None, Some("a/b/y"), Some("b"), Some("zz")]);
         let head = self.model.branches[&b].head;
         for (reference, tree) in [
             (b.clone(), &view),
@@ -598,6 +601,30 @@ impl Pair {
                 want.into_iter().collect::<Vec<_>>(),
                 "ls {reference} {dir:?} by {limit}\n{at}"
             );
+
+            // The recursive listing by pages (design 0023), also of prefixes
+            // that aren't directories, from the start or from any key.
+            let mut want: Vec<&String> = tree.keys().filter(|p| p.starts_with(prefix)).collect();
+            want.retain(|p| start.is_none_or(|s| p.as_str() > s));
+            let (mut got, mut after) = (Vec::new(), start.map(str::to_owned));
+            loop {
+                let page = self
+                    .repo
+                    .list_page(&reference, prefix, after.as_deref(), limit)
+                    .await
+                    .unwrap();
+                assert!(page.items.len() <= limit, "{at}");
+                got.extend(page.items.into_iter().map(|(p, _)| p));
+                match page.next {
+                    Some(n) => after = Some(n),
+                    None => break,
+                }
+            }
+            assert_eq!(
+                got.iter().collect::<Vec<_>>(),
+                want,
+                "ls -r {reference} {prefix:?} after {start:?} by {limit}\n{at}"
+            );
         }
         let (l, r) = (self.commit(), self.commit());
         let got = self.repo.diff(&l.to_string(), &r.to_string()).await;
@@ -605,6 +632,25 @@ impl Pair {
             Self::as_diff(got.unwrap()),
             diff(self.model.tree(l), self.model.tree(r)),
             "diff {l} {r}\n{at}"
+        );
+        let (mut got, mut after) = (Vec::new(), None::<String>);
+        loop {
+            let page = self
+                .repo
+                .diff_page(&l.to_string(), &r.to_string(), after.as_deref(), limit)
+                .await
+                .unwrap();
+            assert!(page.items.len() <= limit, "{at}");
+            got.extend(page.items);
+            match page.next {
+                Some(n) => after = Some(n),
+                None => break,
+            }
+        }
+        assert_eq!(
+            Self::as_diff(got),
+            diff(self.model.tree(l), self.model.tree(r)),
+            "diff {l} {r} by {limit}\n{at}"
         );
     }
 }
