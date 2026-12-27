@@ -1,6 +1,6 @@
 # GC checkpoints: a run costs what changed, not all of history
 
-- **Status:** Draft, for review
+- **Status:** Accepted (PR #388; questions answered in #269, see [Decisions](#decisions-gian-2026-12-26-269)). Part 1 is written, the rest is not implemented yet
 - **Date:** 2026-12-26
 - **Crates:** `ledge-rs-core` (`gc`, `fsck`), `ledge-rs-server` (metrics, the route's options), `ledge-rs-cli`, `ledge-rs-client`, `ledge-rs-py` (options and report), `deploy/helm/ledge` (the CronJob, an alert)
 - **Issue:** [#269](https://github.com/guarapiche-labs/ledge-rs/issues/269) (F7 of the distributed-systems review, High at scale; A-07 of the pre-release audit). Builds on designs [0016](0016-collected-commits.md), [0023](0023-bounded-listings.md) and [0024](0024-recovery-window.md)
@@ -83,10 +83,16 @@ A missing entry in `live` or a wrong entry in `covered` means **deleting live da
 
 **Three audits, because hashes don't catch bugs:**
 1. **A sample in every run.** 256 random leaves of random covered commits are read, and every address in them must be in `live`. This finds a systematic mistake in the first runs.
-2. **A full scan every 30 days** (configurable), compared with the checkpoint: every address it finds in `H`'s closure must be in `live`. It also starts a fresh first segment, so mistakes can't build up.
+2. **A full scan every month** (see "The scheduled full run"), compared with the checkpoint: every address it finds in `H`'s closure must be in `live`. It also starts a fresh first segment, so mistakes can't build up.
 3. **`fsck`.** It reads every reachable tree anyway, with its own code, so it checks the checkpoint for almost nothing: a new problem, `gc-checkpoint-incomplete`.
 
-On a mismatch, `gc` discards every checkpoint, finishes the run as a full scan (which is safe), and reports `checkpoint_mismatches`. The CLI exits with code 7, the server exports a metric, and the chart alerts on it. An earlier run may have deleted live data, so the message says to run `fsck`.
+On a mismatch, `gc` discards every checkpoint, finishes the run as a full scan (which is safe), and reports `checkpoint_mismatches`. It logs an error, the CLI exits with code 7, the server exports a metric, and the chart alerts on it. An earlier run may have deleted live data, so the message says to run `fsck`.
+
+#### The scheduled full run
+
+- **The chart** gets a second CronJob beside the nightly one, which runs `ledge gc --delete --full`: `gc.full.schedule` (default `0 2 1 * *`) and `gc.timeZone` (default `Etc/UTC`), which also applies to the nightly run. Kubernetes has no notion of the maintainer's local time, so the zone has to be named. The two runs may overlap: "Two runs at once" above covers that.
+- **Without the chart,** any scheduler can run `ledge gc --delete --full`.
+- **The safety net:** a run that finds the last full scan more than 35 days old (`full_every`) does a full scan, whoever started it. 35 days leave room for a month of 31 days and a late job, so it doesn't fire where the schedule works.
 
 #### Unreachable commits (A-07)
 
@@ -110,7 +116,7 @@ For 1 million commits and 10 million data objects, with 1,000 new commits since 
 
 ### Options and report
 
-- `GcOptions::full: bool` and `full_every: Duration` (default 30 days); CLI `ledge gc --full`; the server's and Python's equivalents; chart values `gc.fullEvery`.
+- `GcOptions::full: bool` and `full_every: Duration` (default 35 days); CLI `ledge gc --full` and `--full-every`; the server's and Python's equivalents; chart values `gc.full.schedule`, `gc.full.every` and `gc.timeZone`.
 - `GcReport` gains `checkpoint` (`none`, `used`, `rejected` with a reason), `commits_covered` and `checkpoint_mismatches`.
 - **These types should become `#[non_exhaustive]` in 0.2.0,** with constructors. Designs 0021, 0023, 0024 and this one all add fields, and each addition would otherwise break Rust code that builds the structs. Once is enough (#360).
 
@@ -126,6 +132,16 @@ One PR each, since they all change `gc.rs`:
 2. **Design 0023's `gc`:** digests, shards, two passes.
 3. **Checkpoints,** with the audits and `fsck`'s check.
 4. **Unreachable commits.**
+
+### The commit graph
+
+Git keeps a `commit-graph` file with every commit's parents, tree and generation, so that walks don't read the commits themselves. ledge can do the same: one sorted file under `_ledge/gc/`, 32-byte ids with parents, tree, generation and time.
+
+- **What it speeds up:** `log`, `merge_base` and ahead/behind (design 0022), which today read one commit after another in a linear history; and `gc`'s own walk.
+- **What it doesn't:** most of `gc`'s reads are tree nodes, about two of the three per commit. That is what the checkpoint is for.
+- **It is only a cache.** Commits are immutable and content-addressed, so an entry is either right or missing. A commit that isn't in the file is read as today, so writers never have to update it: `gc` writes it, from the commits it lists anyway.
+
+It is separate work with its own issue and its own section or design note, after the checkpoints: they share the file handling, but neither needs the other.
 
 ## Tests
 
@@ -144,12 +160,13 @@ One PR each, since they all change `gc.rs`:
 - **One checkpoint per branch.** Better for lakes that work on long-lived branches they never merge. More files, and more ways for one to become unusable. `commits_covered` in the report shows whether it's needed.
 - **Mark in one run, delete in the next** (the review's suggestion). It doesn't protect against a wrong checkpoint, since the next run would use the same one. The audits do.
 
-## Open questions (for review)
+## Decisions (Gian, 2026-12-26, #269)
 
-1. **No Parquet:** plain sorted arrays, so checkpoints work in every build. Agreed?
-2. **The full scan every 30 days** by default, as the outer safety net?
-3. **On a mismatch,** finish safely as a full scan and exit with code 7 (proposed), or stop the run without deleting anything?
-4. **`#[non_exhaustive]` on `GcOptions` and `GcReport` in 0.2.0?**
+1. **No Parquet.** Plain sorted files. The database mode (#274) comes later, and lakes without a database still need these files.
+2. **A scheduled full run** that ignores the checkpoint and rebuilds it: a configurable cron, by default at 02:00 on the 1st of each month, with a configurable time zone (default UTC). As a safety net, `gc` also does a full run by itself when the last one was more than 35 days ago.
+3. **A wrong checkpoint** is discarded, and the same run becomes a full run at once and exits with an error code. It logs an error, raises a metric with an alert, and tells the maintainer to run `fsck`.
+4. **`GcOptions` and `GcReport` become `#[non_exhaustive]` in 0.2.0**, so later fields don't break users.
+5. **ledge also stores the commit graph, as git does,** to speed up `log` and Compare. See "The commit graph" below.
 
 ## What this doesn't do
 

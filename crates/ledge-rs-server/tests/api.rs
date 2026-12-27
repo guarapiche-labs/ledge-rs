@@ -131,6 +131,10 @@ async fn run_branch_workflow_over_http() {
     // compare and merge
     let (_, diff) = s.get("/api/v1/repos/sales/compare/main...run-1").await;
     assert_eq!(diff.as_array().unwrap().len(), 1);
+    let (_, page) = s
+        .get("/api/v1/repos/sales/compare/main...run-1?limit=5")
+        .await;
+    assert_eq!((&page["changes"], &page["next"]), (&diff, &Value::Null));
     let (st, m) = s
         .post(
             "/api/v1/repos/sales/branches/main/merge",
@@ -237,6 +241,71 @@ async fn run_branch_workflow_over_http() {
         .await
         .0,
         StatusCode::FORBIDDEN
+    );
+}
+
+/// Comparing by pages (design 0023): each page names the commits, so the
+/// next one can ask for the same comparison after the branch moved.
+#[tokio::test]
+async fn compare_is_paginated() {
+    let s = Server::start().await;
+    s.post("/api/v1/repos", json!({"name": "repo"})).await;
+    s.post("/api/v1/repos/repo/branches", json!({"name": "dev"}))
+        .await;
+    let commit = async |files: std::ops::Range<usize>| {
+        for i in files {
+            let path = format!("/api/v1/repos/repo/branches/dev/objects/f{i}");
+            s.put_bytes(&path, b"x".to_vec()).await;
+        }
+        s.post(
+            "/api/v1/repos/repo/branches/dev/commits",
+            json!({"message": "m"}),
+        )
+        .await
+    };
+    commit(0..5).await;
+    let compare = "/api/v1/repos/repo/compare";
+    let paths = |v: &Value| -> Vec<String> {
+        let changes = v["changes"].as_array().unwrap();
+        changes
+            .iter()
+            .map(|c| c["path"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    let (_, one) = s.get(&format!("{compare}/main...dev?limit=3")).await;
+    assert_eq!(paths(&one), ["f0", "f1", "f2"]);
+    commit(5..9).await; // `dev` moves between the pages
+    let (base, head) = (one["base"].as_str().unwrap(), one["head"].as_str().unwrap());
+    let next = one["next"].as_str().unwrap();
+    let (_, two) = s
+        .get(&format!("{compare}/{base}...{head}?limit=3&after={next}"))
+        .await;
+    assert_eq!(
+        (paths(&two), &two["next"]),
+        (vec!["f3".into(), "f4".into()], &Value::Null)
+    );
+    // `after` alone pages too, and a limit of 0 is 1.
+    let (_, rest) = s.get(&format!("{compare}/main...dev?after=f6")).await;
+    assert_eq!(paths(&rest), ["f7", "f8"]);
+    let (_, least) = s.get(&format!("{compare}/main...dev?limit=0")).await;
+    assert_eq!(paths(&least), ["f0"]);
+
+    // Everything at once still works for now, and says that it won't stay.
+    let get = |q: &str| {
+        s.http
+            .get(s.url(&format!("{compare}/main...dev{q}")))
+            .send()
+    };
+    let all = get("").await.unwrap();
+    assert_eq!(all.headers()["deprecation"], "@1798243200");
+    assert_eq!(all.json::<Vec<Value>>().await.unwrap().len(), 9);
+    assert!(
+        !get("?limit=9")
+            .await
+            .unwrap()
+            .headers()
+            .contains_key("deprecation")
     );
 }
 

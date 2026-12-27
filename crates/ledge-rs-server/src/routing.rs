@@ -186,12 +186,7 @@ pub async fn route(State(routing): State<Arc<Routing>>, mut req: Request, next: 
 /// the connection's peer, so the audit log and the failed-login limits see
 /// the request as the forwarder did.
 fn restore_client(req: &mut Request) {
-    let Some(xff) = req
-        .headers()
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_owned)
-    else {
+    let Some(xff) = crate::audit::forwarded_for(req.headers()) else {
         return;
     };
     let (rest, last) = match xff.rsplit_once(',') {
@@ -261,11 +256,7 @@ async fn forward(
     let mut headers = HeaderMap::new();
     copy_headers(&parts.headers, &mut headers);
     if let Some(p) = peer {
-        let xff = match parts
-            .headers
-            .get("x-forwarded-for")
-            .and_then(|v| v.to_str().ok())
-        {
+        let xff = match crate::audit::forwarded_for(&parts.headers) {
             Some(prev) => format!("{prev}, {}", p.ip()),
             None => p.ip().to_string(),
         };
@@ -390,5 +381,22 @@ mod tests {
         let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().unwrap().0;
         assert_eq!(peer.ip().to_string(), "10.0.0.9");
         assert_eq!(req.headers()["x-forwarded-for"], "198.51.100.7");
+    }
+
+    /// The lines a request arrived with are one list: restoring the client
+    /// keeps every other hop.
+    #[test]
+    fn every_forwarded_for_line_is_kept() {
+        let mut req = axum::http::Request::builder()
+            .uri("/x")
+            .header("x-forwarded-for", "192.0.2.1")
+            .header("x-forwarded-for", "198.51.100.7, 10.0.0.9")
+            .body(Body::empty())
+            .unwrap();
+        restore_client(&mut req);
+        let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().unwrap().0;
+        assert_eq!(peer.ip().to_string(), "10.0.0.9");
+        let left: Vec<_> = req.headers().get_all("x-forwarded-for").iter().collect();
+        assert_eq!(left, ["192.0.2.1, 198.51.100.7"]);
     }
 }

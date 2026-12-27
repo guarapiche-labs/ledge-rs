@@ -79,7 +79,11 @@ pub fn record_cache(s: &ledge_rs_core::CacheStats) {
 /// - `ledge_merge_batch_size{repo}`: merges per compare-and-swap (histogram);
 /// - `ledge_merge_queue_wait_seconds{repo}`: queued to published (histogram);
 /// - `ledge_merge_queue_rejected_total{repo,reason}`: `full`, `paths`, `deadline`;
-/// - `ledge_ref_cas_retries_total{repo,op}`: lost compare-and-swaps (`op="merge"`).
+/// - `ledge_ref_cas_retries_total{repo,op}`: lost compare-and-swaps (`op="merge"`);
+/// - `ledge_merge_turns_requested_total{repo}`: batches that kept losing to
+///   another process and asked for a turn (design 0025);
+/// - `ledge_merge_yield_seconds{repo}`: time spent leaving the branch to one
+///   that asked (histogram).
 #[derive(Debug, Default)]
 pub struct QueueMetrics {
     /// Waiting merges per (repository, branch), summed per repository.
@@ -135,6 +139,16 @@ impl QueueObserver for QueueMetrics {
         )
         .increment(1);
     }
+
+    fn turn_requested(&self, repo: &str, _branch: &str) {
+        metrics::counter!("ledge_merge_turns_requested_total", "repo" => repo.to_owned())
+            .increment(1);
+    }
+
+    fn yielded(&self, repo: &str, _branch: &str, wait: Duration) {
+        metrics::histogram!("ledge_merge_yield_seconds", "repo" => repo.to_owned())
+            .record(wait.as_secs_f64());
+    }
 }
 
 #[cfg(test)]
@@ -172,6 +186,8 @@ mod tests {
             m.waited("sales", "main", Duration::from_millis(40));
             m.rejected("sales", "main", QueueRejection::Full);
             m.cas_retried("sales", "main");
+            m.turn_requested("sales", "main");
+            m.yielded("sales", "main", Duration::from_millis(700));
         });
         let out = handle.render();
         assert!(
@@ -192,6 +208,14 @@ mod tests {
         );
         assert!(
             out.contains("ledge_ref_cas_retries_total{repo=\"sales\",op=\"merge\"} 1"),
+            "{out}"
+        );
+        assert!(
+            out.contains("ledge_merge_turns_requested_total{repo=\"sales\"} 1"),
+            "{out}"
+        );
+        assert!(
+            out.contains("ledge_merge_yield_seconds_count{repo=\"sales\"} 1"),
             "{out}"
         );
     }

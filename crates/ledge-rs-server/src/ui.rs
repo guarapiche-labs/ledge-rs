@@ -417,8 +417,8 @@ async fn login(
     };
     // The same failed-authentication limit as the API (design 0014).
     let ip = auth.limits().map_or_else(String::new, |l| {
-        let xff = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok());
-        l.client_ip(peer.map(|Extension(c)| c.0.ip()), xff)
+        let xff = crate::audit::forwarded_for(&headers);
+        l.client_ip(peer.map(|Extension(c)| c.0.ip()), xff.as_deref())
     });
     let header = if f.token.trim().is_empty() {
         format!(
