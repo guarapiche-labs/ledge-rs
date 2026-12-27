@@ -55,6 +55,34 @@ fn child_of(prefix: &str, path: &str) -> Option<String> {
     })
 }
 
+/// `(from, to, entry)` of one copied path.
+type CopyPair = (String, String, Entry);
+
+/// The order to stage copies in. With `onto_sources`, a copy may land on a
+/// path that is itself copied (`mv a/b/ a/` puts `a/b/b/x` on `a/b/x`), and
+/// must wait until that path's own copy is staged: then its content is
+/// referenced throughout, and the copies of a round can be validated before
+/// their sources are overwritten (#394). Usually one round.
+fn copy_rounds(pairs: &[CopyPair], onto_sources: bool) -> Vec<Vec<&CopyPair>> {
+    let mut waiting: Vec<&CopyPair> = pairs.iter().collect();
+    let mut rounds = Vec::new();
+    while onto_sources && !waiting.is_empty() {
+        let sources: HashSet<&str> = waiting.iter().map(|(from, ..)| from.as_str()).collect();
+        let (blocked, ready): (Vec<_>, Vec<_>) = waiting
+            .iter()
+            .partition(|(_, to, _)| sources.contains(to.as_str()));
+        if ready.is_empty() {
+            break; // a cycle; a directory is never copied into itself
+        }
+        rounds.push(ready);
+        waiting = blocked;
+    }
+    if !waiting.is_empty() {
+        rounds.push(waiting);
+    }
+    rounds
+}
+
 impl Repository {
     /// One page of the children of directory `prefix` on `reference` (a
     /// branch includes uncommitted changes): files directly in it, and its
@@ -243,17 +271,21 @@ impl Repository {
             self.ensure_data_exists(pairs).await?;
         }
         let now = now_ms();
-        let copies = pairs
-            .iter()
-            .map(|(_, to, e)| {
-                let mut e = e.clone();
-                e.mtime_ms = now;
-                (to.clone(), Some(e))
-            })
-            .collect();
-        self.stage_all(branch, copies).await?;
-        self.validate_sources(source_ref, src, recursive, pairs)
-            .await
+        for round in copy_rounds(pairs, source_ref == branch) {
+            let copies = round
+                .iter()
+                .map(|(_, to, e)| {
+                    let mut e = e.clone();
+                    e.mtime_ms = now;
+                    (to.clone(), Some(e))
+                })
+                .collect();
+            self.stage_all(branch, copies).await?;
+            // Before the next round overwrites any of these sources.
+            self.validate_sources(source_ref, src, recursive, &round)
+                .await?;
+        }
+        Ok(())
     }
 
     /// Delete every path under directory `prefix` on `branch`, including
@@ -388,7 +420,7 @@ impl Repository {
         source_ref: &str,
         src: &str,
         recursive: bool,
-        pairs: &[(String, String, Entry)],
+        pairs: &[&CopyPair],
     ) -> Result<()> {
         let now: HashSet<String> = if recursive {
             self.list(source_ref, &as_dir(src))

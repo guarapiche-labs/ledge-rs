@@ -298,11 +298,8 @@ pub fn client_ip(limits: &Limits, req: &Request) -> String {
         .extensions()
         .get::<ConnectInfo<std::net::SocketAddr>>()
         .map(|c| c.0.ip());
-    let xff = req
-        .headers()
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok());
-    limits.client_ip(peer, xff)
+    let xff = crate::audit::forwarded_for(req.headers());
+    limits.client_ip(peer, xff.as_deref())
 }
 
 /// Reject non-admins.

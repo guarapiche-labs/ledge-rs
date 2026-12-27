@@ -34,6 +34,7 @@ mod history;
 mod keys;
 mod merge;
 mod options;
+mod pages;
 mod publish;
 mod queue;
 mod refs;
@@ -52,6 +53,7 @@ use keys::{
 };
 pub(crate) use keys::{RETIRED_PREFIX, retired_key};
 pub use options::{MergeOptions, MergeStrategy, ObjectOptions, RepoOptions, ResetScope};
+pub use pages::Page;
 pub use queue::{MergeQueueOptions, QueueObserver, QueueRejection};
 pub use relation::AheadBehind;
 pub use verify::{SignatureProblem, SignatureReport};

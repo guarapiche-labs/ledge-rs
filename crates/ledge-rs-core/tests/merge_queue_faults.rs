@@ -48,9 +48,29 @@ enum Broken {
     Panic,
 }
 
+/// A put that timed out to the caller while still in flight and can be applied
+/// to the store later ([`Faults::stall_put`], [`Faults::apply`]).
+#[derive(Debug)]
+struct StalledPut {
+    location: Path,
+    payload: PutPayload,
+    opts: PutOptions,
+}
+
+/// Armed to capture one put, wait for `resume`, and return a timeout error
+/// without applying it yet.
+#[derive(Debug)]
+struct Stall {
+    needle: String,
+    skip: usize,
+    captured: oneshot::Sender<StalledPut>,
+    resume: oneshot::Receiver<()>,
+}
+
 /// `InMemory` that can hold one put before it is applied, hold one read,
 /// fail puts to a path without applying them (a request that never
-/// arrived), break puts in other ways, and fail reads.
+/// arrived), break puts in other ways, stall a put to land later, and fail
+/// reads.
 #[derive(Debug, Default)]
 struct Faults {
     inner: InMemory,
@@ -59,6 +79,7 @@ struct Faults {
     fail: Mutex<Option<(String, usize, usize)>>,
     broken: Mutex<Option<(String, Broken, usize)>>,
     fail_get: Mutex<Option<(String, usize)>>,
+    stall: Mutex<Option<Stall>>,
 }
 
 /// Arm `slot` for `needle`: (reached, release).
@@ -120,6 +141,46 @@ impl Faults {
         *self.fail_get.lock().unwrap() = Some((needle.to_owned(), n));
     }
 
+    /// Capture one put to a path containing `needle` (after letting `skip`
+    /// through), hold until `resume` fires, and return a timeout error without
+    /// applying it yet. Call [`Self::apply`] later to make the stalled write
+    /// land.
+    fn stall_put(
+        &self,
+        needle: &str,
+        skip: usize,
+    ) -> (oneshot::Receiver<StalledPut>, oneshot::Sender<()>) {
+        let (captured, captured_rx) = oneshot::channel();
+        let (resume_tx, resume) = oneshot::channel();
+        *self.stall.lock().unwrap() = Some(Stall {
+            needle: needle.to_owned(),
+            skip,
+            captured,
+            resume,
+        });
+        (captured_rx, resume_tx)
+    }
+
+    /// Apply a previously stalled put directly to the underlying store.
+    async fn apply(&self, req: StalledPut) -> object_store::Result<PutResult> {
+        self.inner
+            .put_opts(&req.location, req.payload, req.opts)
+            .await
+    }
+
+    fn take_stall(&self, location: &Path) -> Option<Stall> {
+        let mut armed = self.stall.lock().unwrap();
+        let s = armed.as_mut()?;
+        if !location.as_ref().contains(&s.needle) {
+            return None;
+        }
+        if s.skip > 0 {
+            s.skip -= 1;
+            return None;
+        }
+        armed.take()
+    }
+
     fn take_broken(&self, location: &Path) -> Option<Broken> {
         let mut armed = self.broken.lock().unwrap();
         match armed.as_mut() {
@@ -173,6 +234,18 @@ impl ObjectStore for Faults {
         opts: PutOptions,
     ) -> object_store::Result<PutResult> {
         hold(&self.put, location).await;
+        if let Some(stall) = self.take_stall(location) {
+            let _ = stall.captured.send(StalledPut {
+                location: location.clone(),
+                payload,
+                opts,
+            });
+            let _ = stall.resume.await;
+            return Err(object_store::Error::Generic {
+                store: "Faults",
+                source: "timed out while put was still in flight".into(),
+            });
+        }
         if self.take_failure(location) {
             return Err(object_store::Error::Generic {
                 store: "Faults",
@@ -702,5 +775,88 @@ async fn a_batch_found_past_its_tip_is_never_moved_back() {
         theirs,
         "the other process's commit is still main's head"
     );
+    assert_eq!(r.get("main", "other.csv").await.unwrap().unwrap(), "other");
+}
+
+#[tokio::test]
+async fn a_stalled_compare_and_swap_that_lands_during_the_retry_is_a_success() {
+    let store = Arc::new(Faults::default());
+    let (r, seen) = repo(store.clone()).await;
+    for b in ["held", "a", "b"] {
+        branch(&r, b, "main", &[(&format!("{b}.csv"), b)]).await;
+    }
+    let (held, release) = hold_main(&store, &r, "held").await;
+    let a = spawn_merge(&r, "a");
+    seen.until_waiting(1).await;
+    let b = spawn_merge(&r, "b");
+    seen.until_waiting(2).await;
+
+    // Skip `held`'s CAS, then stall the `[a, b]` batch's first CAS: it returns
+    // a timeout error while still in flight, so the immediate check sees the
+    // old head (`first`).
+    let (stalled, resume_stalled) = store.stall_put(MAIN_REF, 1);
+    release.send(()).unwrap();
+    let first = held.await.unwrap().unwrap();
+    let req = stalled.await.unwrap();
+
+    // Pause the retry's CAS, then let the stalled attempt report its timeout.
+    let (retry_cas, release_retry_cas) = store.pause_put(MAIN_REF);
+    resume_stalled.send(()).unwrap();
+    retry_cas.await.unwrap();
+
+    // Now the stalled first CAS arrives and lands before the retry's CAS runs.
+    store.apply(req).await.unwrap();
+    release_retry_cas.send(()).unwrap();
+
+    let id_a = a.await.unwrap().unwrap();
+    let id_b = b.await.unwrap().unwrap();
+    assert_eq!(merges_on_main(&r).await, vec![id_b, id_a, first]);
+    assert_eq!(r.get("main", "a.csv").await.unwrap().unwrap(), "a");
+    assert_eq!(r.get("main", "b.csv").await.unwrap().unwrap(), "b");
+}
+
+#[tokio::test]
+async fn a_stalled_compare_and_swap_that_lands_with_another_commit_on_top_is_a_success() {
+    let store = Arc::new(Faults::default());
+    let (r, seen) = repo(store.clone()).await;
+    let other = Repository::open(store.clone(), "", RepoOptions::default())
+        .await
+        .unwrap();
+    for b in ["held", "a", "b"] {
+        branch(&r, b, "main", &[(&format!("{b}.csv"), b)]).await;
+    }
+    let (held, release) = hold_main(&store, &r, "held").await;
+    let a = spawn_merge(&r, "a");
+    seen.until_waiting(1).await;
+    let b = spawn_merge(&r, "b");
+    seen.until_waiting(2).await;
+
+    let (stalled, resume_stalled) = store.stall_put(MAIN_REF, 1);
+    release.send(()).unwrap();
+    let first = held.await.unwrap().unwrap();
+    let req = stalled.await.unwrap();
+
+    let (retry_cas, release_retry_cas) = store.pause_put(MAIN_REF);
+    resume_stalled.send(()).unwrap();
+    retry_cas.await.unwrap();
+
+    // The stalled CAS lands, and another process commits on top before the
+    // retry loses its CAS and re-reads the branch.
+    store.apply(req).await.unwrap();
+    other
+        .put("main", "other.csv", Bytes::from_static(b"other"))
+        .await
+        .unwrap();
+    other
+        .commit("main", "other", BTreeMap::new())
+        .await
+        .unwrap();
+    release_retry_cas.send(()).unwrap();
+
+    let id_a = a.await.unwrap().unwrap();
+    let id_b = b.await.unwrap().unwrap();
+    assert_eq!(merges_on_main(&r).await, vec![id_b, id_a, first]);
+    assert_eq!(r.get("main", "a.csv").await.unwrap().unwrap(), "a");
+    assert_eq!(r.get("main", "b.csv").await.unwrap().unwrap(), "b");
     assert_eq!(r.get("main", "other.csv").await.unwrap().unwrap(), "other");
 }
