@@ -33,3 +33,4 @@ The **Sources** section is required. It is how ledge-rs shows that its behavior 
 | [0025](0025-fair-publishers.md) | Fair turns between merge publishers that race on one branch: turn requests, no starvation without routing (#368) | Accepted; not implemented yet |
 | [0026](0026-staging-compaction.md) | Staging compaction: sealed tokens folded into sorted segments, so commits don't pay one GET per staged file (#39) | Accepted; not implemented yet |
 | [0027](0027-gc-checkpoints.md) | GC checkpoints: a run costs what changed, not all of history (#269, F7) | Accepted; part 1 written, not merged |
+| [0028](0028-direct-reads.md) | Direct reads: clients of the server fetch data from the bucket with signed URLs (#42) | Draft, for review |
