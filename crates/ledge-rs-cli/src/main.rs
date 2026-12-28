@@ -40,7 +40,7 @@ mod ui;
 fn exit_code(e: &Error) -> u8 {
     match e {
         Error::NotFound(_) => 2,
-        Error::Conflict(_) => 3,
+        Error::Conflict(_) | Error::HeadMoved { .. } => 3,
         Error::DestinationDirty(_) => 4,
         Error::NoChanges(_) | Error::NothingToMerge(_) => 5,
         Error::BranchProtected(_) => 6,
@@ -61,6 +61,11 @@ async fn main() -> ExitCode {
             if let Error::Conflict(paths) = &e {
                 for p in paths {
                     eprintln!("  conflict: {p}");
+                }
+            }
+            if let Error::HeadMoved { paths, .. } = &e {
+                for p in paths {
+                    eprintln!("  changed: {p}");
                 }
             }
             ExitCode::from(exit_code(&e))

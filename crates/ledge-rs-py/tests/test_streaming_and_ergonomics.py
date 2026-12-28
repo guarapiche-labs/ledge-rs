@@ -533,7 +533,7 @@ def test_run_branch_edge_cases(repo: ledgers.Repository) -> None:
     # 5. Manual commit_files inside the block still merges cleanly.
     run_batch = repo.run_branch("run-batch", merge_into="main")
     with run_batch as branch:
-        repo.commit_files(branch, {"batch.txt": b"done"}, "batch")
+        repo.commit_files(branch, {"batch.txt": b"done"}, "batch", expected_head="any")
     assert "run-batch" not in repo.branches()
     assert run_batch.commit_id is None and run_batch.merge_commit_id is not None
     assert repo.get("main", "batch.txt") == b"done"

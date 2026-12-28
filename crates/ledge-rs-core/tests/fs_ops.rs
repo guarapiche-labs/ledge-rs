@@ -152,9 +152,15 @@ async fn list_dir_matches_model() {
             m
         };
         if !changes.is_empty() {
-            r.commit_changes("main", changes, "init", BTreeMap::new())
-                .await
-                .unwrap();
+            r.commit_changes(
+                "main",
+                changes,
+                ledge_rs_core::ExpectedHead::Any,
+                "init",
+                BTreeMap::new(),
+            )
+            .await
+            .unwrap();
         }
         // staged deletes (including whole directories) and puts
         let committed: Vec<String> = all.iter().cloned().collect();

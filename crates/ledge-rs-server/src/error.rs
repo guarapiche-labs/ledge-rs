@@ -14,8 +14,10 @@ pub struct ApiError {
     pub kind: &'static str,
     /// Human-readable detail.
     pub detail: String,
-    /// Conflicting paths, for merge conflicts.
+    /// Conflicting paths, for merge conflicts; changed paths, for `head-moved`.
     pub paths: Option<Vec<String>>,
+    /// `head-moved`'s expected and actual heads (design 0017).
+    pub heads: Option<Box<(String, String)>>,
     /// `Retry-After` in seconds (rate limits; 503 defaults to 1).
     pub retry_after: Option<u64>,
 }
@@ -28,6 +30,7 @@ impl ApiError {
             kind,
             detail: detail.into(),
             paths: None,
+            heads: None,
             retry_after: None,
         }
     }
@@ -55,6 +58,7 @@ impl From<Error> for ApiError {
             Error::NotFound(_) => (StatusCode::NOT_FOUND, "not-found"),
             Error::AlreadyExists(_) => (StatusCode::CONFLICT, "already-exists"),
             Error::Conflict(_) => (StatusCode::CONFLICT, "merge-conflict"),
+            Error::HeadMoved { .. } => (StatusCode::CONFLICT, "head-moved"),
             Error::DestinationDirty(_) => (StatusCode::CONFLICT, "dirty-branch"),
             Error::NoChanges(_) => (StatusCode::CONFLICT, "no-changes"),
             Error::NothingToMerge(_) => (StatusCode::CONFLICT, "nothing-to-merge"),
@@ -70,15 +74,25 @@ impl From<Error> for ApiError {
             Error::CommitCollected(_) => (StatusCode::GONE, "commit-collected"),
             _ => (StatusCode::BAD_GATEWAY, "storage-error"),
         };
-        let paths = match e {
-            Error::Conflict(p) => Some(p),
-            _ => None,
+        let (paths, heads) = match e {
+            Error::Conflict(p) => (Some(p), None),
+            Error::HeadMoved {
+                expected,
+                head,
+                paths,
+                ..
+            } => (
+                Some(paths),
+                Some(Box::new((expected.to_string(), head.to_string()))),
+            ),
+            _ => (None, None),
         };
         Self {
             status,
             kind,
             detail,
             paths,
+            heads,
             retry_after: None,
         }
     }
@@ -97,6 +111,11 @@ impl IntoResponse for ApiError {
         });
         if let Some(p) = self.paths {
             body["paths"] = json!(p);
+        }
+        if let Some(heads) = self.heads {
+            let (expected, head) = *heads;
+            body["expected"] = json!(expected);
+            body["head"] = json!(head);
         }
         let mut resp = (self.status, body.to_string()).into_response();
         let h = resp.headers_mut();

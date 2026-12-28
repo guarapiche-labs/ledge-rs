@@ -73,9 +73,15 @@ async fn recreated_repository_never_misses_nodes_written_through_another_replica
     old.set_protected_branches(vec![]).await.unwrap();
     let entry = old.upload(Bytes::from_static(b"kept")).await.unwrap();
     let change = BTreeMap::from([("kept.csv".to_owned(), Some(entry.clone()))]);
-    old.commit_changes("main", change.clone(), "first life", BTreeMap::new())
-        .await
-        .unwrap();
+    old.commit_changes(
+        "main",
+        change.clone(),
+        ledge_rs_core::ExpectedHead::Any,
+        "first life",
+        BTreeMap::new(),
+    )
+    .await
+    .unwrap();
 
     a.delete("sales").await.unwrap();
     a.create("sales", "main")
@@ -97,7 +103,13 @@ async fn recreated_repository_never_misses_nodes_written_through_another_replica
     b.get("sales")
         .await
         .unwrap()
-        .commit_changes("main", change, "second life", BTreeMap::new())
+        .commit_changes(
+            "main",
+            change,
+            ledge_rs_core::ExpectedHead::Any,
+            "second life",
+            BTreeMap::new(),
+        )
         .await
         .unwrap();
 

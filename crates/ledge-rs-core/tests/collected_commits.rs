@@ -36,6 +36,7 @@ async fn repo_on(store: Arc<dyn ObjectStore>) -> Repository {
     r.commit_changes(
         "seed",
         BTreeMap::from([("keep.csv".to_string(), Some(keep))]),
+        ledge_rs_core::ExpectedHead::Any,
         "seed",
         BTreeMap::new(),
     )
@@ -67,6 +68,7 @@ async fn orphan(r: &Repository, unique: bool, shared: bool) -> CommitId {
         r.commit_changes(
             "tmp",
             BTreeMap::from([("f".to_string(), Some(e))]),
+            ledge_rs_core::ExpectedHead::Any,
             "add f",
             BTreeMap::new(),
         )

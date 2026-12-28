@@ -52,6 +52,7 @@ async fn every_ref_move_is_reported_with_context_and_paths() {
                 ("y".into(), Some(r.upload(Bytes::from("y")).await.unwrap())),
                 ("z".into(), Some(r.upload(Bytes::from("z")).await.unwrap())),
             ]),
+            ledge_rs_core::ExpectedHead::Any,
             "three",
             BTreeMap::new(),
         )

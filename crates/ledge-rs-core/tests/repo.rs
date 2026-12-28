@@ -376,9 +376,15 @@ async fn commit_changes_is_atomic_and_keeps_staged_writes() {
         );
     }
     let before = r.log("main", 100).await.unwrap().len();
-    r.commit_changes("main", changes, "run outputs", BTreeMap::new())
-        .await
-        .unwrap();
+    r.commit_changes(
+        "main",
+        changes,
+        ledge_rs_core::ExpectedHead::Any,
+        "run outputs",
+        BTreeMap::new(),
+    )
+    .await
+    .unwrap();
     assert_eq!(r.log("main", 100).await.unwrap().len(), before + 1);
     let head = r.resolve("main").await.unwrap().to_string();
     assert_eq!(r.list(&head, "run/").await.unwrap().len(), 50);

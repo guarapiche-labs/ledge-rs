@@ -121,7 +121,7 @@ repo = ledgers.Repository.connect(
 
 ## Batch commits, history, files
 
-- `commit_files(branch, {"path": bytes_or_dataframe, "gone.csv": None}, message)` writes and commits in one step, without staging: the fast path for a run that knows its whole output.
+- `commit_files(branch, {"path": bytes_or_dataframe, "gone.csv": None}, message, expected_head=head)` writes and commits in one step, without staging: the fast path for a run that knows its whole output. `head` is `repo.resolve(branch)`, taken before preparing the files: if one of these paths changed on the branch since, nothing is committed and `HeadMovedError` lists them. `check="exact"` fails if the branch moved at all; `expected_head="any"` doesn't check.
 - `log(ref, path="customers.csv")` lists the commits that changed one file; `stat`, `list(ref, prefix, recursive=False, detail=True)`, `copy`, `move` and `delete(..., recursive=True)` work on files and directories without copying bytes.
 - `get(ref, path, start, end)` reads a byte range; `reset`, `reset_hard` and `revert` undo work like their git namesakes.
 - `fsck()` checks integrity; `verify_signatures()` checks signed commits; `gc(dry_run=False)` removes unreferenced data.
@@ -139,7 +139,7 @@ Reads of committed Parquet fetch only the byte ranges they need. See [design 001
 
 ## Several writers at once
 
-Give each pipeline run its own branch and merge it: a merge detects when both sides changed the same path. `commit_files` on a shared branch is last-writer-wins per path, and retrying a write after a timeout can apply it twice. [Consistency guarantees and limits](https://github.com/guarapiche-labs/ledge-rs/blob/main/docs/consistency.md) lists what holds and what doesn't yet.
+Give each pipeline run its own branch and merge it: a merge detects when both sides changed the same path. On a shared branch, `commit_files`' `expected_head` keeps writers from silently overwriting each other's paths ([design 0017](https://github.com/guarapiche-labs/ledge-rs/blob/main/docs/design/0017-expected-head.md)). Retrying a write after a timeout can still apply it twice. [Consistency guarantees and limits](https://github.com/guarapiche-labs/ledge-rs/blob/main/docs/consistency.md) lists what holds and what doesn't yet.
 
 ## Errors
 
@@ -149,6 +149,7 @@ All errors derive from `ledgers.LedgeError`. Four of them are also the matching 
 | --- | --- |
 | `NotFoundError` | No such repository, branch, tag or commit |
 | `ConflictError` | A merge touches the same paths on both sides; `e.args[1]` lists them. Retry with `strategy="source-wins"` or `"dest-wins"`, or fix the branch |
+| `HeadMovedError` | `commit_files`: the branch moved since `expected_head`, and `e.paths` changed in between; nothing was committed. Re-read and recompute, or write to your own branch and merge. A `ConflictError` |
 | `DirtyBranchError` | Merging into a branch with uncommitted changes |
 | `BranchProtectedError` | Writing to a protected branch (by default `main`; merge into it instead) |
 | `NoChangesError`, `NothingToMergeError` | Nothing to commit, nothing to merge |

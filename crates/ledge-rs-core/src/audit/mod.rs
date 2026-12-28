@@ -96,6 +96,12 @@ pub struct RefEvent {
     /// The change set was known but too large to list.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub paths_truncated: bool,
+    /// The head a batch commit was based on, if it named one (design 0017).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_head: Option<CommitId>,
+    /// A batch commit's check of that head: `paths`, `exact` or `any`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check: Option<&'static str>,
 }
 
 /// Receives [`RefEvent`]s. Called after the ref moved, on the task that
