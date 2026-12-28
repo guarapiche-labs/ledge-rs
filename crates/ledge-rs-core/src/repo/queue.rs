@@ -127,6 +127,16 @@ pub trait QueueObserver: Send + Sync + fmt::Debug {
     fn cas_retried(&self, repo: &str, branch: &str) {
         let _ = (repo, branch);
     }
+    /// A batch kept losing to another process, and asked for a turn (design
+    /// 0025).
+    fn turn_requested(&self, repo: &str, branch: &str) {
+        let _ = (repo, branch);
+    }
+    /// The publisher left `branch` to another process that had asked for a
+    /// turn, for `wait`.
+    fn yielded(&self, repo: &str, branch: &str, wait: Duration) {
+        let _ = (repo, branch, wait);
+    }
 }
 
 /// A queued merge and where its result goes.

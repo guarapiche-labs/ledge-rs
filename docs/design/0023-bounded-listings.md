@@ -1,6 +1,6 @@
 # Bounded-memory listings: streaming `Store` lists, GC and fsck, paginated `list` and `diff`
 
-- **Status:** Accepted (PR #358). Not implemented yet
+- **Status:** Accepted (PR #358). Section 4 (paginated `list` and `diff`) is implemented; sections 1 to 3 (`Store`, `gc`, `fsck`) are not yet
 - **Date:** 2026-12-24
 - **Crates:** `ledge-rs-core` (`Store`, `Trees`, `gc`, `fsck`, the `Repo` trait), `ledge-rs-server` (`/compare`), `ledge-rs-client`, `ledge-rs-cli`, `ledge-rs-ui`
 - **Issue:** #149 (`AR-07` of the architecture review)
@@ -53,7 +53,8 @@ pub struct Page<T> { pub items: Vec<T>, pub next: Option<String> }
 ```
 - **`Repository`:** `Trees::scan_from(root, prefix, after, limit)` reads leaves from the first one whose last key is past `after`. It already exists for directory pages (`children`, design 0006), and recursive scans reuse the same seek. `Trees::diff_from(left, right, after, limit)` is the existing diff, which skips leaves shared by both trees, starting at the first leaf past `after` on both sides, and stopping after `limit` changes. Both read only the leaves they return, plus the inner nodes to seek.
 - **HTTP:** `GET /refs/{ref}/tree` already pages, and keeps its shape. `GET /compare/{spec}` gains `after` and `limit` (default 1,000, at most 10,000), and a `next` cursor. Without `limit`, it keeps returning everything for one minor version, with a `Deprecation` header, as design 0017 does for its field; then the default limit applies.
-- **Client:** `RemoteRepository` implements both pages directly. `list` and `diff` (the whole thing) stay as they are, collecting pages. New free functions `list_stream(repo, …)` and `diff_stream(repo, …)` turn pages into a `Stream` for callers that want bounded memory over any `Repo`.
+- **As built:** with `limit` or `after`, the answer is an object: `changes`, `next`, and `base` and `head`, the commits the refs resolved to. The next page is asked for with those commits, so all pages belong to one comparison. `GET /refs/{ref}/tree` used to list everything for each page; it now reads only the page.
+- **Client:** `RemoteRepository` implements both pages directly. A server before 0.2.0 sends every change at once, which the client takes as one page. `list` and `diff` (the whole thing) stay as they are, collecting pages. New free functions `list_stream(repo, …)` and `diff_stream(repo, …)` turn pages into a `Stream` for callers that want bounded memory over any `Repo`.
 - **Callers:** `ledge ls -R` and `ledge diff` print page by page. The UI's Compare already bounds what it renders (#282); it reads one page, and says "and more" past it.
 
 ### Invariants

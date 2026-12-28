@@ -12,10 +12,11 @@ mod slow_store;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use ledge_rs_core::{MergeOptions, RepoOptions, Repository, Result, TreeConfig};
+use ledge_rs_core::{MergeOptions, QueueObserver, RepoOptions, Repository, Result, TreeConfig};
 use object_store::ObjectStoreExt;
 use object_store::path::Path;
 use slow_store::{Latency, SlowStore};
@@ -276,4 +277,127 @@ async fn slow_store_ambiguous_put_is_applied_but_fails() {
         .put(&p, Bytes::from_static(b"2").into())
         .await
         .expect("only the next matching put is ambiguous");
+}
+
+// ---- fair turns between processes (design 0025, #368) ------------------------
+
+/// What a queue reports about turns.
+#[derive(Debug, Default)]
+struct TurnCounts {
+    requested: AtomicUsize,
+    yielded: AtomicUsize,
+}
+
+impl QueueObserver for TurnCounts {
+    fn turn_requested(&self, _repo: &str, _branch: &str) {
+        self.requested.fetch_add(1, Ordering::Relaxed);
+    }
+    fn yielded(&self, _repo: &str, _branch: &str, wait: Duration) {
+        assert!(wait < Duration::from_millis(2200), "{wait:?}");
+        self.yielded.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// `handles` processes with 16 workers each merge into `main` without a
+/// pause for `time`. Returns each one's merge latencies.
+async fn race(handles: usize, time: Duration) -> (Vec<Vec<Duration>>, Arc<TurnCounts>) {
+    let (store, _) = runs(0).await;
+    let counts = Arc::new(TurnCounts::default());
+    let end = tokio::time::Instant::now() + time;
+    let mut tasks = Vec::new();
+    for h in 0..handles {
+        let opts = RepoOptions {
+            queue_observer: Some(counts.clone()),
+            ..RepoOptions::default()
+        };
+        let r = Repository::open(store.clone(), "repo", opts).await.unwrap();
+        for w in 0..16 {
+            let r = r.clone();
+            tasks.push(tokio::spawn(async move {
+                let mut took = Vec::new();
+                for n in 0.. {
+                    if tokio::time::Instant::now() >= end {
+                        break;
+                    }
+                    let b = format!("h{h}-w{w}-{n}");
+                    r.create_branch(&b, "main").await.unwrap();
+                    r.put(&b, &b, Bytes::from_static(b"x")).await.unwrap();
+                    r.commit(&b, &b, BTreeMap::new()).await.unwrap();
+                    let t = tokio::time::Instant::now();
+                    r.merge(&b, "main", &MergeOptions::default()).await.unwrap();
+                    took.push(t.elapsed());
+                }
+                (h, took)
+            }));
+        }
+    }
+    let mut took = vec![Vec::new(); handles];
+    for t in tasks {
+        let (h, mut t) = t.await.unwrap();
+        took[h].append(&mut t);
+    }
+    (took, counts)
+}
+
+/// Processes that merge into one branch without a server in between used to
+/// starve each other: one got nearly every merge, and another's took 11 s.
+/// The clock is simulated, so 20 s of merging take a moment.
+#[tokio::test(start_paused = true)]
+async fn racing_processes_get_equal_shares() {
+    for handles in [2, 3] {
+        let (took, counts) = race(handles, Duration::from_secs(20)).await;
+        let merges: Vec<usize> = took.iter().map(Vec::len).collect();
+        let p99: Vec<Duration> = took
+            .iter()
+            .map(|t| {
+                let mut t = t.clone();
+                t.sort();
+                t[(t.len() * 99).div_ceil(100) - 1]
+            })
+            .collect();
+        eprintln!("{handles} handles: merges {merges:?}, p99 {p99:?}, {counts:?}");
+        let fair = merges.iter().sum::<usize>() / handles;
+        assert!(merges.iter().all(|m| *m * 2 > fair), "{merges:?}");
+        // About 2.9 s and 5.2 s; without turns, the loser's took over 20 s.
+        let limit = Duration::from_millis(2500) * u32::try_from(handles).unwrap();
+        assert!(p99.iter().all(|p| *p < limit), "{p99:?}");
+        assert!(counts.yielded.load(Ordering::Relaxed) > 0, "{counts:?}");
+    }
+}
+
+/// One process alone never asks, never waits, and leaves nothing behind.
+#[tokio::test(start_paused = true)]
+async fn a_single_process_never_asks_for_a_turn() {
+    let (took, counts) = race(1, Duration::from_secs(5)).await;
+    assert!(took[0].len() > 50, "{}", took[0].len());
+    assert_eq!(counts.requested.load(Ordering::Relaxed), 0);
+    assert_eq!(counts.yielded.load(Ordering::Relaxed), 0);
+}
+
+/// A process that crashed while it waited for a turn holds the others up for
+/// at most 2 s, and its request is cleaned up.
+#[tokio::test(start_paused = true)]
+async fn a_crashed_requester_is_forgotten() {
+    const N: usize = 40;
+    let (store, _) = runs(N).await;
+    store.set_latency(false);
+    let counts = Arc::new(TurnCounts::default());
+    let opts = RepoOptions {
+        queue_observer: Some(counts.clone()),
+        ..RepoOptions::default()
+    };
+    let r = Repository::open(store.clone(), "repo", opts).await.unwrap();
+    let hash = blake3::hash(b"main").to_hex();
+    let left = Path::from(format!("repo/_ledge/queue/{}/dead-1", &hash[..32]));
+    store.put(&left, Bytes::new().into()).await.unwrap();
+    let t = tokio::time::Instant::now();
+    for i in 0..N {
+        merge_run(&r, i).await.1.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    // Only the first merge waited: after 2 s the request is stale.
+    assert_eq!(counts.yielded.load(Ordering::Relaxed), 1);
+    assert!(t.elapsed() < Duration::from_millis(300) * 40 + Duration::from_secs(3));
+    assert!(store.get(&left).await.is_err(), "cleaned up after 10 s");
+    one_commit_per_merge(&r, N).await;
 }

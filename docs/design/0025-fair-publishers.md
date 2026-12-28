@@ -1,6 +1,6 @@
 # Fair turns between merge publishers that race on one branch
 
-- **Status:** Accepted (PR #379). Not implemented yet
+- **Status:** Implemented (#368), except GC's cleanup of old requests. [As built](#as-built) lists what differs from the text
 - **Date:** 2026-12-25
 - **Crates:** `ledge-rs-core` (`repo/publish.rs`, `repo/queue.rs`)
 - **Issue:** [#368](https://github.com/guarapiche-labs/ledge-rs/issues/368); follows [design 0019](0019-merge-queue.md) ("Several replicas")
@@ -103,6 +103,28 @@ None are exposed. The thresholds are constants with the values above (2 losses, 
 - **Clock skew:** two handles whose wall clocks differ by a minute take turns as usual.
 - **Requests:** a check is exactly one LIST and no GET.
 - **No race, no cost:** with one publisher, no request is ever written, and its batches cost one extra LIST each.
+
+## As built
+
+Building it showed two flaws in "Yielding" above, both in the regression test (20 s of continuous merges, 16 workers per process, `SlowStore`):
+
+1. **500 ms was too short.** A requester with a batch of 16 merges needed about 590 ms for one attempt, so it lost by a hair again and again: equal shares, but a p99 of 6.2 s for two processes.
+2. **"Until the branch moves" let three publishers starve one.** Two of them saw the third's request and yielded, but each one's wait ended when the *other* published. The third got 16 of 576 merges in some runs.
+
+So a publisher that yields **waits until the requests it saw are gone**, which is when their batches have landed, **for at most 2 s**. It lists the requests every 30 ms instead of reading the branch. The worst case hasn't changed: a crashed requester costs 2 s in all, after which its key is stale.
+
+| Processes | Merges each | Smallest share of an equal one | p99 (worst of 40 runs) |
+| ---: | --- | ---: | ---: |
+| 2, without turns | 640 / 16 | 5% | 23.4 s |
+| 2 | 272 to 304 | 94% | 2.9 s |
+| 3 | 144 to 208 | 79% | 5.2 s |
+
+Smaller differences:
+- **The short backoff** (0 to 10 ms) lasts for 16 attempts after asking. Then the usual backoff returns. Otherwise a racer that never yields, such as plain commits, could use up all 64 attempts within a second or two.
+- **A task renews the request**, not the retry loop, so it also stays fresh during a slow attempt. It deletes the request when the batch is done, also after a panic.
+- **An error while listing or writing requests is ignored:** it costs fairness, never a merge.
+- **The regression test runs in CI.** Its clock is simulated, so 20 s of merging take about a second.
+- **GC doesn't delete old requests yet.** Any publisher of the branch does, after 10 s. What stays behind is one empty object per crash on a branch nobody merges into again.
 
 ## Alternatives considered
 
