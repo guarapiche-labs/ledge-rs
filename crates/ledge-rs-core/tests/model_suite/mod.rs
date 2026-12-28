@@ -13,8 +13,8 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use ledge_rs_core::{
-    Change, CommitId, CopyOptions, Error, MergeOptions, MergeStrategy, ObjectOptions, Repo,
-    ResetScope,
+    Change, CommitId, CopyOptions, Error, ExpectedHead, MergeOptions, MergeStrategy, ObjectOptions,
+    Repo, ResetScope,
 };
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
@@ -73,6 +73,7 @@ enum Outcome {
     NothingToMerge,
     Dirty,
     Conflict(Vec<String>),
+    HeadMoved(Vec<String>),
     NotFound,
     Invalid,
 }
@@ -84,6 +85,7 @@ fn outcome<T>(r: Result<T, Error>, n: impl Fn(&T) -> usize) -> Outcome {
         Err(Error::NothingToMerge(_)) => Outcome::NothingToMerge,
         Err(Error::DestinationDirty(_)) => Outcome::Dirty,
         Err(Error::Conflict(p)) => Outcome::Conflict(p),
+        Err(Error::HeadMoved { paths, .. }) => Outcome::HeadMoved(paths),
         Err(Error::NotFound(_)) => Outcome::NotFound,
         Err(Error::Invalid { .. }) => Outcome::Invalid,
         Err(e) => panic!("unexpected error: {e:?}"),
@@ -296,7 +298,18 @@ impl Pair {
                         (self.pick(&PATHS).to_owned(), keep.then_some(v))
                     })
                     .collect();
-                self.log.push(format!("commit_changes {b} {changes:?}"));
+                // Based on some commit, often not the head (design 0017).
+                let head = self.model.branches[&b].head;
+                let base = self.commit();
+                let expected = self.pick(&[
+                    ExpectedHead::Any,
+                    ExpectedHead::Paths(head),
+                    ExpectedHead::Paths(base),
+                    ExpectedHead::Exact(head),
+                    ExpectedHead::Exact(base),
+                ]);
+                self.log
+                    .push(format!("commit_changes {b} {changes:?} {expected:?}"));
                 let mut entries = BTreeMap::new();
                 for (p, v) in &changes {
                     let e = match v {
@@ -312,11 +325,25 @@ impl Pair {
                 }
                 let res = self
                     .repo
-                    .commit_changes(&b, entries, "cc", BTreeMap::new(), None)
+                    .commit_changes(&b, entries, expected, "cc", BTreeMap::new(), None)
                     .await;
-                let head = self.model.branches[&b].head;
                 let tree = overlay(self.model.tree(head), &changes);
-                if tree == *self.model.tree(head) {
+                let moved = match expected {
+                    ExpectedHead::Exact(base) if base != head => Some(Vec::new()),
+                    ExpectedHead::Paths(base) => {
+                        let since = diff(self.model.tree(base), self.model.tree(head));
+                        let paths: Vec<String> = changes
+                            .keys()
+                            .filter(|p| since.contains_key(*p))
+                            .cloned()
+                            .collect();
+                        (!paths.is_empty()).then_some(paths)
+                    }
+                    _ => None,
+                };
+                if let Some(paths) = moved {
+                    self.expect(&outcome(res, |_| 0), &Outcome::HeadMoved(paths));
+                } else if tree == *self.model.tree(head) {
                     self.expect(&outcome(res, |_| 0), &Outcome::NoChanges);
                 } else {
                     self.expect(&outcome(res, |_| 0), &Outcome::Done(0));
