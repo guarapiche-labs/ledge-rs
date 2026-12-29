@@ -46,9 +46,9 @@ Requirements from the project owner: as much Rust as possible, and a look inspir
 - The file view previews the first 64 KiB of a file that isn't a table.
 
 **SQL.** Apache DataFusion (Apache-2.0), behind the default cargo feature `sql`.
-- Tabular files at the ref become tables named after their path (`sales/2024/q1.parquet` → `sales_2024_q1`). Only the tables a query mentions are loaded, from the ref, into memory (`MemTable`).
+- Tabular files at the ref become tables named after their path (`sales/2024/q1.parquet` → `sales_2024_q1`). Only the tables a query mentions are registered: CSV, TSV and JSON-lines files are loaded into memory (`MemTable`), while Parquet files are registered as `ListingTable`s over `RefStore` (#55, #51) so DataFusion fetches only the footer and needed row groups / column chunks via ranged reads (pinned to the resolved commit for committed files, and live-following for uncommitted files on a branch).
 - **Read-only:** the statement is parsed first and must be a single `SELECT`/`WITH`/`EXPLAIN`. DataFusion's `SQLOptions` also disallow DDL, DML (including `COPY … TO`, which could write to the server's filesystem) and statements.
-- **Bounded:** 512 MiB memory pool, 32 MiB of input per query (#282), 1,000 result rows, and at most half as many queries at once as the process has CPUs (at least 1).
+- **Bounded:** 512 MiB memory pool, 32 MiB of total bytes read per query across in-memory tables and ranged Parquet reads (#282, #51), 1,000 result rows, and at most half as many queries at once as the process has CPUs (at least 1).
 
 **"Last committed".** An entry's `mtime` is when the bytes were written, which can be before the commit. The commit that last changed a path is found by walking first-parent history and comparing the entry identity at each commit (one `stat` per commit, at most 50 for the blob and SQL pages and 200 for the history page). A per-path index would make this O(1); that is a follow-up if it shows up in latency.
 
