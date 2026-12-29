@@ -1,6 +1,6 @@
 # GC checkpoints: a run costs what changed, not all of history
 
-- **Status:** Accepted (PR #388; questions answered in #269, see [Decisions](#decisions-gian-2026-12-26-269)). Part 1 is written, the rest is not implemented yet
+- **Status:** Accepted (PR #388; questions answered in #269, see [Decisions](#decisions-gian-2026-12-26-269)). Part 1 is implemented, the rest is not yet
 - **Date:** 2026-12-26
 - **Crates:** `ledge-rs-core` (`gc`, `fsck`), `ledge-rs-server` (metrics, the route's options), `ledge-rs-cli`, `ledge-rs-client`, `ledge-rs-py` (options and report), `deploy/helm/ledge` (the CronJob, an alert)
 - **Issue:** [#269](https://github.com/guarapiche-labs/ledge-rs/issues/269) (F7 of the distributed-systems review, High at scale; A-07 of the pre-release audit). Builds on designs [0016](0016-collected-commits.md), [0023](0023-bounded-listings.md) and [0024](0024-recovery-window.md)

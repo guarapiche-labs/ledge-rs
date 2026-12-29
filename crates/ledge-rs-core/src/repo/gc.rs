@@ -30,6 +30,7 @@
 //! data was deleted. A deleted branch stays recoverable until GC deletes any
 //! of its data.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
@@ -42,6 +43,9 @@ use crate::model::BranchState;
 use crate::tree::Node;
 
 const DELETE_CONCURRENCY: usize = 64;
+
+/// Commits and tree nodes read at once while marking.
+const SCAN_CONCURRENCY: usize = 64;
 
 /// Options for [`Repository::gc`].
 #[derive(Clone, Copy, Debug)]
@@ -100,9 +104,16 @@ struct Marks {
     roots: HashSet<CommitId>,
     tokens: HashSet<String>,
     commits: HashSet<CommitId>,
-    leaves: HashSet<TreeId>,
+    /// Tree nodes of every level whose whole subtree is accounted for in
+    /// `live`, so a tree that shares them is not walked into them again.
+    nodes: HashSet<TreeId>,
+    /// How many of `nodes` are leaves.
+    leaves: usize,
     live: HashSet<String>,
 }
+
+/// What marking needs of a commit: its parents and its tree.
+type CommitLinks = HashMap<CommitId, (Vec<CommitId>, TreeId)>;
 
 const DEAD_TOKENS_KEY: &str = "_ledge/gc/dead-tokens.json";
 
@@ -110,6 +121,25 @@ const DEAD_TOKENS_KEY: &str = "_ledge/gc/dead-tokens.json";
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 struct DeadTokens {
     tokens: std::collections::BTreeMap<String, i64>,
+}
+
+/// Whether any leaf under `id` holds a doomed address. A node in neither map
+/// is live, and loses nothing. Answers are kept in `loses`, so shared
+/// subtrees are looked at once; the recursion is as deep as the tree.
+fn subtree_loses(
+    id: TreeId,
+    inner: &HashMap<TreeId, Vec<TreeId>>,
+    loses: &mut HashMap<TreeId, bool>,
+) -> bool {
+    if let Some(known) = loses.get(&id) {
+        return *known;
+    }
+    let Some(children) = inner.get(&id) else {
+        return false;
+    };
+    let any = children.iter().any(|c| subtree_loses(*c, inner, loses));
+    loses.insert(id, any);
+    any
 }
 
 impl Repository {
@@ -124,11 +154,68 @@ impl Repository {
         Ok((states, tags))
     }
 
+    /// Read the listed commits (keys under `_ledge/commits`), many at once.
+    /// Following parents can only read a linear history one commit at a
+    /// time, since a parent is known once its child is read; the listing
+    /// names them all (design 0027, part 1).
+    ///
+    /// A commit that can't be read is left out: it may be unreachable, and
+    /// then it doesn't matter. If it is reachable, marking reads it again
+    /// and fails there.
+    async fn gc_read_commits(&self, keys: &[String], retired: &HashSet<String>) -> CommitLinks {
+        let ids: Vec<CommitId> = keys
+            .iter()
+            .filter_map(|k| k.rsplit('/').next())
+            .filter(|name| !retired.contains(*name))
+            .filter_map(|name| name.parse().ok())
+            .collect();
+        futures::stream::iter(ids.into_iter().map(|id| async move {
+            let c = self.commit_info(id).await.ok()?;
+            Some((id, (c.parents, c.tree)))
+        }))
+        .buffer_unordered(SCAN_CONCURRENCY)
+        .filter_map(std::future::ready)
+        .collect()
+        .await
+    }
+
+    /// Walk the trees under `roots`, level by level, many nodes at once.
+    /// `enter` says whether to read a node (and then its subtree); `visit`
+    /// gets each node read.
+    async fn gc_walk(
+        &self,
+        roots: impl IntoIterator<Item = TreeId>,
+        mut enter: impl FnMut(TreeId) -> bool,
+        mut visit: impl FnMut(TreeId, &Node),
+    ) -> Result<()> {
+        let trees = &self.inner.trees;
+        let mut level: Vec<TreeId> = roots.into_iter().filter(|id| enter(*id)).collect();
+        while !level.is_empty() {
+            let mut below = Vec::new();
+            let mut nodes = futures::stream::iter(
+                level
+                    .into_iter()
+                    .map(|id| async move { trees.load(id).await.map(|n| (id, n)) }),
+            )
+            .buffer_unordered(SCAN_CONCURRENCY);
+            while let Some((id, node)) = nodes.try_next().await? {
+                visit(id, &node);
+                if let Node::Inner { children, .. } = &*node {
+                    below.extend(children.iter().map(|c| c.id).filter(|c| enter(*c)));
+                }
+            }
+            level = below;
+        }
+        Ok(())
+    }
+
     /// Add everything reachable from `states` and `tags` to `m`. Commits and
-    /// leaves already marked are skipped, so re-marking is incremental.
+    /// tree nodes already marked are skipped, so re-marking is incremental.
+    /// An error leaves `m` incomplete: the run must stop.
     async fn gc_mark_into(
         &self,
         m: &mut Marks,
+        links: &mut CommitLinks,
         states: &[BranchState],
         tags: &[CommitId],
     ) -> Result<()> {
@@ -151,32 +238,36 @@ impl Repository {
             if !m.commits.insert(id) {
                 continue;
             }
-            let c = self.commit_info(id).await?;
-            trees.insert(c.tree);
-            stack.extend(c.parents);
+            let (parents, tree) = match links.entry(id) {
+                Entry::Occupied(known) => known.into_mut(),
+                Entry::Vacant(new) => {
+                    // Made after the listing.
+                    let c = self.commit_info(id).await?;
+                    new.insert((c.parents, c.tree))
+                }
+            };
+            trees.insert(*tree);
+            stack.extend(parents.iter().copied());
         }
 
-        // Their not-yet-seen leaves -> live data addresses.
-        let trees_api = &self.inner.trees;
-        let mut new_leaves: Vec<TreeId> = Vec::new();
-        for t in trees {
-            for r in trees_api.leaf_refs(t).await? {
-                if m.leaves.insert(r.id) {
-                    new_leaves.push(r.id);
+        // Their nodes not seen yet -> live data addresses.
+        let Marks {
+            nodes,
+            leaves,
+            live,
+            ..
+        } = &mut *m;
+        self.gc_walk(
+            trees,
+            |id| nodes.insert(id),
+            |_, node| {
+                if let Node::Leaf(entries) = node {
+                    *leaves += 1;
+                    live.extend(entries.iter().map(|(_, e)| e.address.clone()));
                 }
-            }
-        }
-        let nodes: Vec<_> =
-            futures::stream::iter(new_leaves.into_iter().map(|id| trees_api.load(id)))
-                .buffer_unordered(32)
-                .try_collect()
-                .await?;
-        for n in nodes {
-            if let Node::Leaf(entries) = &*n {
-                m.live
-                    .extend(entries.iter().map(|(_, e)| e.address.clone()));
-            }
-        }
+            },
+        )
+        .await?;
 
         // Newly referenced staging tokens keep their data too: every record
         // of every token. Each token is read on its own, because reading
@@ -198,13 +289,13 @@ impl Repository {
         &self,
         (all_commits, retired): (&[String], &HashSet<String>),
         (states, tags): (&[BranchState], &[CommitId]),
-        marks: &mut Marks,
+        (marks, links): (&mut Marks, &mut CommitLinks),
         doomed: &mut HashMap<String, u64>,
         dry_run: bool,
         report: &mut GcReport,
     ) -> Result<()> {
         let condemned = self
-            .gc_condemned(all_commits, retired, marks, doomed)
+            .gc_condemned(all_commits, retired, (marks, links), doomed)
             .await?;
         report.commits_retired = condemned.len();
         if dry_run {
@@ -224,69 +315,60 @@ impl Repository {
         let (s2, t2) = self.gc_snapshot().await?;
         if s2 != states || t2 != tags {
             report.rescans += 1;
-            self.gc_mark_into(marks, &s2, &t2).await?;
+            self.gc_mark_into(marks, links, &s2, &t2).await?;
             doomed.retain(|k, _| !marks.live.contains(k));
         }
         Ok(())
     }
 
     /// Unreachable, not yet retired commits that reference any doomed data
-    /// object (design 0016). Leaves already marked live only hold live
-    /// addresses, so they are skipped; other leaves are read once per run.
+    /// object (design 0016). Subtrees already marked live only hold live
+    /// addresses, so they are skipped; other nodes are read once per run.
     async fn gc_condemned(
         &self,
         all_commits: &[String],
         retired: &HashSet<String>,
-        marks: &Marks,
+        (marks, links): (&Marks, &mut CommitLinks),
         doomed: &HashMap<String, u64>,
     ) -> Result<Vec<CommitId>> {
-        let trees_api = &self.inner.trees;
-        let mut leaf_loses: HashMap<TreeId, bool> = HashMap::new();
-        let mut condemned = Vec::new();
-        for key in all_commits {
-            let Some(name) = key.rsplit('/').next() else {
-                continue;
-            };
+        let mut candidates: Vec<(CommitId, TreeId)> = Vec::new();
+        for name in all_commits.iter().filter_map(|k| k.rsplit('/').next()) {
             let Ok(id) = name.parse::<CommitId>() else {
                 continue;
             };
             if marks.commits.contains(&id) || retired.contains(name) {
                 continue;
             }
-            let tree = self.commit_info(id).await?.tree;
-            let leaves: Vec<TreeId> = trees_api
-                .leaf_refs(tree)
-                .await?
-                .into_iter()
-                .map(|r| r.id)
-                .collect();
-            let unknown: Vec<TreeId> = leaves
-                .iter()
-                .copied()
-                .filter(|l| !marks.leaves.contains(l) && !leaf_loses.contains_key(l))
-                .collect();
-            let nodes: Vec<_> =
-                futures::stream::iter(unknown.clone().into_iter().map(|id| trees_api.load(id)))
-                    .buffered(32)
-                    .try_collect()
-                    .await?;
-            for (leaf, node) in unknown.iter().zip(nodes) {
-                let loses = match &*node {
-                    Node::Leaf(entries) => {
-                        entries.iter().any(|(_, e)| doomed.contains_key(&e.address))
-                    }
-                    Node::Inner { .. } => false,
-                };
-                leaf_loses.insert(*leaf, loses);
-            }
-            let loses = leaves
-                .iter()
-                .any(|l| leaf_loses.get(l).copied().unwrap_or(false));
-            if loses {
-                condemned.push(id);
-            }
+            let tree = match links.get(&id) {
+                Some((_, tree)) => *tree,
+                None => self.commit_info(id).await?.tree,
+            };
+            candidates.push((id, tree));
         }
-        Ok(condemned)
+        // Each node outside the live trees: its children, or, for a leaf,
+        // whether it holds a doomed address.
+        let mut inner: HashMap<TreeId, Vec<TreeId>> = HashMap::new();
+        let mut loses: HashMap<TreeId, bool> = HashMap::new();
+        let mut seen: HashSet<TreeId> = HashSet::new();
+        self.gc_walk(
+            candidates.iter().map(|(_, tree)| *tree),
+            |id| !marks.nodes.contains(&id) && seen.insert(id),
+            |id, node| match node {
+                Node::Leaf(entries) => {
+                    let any = entries.iter().any(|(_, e)| doomed.contains_key(&e.address));
+                    loses.insert(id, any);
+                }
+                Node::Inner { children, .. } => {
+                    inner.insert(id, children.iter().map(|c| c.id).collect());
+                }
+            },
+        )
+        .await?;
+        Ok(candidates
+            .into_iter()
+            .filter(|(_, tree)| subtree_loses(*tree, &inner, &mut loses))
+            .map(|(id, _)| id)
+            .collect())
     }
 
     /// Merge `dead` into the persisted first-seen-dead map (keeping the
@@ -368,9 +450,11 @@ impl Repository {
         // 2. Mark from the refs. If they moved meanwhile, also mark from the
         //    new refs (marks only grow). Then proceed: never give up.
         let mut marks = Marks::default();
+        let mut links = self.gc_read_commits(&all_commits, &retired).await;
         let (mut states, mut tags) = self.gc_snapshot().await?;
         for _ in 0..5 {
-            self.gc_mark_into(&mut marks, &states, &tags).await?;
+            self.gc_mark_into(&mut marks, &mut links, &states, &tags)
+                .await?;
             let (s2, t2) = self.gc_snapshot().await?;
             if s2 == states && t2 == tags {
                 break;
@@ -380,7 +464,7 @@ impl Repository {
         }
         report.roots = marks.roots.len();
         report.commits = marks.commits.len();
-        report.leaves_scanned = marks.leaves.len();
+        report.leaves_scanned = marks.leaves;
         report.live_data = marks.live.len();
         let now = now_ms();
 
@@ -418,7 +502,7 @@ impl Repository {
             self.gc_retire(
                 (&all_commits, &retired),
                 (&states, &tags),
-                &mut marks,
+                (&mut marks, &mut links),
                 &mut doomed_data,
                 opts.dry_run,
                 &mut report,
