@@ -14,6 +14,7 @@ struct RecordConstructors {
     object_stat: Py<PyAny>,
     change: Py<PyAny>,
     commit_info: Py<PyAny>,
+    deleted_branch: Py<PyAny>,
     gc_report: Py<PyAny>,
     fsck_problem: Py<PyAny>,
     fsck_report: Py<PyAny>,
@@ -33,6 +34,7 @@ fn constructors(py: Python<'_>) -> PyResult<&'static RecordConstructors> {
             object_stat: get("ObjectStat")?,
             change: get("Change")?,
             commit_info: get("CommitInfo")?,
+            deleted_branch: get("DeletedBranch")?,
             gc_report: get("GcReport")?,
             fsck_problem: get("FsckProblem")?,
             fsck_report: get("FsckReport")?,
@@ -94,6 +96,19 @@ pub(crate) fn commit_info(
     d.set_item("time_ms", c.time_ms)?;
     d.set_item("metadata", c.metadata)?;
     constructors(py)?.commit_info.bind(py).call1((d,))
+}
+
+pub(crate) fn deleted_branch(py: Python<'_>, t: core::Tombstone) -> PyResult<Bound<'_, PyAny>> {
+    let d = PyDict::new(py);
+    d.set_item("id", t.id)?;
+    d.set_item("kind", t.kind.as_str())?;
+    d.set_item("name", t.name)?;
+    d.set_item("commit", t.commit.to_string())?;
+    d.set_item("time_ms", t.time_ms)?;
+    d.set_item("expires_ms", t.expires_ms)?;
+    d.set_item("committer", t.committer)?;
+    d.set_item("author", t.author)?;
+    constructors(py)?.deleted_branch.bind(py).call1((d,))
 }
 
 pub(crate) fn gc_report<'py>(py: Python<'py>, r: &core::GcReport) -> PyResult<Bound<'py, PyAny>> {

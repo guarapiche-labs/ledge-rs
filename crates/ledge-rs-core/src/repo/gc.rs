@@ -28,7 +28,8 @@
 //! (`create_branch`, `create_tag`, `reset_hard`, `merge`, `revert`) check the
 //! marker after writing and back out, so no ref is left on a commit whose
 //! data was deleted. A deleted branch stays recoverable until GC deletes any
-//! of its data.
+//! of its data, and for the recovery window whatever its data's age: until
+//! then, its tombstone is a root (design 0024, `recovery.rs`).
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -70,7 +71,8 @@ impl Default for GcOptions {
 /// What a GC run found and did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GcReport {
-    /// Branches and tags used as roots.
+    /// Commits used as roots: of branches, tags, and deleted branches still
+    /// in their recovery window.
     pub roots: usize,
     /// Reachable commits.
     pub commits: usize,
@@ -143,15 +145,42 @@ fn subtree_loses(
 }
 
 impl Repository {
-    async fn gc_snapshot(&self) -> Result<(Vec<BranchState>, Vec<CommitId>)> {
+    /// What GC starts from: every branch, and the commits of every tag and
+    /// of every tombstone that hasn't expired at `now` (design 0024).
+    ///
+    /// **The tombstones are listed only after every ref has been read. Never
+    /// read them at the same time.** Deleting a branch writes its tombstone,
+    /// then removes the ref. So a ref that is already gone here has its
+    /// tombstone in the later listing. The other way round, or in parallel,
+    /// a branch could be missed in both.
+    async fn gc_snapshot(&self, now: i64) -> Result<(Vec<BranchState>, Vec<CommitId>)> {
         let mut states = Vec::new();
         for name in self.branches().await? {
             if let Some((s, _)) = self.read_branch(&name).await? {
                 states.push(s);
             }
         }
-        let tags = self.tags().await?.into_iter().map(|(_, c)| c).collect();
-        Ok((states, tags))
+        let mut commits: Vec<CommitId> = self.tags().await?.into_iter().map(|(_, c)| c).collect();
+        for (_, tombstone) in self.tombstones().await? {
+            // A damaged one, or one naming a commit that isn't there, is
+            // fsck's to report: it must not stop every GC.
+            if let Ok(t) = tombstone
+                && t.expires_ms > now
+                && !matches!(self.commit_info(t.commit).await, Err(Error::NotFound(_)))
+            {
+                commits.push(t.commit);
+            }
+        }
+        Ok((states, commits))
+    }
+
+    /// The names of the commits already retired (design 0016).
+    async fn gc_retired(&self) -> Result<HashSet<String>> {
+        let keys = self.inner.store.list(RETIRED_PREFIX).await?;
+        Ok(keys
+            .into_iter()
+            .filter_map(|k| k.rsplit('/').next().map(str::to_owned))
+            .collect())
     }
 
     /// Read the listed commits (keys under `_ledge/commits`), many at once.
@@ -291,7 +320,7 @@ impl Repository {
         (states, tags): (&[BranchState], &[CommitId]),
         (marks, links): (&mut Marks, &mut CommitLinks),
         doomed: &mut HashMap<String, u64>,
-        dry_run: bool,
+        (now, dry_run): (i64, bool),
         report: &mut GcReport,
     ) -> Result<()> {
         let condemned = self
@@ -312,7 +341,7 @@ impl Repository {
         .buffer_unordered(DELETE_CONCURRENCY)
         .try_collect::<Vec<()>>()
         .await?;
-        let (s2, t2) = self.gc_snapshot().await?;
+        let (s2, t2) = self.gc_snapshot(now).await?;
         if s2 != states || t2 != tags {
             report.rescans += 1;
             self.gc_mark_into(marks, links, &s2, &t2).await?;
@@ -415,6 +444,7 @@ impl Repository {
     /// `opts.grace` (see the module docs for what is and is not collected).
     pub async fn gc(&self, opts: GcOptions) -> Result<GcReport> {
         let grace_ms = i64::try_from(opts.grace.as_millis()).unwrap_or(i64::MAX);
+        let now = now_ms();
         let mut report = GcReport {
             dry_run: opts.dry_run,
             ..GcReport::default()
@@ -438,24 +468,17 @@ impl Repository {
         let data = self.inner.store.list_meta("data").await?;
         // Every commit, and those already retired (design 0016).
         let all_commits = self.inner.store.list("_ledge/commits").await?;
-        let retired: HashSet<String> = self
-            .inner
-            .store
-            .list(RETIRED_PREFIX)
-            .await?
-            .into_iter()
-            .filter_map(|k| k.rsplit('/').next().map(str::to_owned))
-            .collect();
+        let retired = self.gc_retired().await?;
 
         // 2. Mark from the refs. If they moved meanwhile, also mark from the
         //    new refs (marks only grow). Then proceed: never give up.
         let mut marks = Marks::default();
         let mut links = self.gc_read_commits(&all_commits, &retired).await;
-        let (mut states, mut tags) = self.gc_snapshot().await?;
+        let (mut states, mut tags) = self.gc_snapshot(now).await?;
         for _ in 0..5 {
             self.gc_mark_into(&mut marks, &mut links, &states, &tags)
                 .await?;
-            let (s2, t2) = self.gc_snapshot().await?;
+            let (s2, t2) = self.gc_snapshot(now).await?;
             if s2 == states && t2 == tags {
                 break;
             }
@@ -466,8 +489,6 @@ impl Repository {
         report.commits = marks.commits.len();
         report.leaves_scanned = marks.leaves;
         report.live_data = marks.live.len();
-        let now = now_ms();
-
         let dead: HashMap<String, Vec<String>> = by_token
             .into_iter()
             .filter(|(t, _)| !marks.tokens.contains(t))
@@ -504,7 +525,7 @@ impl Repository {
                 (&states, &tags),
                 (&mut marks, &mut links),
                 &mut doomed_data,
-                opts.dry_run,
+                (now, opts.dry_run),
                 &mut report,
             )
             .await?;
@@ -525,6 +546,7 @@ impl Repository {
             .buffer_unordered(DELETE_CONCURRENCY)
             .try_collect::<Vec<()>>()
             .await?;
+            self.drop_tombstones(now, &retired).await?;
         }
         Ok(report)
     }

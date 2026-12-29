@@ -7,7 +7,7 @@ use bytes::Bytes;
 use ledge_rs_core::{
     AheadBehind, ByteRange, ByteStream, Change, Commit, CommitId, CopyOptions, DataCheck, Entry,
     Error, FsckOptions, FsckReport, GcOptions, GcReport, Listing, MergeOptions, MergeStrategy,
-    ObjectOptions, Page, Repo, ResetScope, Result, SignatureReport, UploadStream,
+    ObjectOptions, Page, Repo, ResetScope, Result, SignatureReport, Tombstone, UploadStream,
 };
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -532,6 +532,32 @@ impl Repo for RemoteRepository {
         )
         .await
         .map(|_| ())
+    }
+
+    async fn recovery_window(&self) -> Result<u32> {
+        let v = self.call(Method::GET, &["settings"], None).await?;
+        parse(v["recovery_window_days"].clone(), "recovery_window_days")
+    }
+
+    async fn set_recovery_window(&self, days: u32) -> Result<()> {
+        self.call(
+            Method::PUT,
+            &["settings"],
+            Some(json!({"recovery_window_days": days})),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    async fn deleted_branches(&self) -> Result<Vec<Tombstone>> {
+        let v = self.call(Method::GET, &["deleted-branches"], None).await?;
+        parse(v, "deleted branches")
+    }
+
+    async fn purge_deleted(&self, id: &str) -> Result<()> {
+        self.call(Method::DELETE, &["deleted-branches", id], None)
+            .await
+            .map(|_| ())
     }
 
     async fn fsck(&self, opts: &FsckOptions) -> Result<FsckReport> {

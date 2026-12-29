@@ -12,9 +12,9 @@ use base64::Engine;
 use ledge_rs_server::access::Binding;
 use ledge_rs_server::identity::{AuthMode, Authenticator};
 use ledge_rs_server::openapi::{
-    AuditLogPage, BranchInfo, Change, ChangePage, Commit, CompareCounts, Count, FsckReport,
-    GcReport, LogPage, NamedRef, NewKey, PathEntry, PrincipalInfo, Problem, RepoInfo, ResetResult,
-    ResolvedRef, Settings, SignatureReport, SigningKeys, TreePage, Uploaded, Whoami,
+    AuditLogPage, BranchInfo, Change, ChangePage, Commit, CompareCounts, Count, DeletedBranch,
+    FsckReport, GcReport, LogPage, NamedRef, NewKey, PathEntry, PrincipalInfo, Problem, RepoInfo,
+    ResetResult, ResolvedRef, Settings, SignatureReport, SigningKeys, TreePage, Uploaded, Whoami,
 };
 use ledge_rs_server::principals::PrincipalStore;
 use ledge_rs_server::{AppState, Catalog, router};
@@ -202,6 +202,17 @@ async fn responses_match_the_documented_types() {
             Some(json!({"protected_branches": ["main"]})),
         )
         .await;
+    let set: Settings = s
+        .call(
+            M::PUT,
+            "/repos/docs/settings",
+            Some(json!({"recovery_window_days": 14})),
+        )
+        .await;
+    assert_eq!(
+        (set.recovery_window_days, set.protected_branches),
+        (14, vec!["main".to_owned()])
+    );
     let _: NamedRef = s
         .call(
             M::POST,
@@ -322,6 +333,11 @@ async fn responses_match_the_documented_types() {
         )
         .await;
     assert!(hard.commit.is_some());
+    let deleted: Vec<DeletedBranch> = s.call(M::GET, "/repos/docs/deleted-branches", None).await;
+    assert_eq!(
+        (deleted[0].kind.as_str(), deleted[0].name.as_str()),
+        ("reset-hard", "dev")
+    );
     let _: GcReport = s.call(M::POST, "/repos/docs/gc", Some(json!({}))).await;
     let check: FsckReport = s
         .call(

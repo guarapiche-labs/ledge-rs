@@ -87,6 +87,8 @@ fn table() -> Vec<(Method, &'static str, String, Option<Value>, Need)> {
         (Method::GET, "/repos/{repo}/branches/{branch}", r("/branches/dev"), None, R(Reader)),
         (Method::DELETE, "/repos/{repo}/branches/{branch}", r("/branches/dev"), None, R(Writer)),
         (Method::DELETE, "/repos/{repo}/branches/{branch}", r("/branches/main"), None, R(Maintainer)),
+        (Method::GET, "/repos/{repo}/deleted-branches", r("/deleted-branches"), None, R(Reader)),
+        (Method::DELETE, "/repos/{repo}/deleted-branches/{id}", r("/deleted-branches/x"), None, R(Maintainer)),
         (Method::PUT, "/repos/{repo}/branches/{branch}/objects/{*path}", r("/branches/dev/objects/y"), None, R(Writer)),
         (Method::PUT, "/repos/{repo}/branches/{branch}/objects/{*path}", r("/branches/main/objects/y"), None, R(Maintainer)),
         (Method::POST, "/repos/{repo}/branches/{branch}/copy", r("/branches/dev/copy"), Some(json!({"from": "x", "to": "x2"})), R(Writer)),

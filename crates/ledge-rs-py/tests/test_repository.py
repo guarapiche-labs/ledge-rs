@@ -1,5 +1,6 @@
 """Behavior of the Python API (in-memory store; no services needed)."""
 
+import datetime as dt
 import uuid
 from pathlib import Path
 
@@ -165,6 +166,7 @@ def test_reset_and_revert(repo: ledgers.Repository) -> None:
 
 
 def test_gc_dry_run_then_delete(repo: ledgers.Repository) -> None:
+    repo.set_recovery_window(0)  # gc may collect a deleted branch at once
     repo.create_branch("tmp")
     repo.commit_files("tmp", {"junk": b"x"}, "junk")
     repo.delete_branch("tmp")
@@ -175,6 +177,7 @@ def test_gc_dry_run_then_delete(repo: ledgers.Repository) -> None:
 
 def test_a_collected_commit_is_refused(repo: ledgers.Repository) -> None:
     # Design 0016 (#262): once GC deletes any of a commit's data, it is gone.
+    repo.set_recovery_window(0)
     repo.create_branch("tmp")
     gone = repo.commit_files("tmp", {"f": b"precious"}, "add f")
     repo.delete_branch("tmp")
@@ -185,6 +188,31 @@ def test_a_collected_commit_is_refused(repo: ledgers.Repository) -> None:
     assert isinstance(e.value, ledgers.NotFoundError)
     assert isinstance(e.value, FileNotFoundError)
     assert "revived" not in repo.branches()
+
+
+def test_a_deleted_branch_is_recoverable_for_the_window(repo: ledgers.Repository) -> None:
+    # Design 0024 (#279).
+    assert repo.recovery_window() == 7
+    repo.set_recovery_window(2)
+    repo.create_branch("run")
+    head = repo.commit_files("run", {"f": b"precious"}, "add f")
+    repo.delete_branch("run")
+    assert repo.gc(grace_seconds=0, dry_run=False)["data_deleted"] == 0
+    (left,) = repo.deleted_branches()
+    assert (left["kind"], left["name"], left["commit"]) == ("delete", "run", head)
+    assert left["expires_ms"] - left["time_ms"] == 2 * 24 * 60 * 60 * 1000
+    assert left["author"] is None
+    assert isinstance(left, ledgers.DeletedBranch)
+    assert left.expires_at - left.deleted_at == dt.timedelta(days=2)
+    assert left.deleted_at.tzinfo is dt.timezone.utc
+    repo.create_branch("run", left.commit)
+    assert repo.get("run", "f") == b"precious"
+    repo.purge_deleted(left["id"])
+    assert repo.deleted_branches() == []
+    with pytest.raises(ledgers.NotFoundError):
+        repo.purge_deleted(left["id"])
+    with pytest.raises(ledgers.InvalidArgumentError):
+        repo.set_recovery_window(3651)
 
 
 def test_main_protected_by_default_and_author() -> None:

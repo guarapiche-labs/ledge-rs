@@ -11,7 +11,7 @@ use bytes::Bytes;
 use ledge_rs_client::{Client, Credentials};
 use ledge_rs_core::{
     ByteRange, CopyOptions, DataCheck, Error, FsckOptions, GcOptions, MergeOptions, MergeStrategy,
-    ObjectOptions, Repo, RepoOptions, Repository, ResetScope, TreeConfig,
+    ObjectOptions, Repo, RepoOptions, Repository, ResetScope, TombstoneKind, TreeConfig,
 };
 use ledge_rs_server::identity::{AuthMode, Authenticator};
 use ledge_rs_server::principals::PrincipalStore;
@@ -333,6 +333,7 @@ async fn suite(r: Arc<dyn Repo>) {
         r.protected_branches().await.unwrap(),
         vec!["main", "release-*"]
     );
+    recovery_window(&*r).await;
     let rep = r
         .gc(GcOptions {
             grace: Duration::ZERO,
@@ -355,6 +356,58 @@ async fn suite(r: Arc<dyn Repo>) {
     streaming(&*r).await;
     ahead_and_behind(&*r).await;
     ref_store(r).await;
+}
+
+/// The recovery window (design 0024): the setting, the list, a restore and a
+/// purge.
+async fn recovery_window(r: &dyn Repo) {
+    assert_eq!(r.recovery_window().await.unwrap(), 7);
+    r.set_recovery_window(3).await.unwrap();
+    assert_eq!(r.recovery_window().await.unwrap(), 3);
+    assert_eq!(
+        r.protected_branches().await.unwrap(),
+        vec!["main", "release-*"],
+        "the other setting is unchanged"
+    );
+    assert!(matches!(
+        r.set_recovery_window(3651).await.unwrap_err(),
+        Error::Invalid { .. }
+    ));
+
+    let before = r.deleted_branches().await.unwrap().len();
+    r.create_branch("oops", "main").await.unwrap();
+    r.put("oops", "oops.txt", b("1"), &ObjectOptions::default())
+        .await
+        .unwrap();
+    let head = r.commit("oops", "c", BTreeMap::new(), None).await.unwrap();
+    r.delete_branch("oops").await.unwrap();
+    let deleted = r.deleted_branches().await.unwrap();
+    assert_eq!(deleted.len(), before + 1);
+    // By name: two deletes in one millisecond have no order.
+    let t = deleted.iter().find(|t| t.name == "oops").unwrap();
+    assert_eq!(
+        (t.kind, t.name.as_str(), t.commit),
+        (TombstoneKind::Delete, "oops", head)
+    );
+    assert_eq!(t.expires_ms - t.time_ms, 3 * 24 * 60 * 60 * 1000);
+    r.gc(GcOptions {
+        grace: Duration::ZERO,
+        dry_run: false,
+    })
+    .await
+    .unwrap();
+    r.create_branch("oops", &t.commit.to_string())
+        .await
+        .unwrap();
+    assert_eq!(r.get("oops", "oops.txt").await.unwrap(), Some(b("1")));
+
+    r.purge_deleted(&t.id).await.unwrap();
+    assert_eq!(r.deleted_branches().await.unwrap().len(), before);
+    assert!(matches!(
+        r.purge_deleted(&t.id).await.unwrap_err(),
+        Error::NotFound(_)
+    ));
+    r.delete_branch("oops").await.unwrap();
 }
 
 /// Streaming reads and writes (#146): a body above the 8 MiB single-PUT

@@ -14,7 +14,12 @@ async fn repo() -> Repository {
         "",
         "main",
         TreeConfig::default(),
-        RepoOptions::default(),
+        RepoOptions {
+            // These tests are about what gc collects once nothing keeps a
+            // deleted branch (design 0024 is tested in recovery.rs).
+            recovery_window_days: Some(0),
+            ..RepoOptions::default()
+        },
     )
     .await
     .unwrap();

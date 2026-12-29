@@ -85,6 +85,10 @@ pub struct RepoConfig {
     /// Defaults to the default branch at creation. Mutable (CAS on `repo.json`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub protected_branches: Vec<String>,
+    /// Days a deleted branch or tag, or a head left by `reset --hard`, stays
+    /// recoverable (design 0024). `None`: the default, 7. 0: not at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_window_days: Option<u32>,
 }
 
 /// A staged (uncommitted) change, stored at `_ledge/staging/<token>/<hash(path)>`.

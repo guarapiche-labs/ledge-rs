@@ -67,6 +67,9 @@ pub enum ProblemKind {
     DataSize,
     /// Referenced data whose BLAKE3 checksum differs from the entry's.
     DataChecksum,
+    /// A deleted branch's tombstone (design 0024) that doesn't decode, or
+    /// that names a missing commit.
+    TombstoneCorrupt,
 }
 
 impl ProblemKind {
@@ -86,6 +89,7 @@ impl ProblemKind {
             Self::DataMissing => "data-missing",
             Self::DataSize => "data-size",
             Self::DataChecksum => "data-checksum",
+            Self::TombstoneCorrupt => "tombstone-corrupt",
         }
     }
 
@@ -96,7 +100,7 @@ impl ProblemKind {
     }
 }
 
-const ALL_KINDS: [ProblemKind; 12] = [
+const ALL_KINDS: [ProblemKind; 13] = [
     ProblemKind::RefCorrupt,
     ProblemKind::RefDangling,
     ProblemKind::CommitMissing,
@@ -109,6 +113,7 @@ const ALL_KINDS: [ProblemKind; 12] = [
     ProblemKind::DataMissing,
     ProblemKind::DataSize,
     ProblemKind::DataChecksum,
+    ProblemKind::TombstoneCorrupt,
 ];
 
 /// One finding.
@@ -215,6 +220,7 @@ impl Repository {
         let trees = self.fsck_commits(&mut scan, roots).await?;
         self.fsck_trees(&mut scan, trees).await?;
         self.fsck_staged(&mut scan, tokens).await?;
+        self.fsck_tombstones(&mut scan).await?;
         // Data last: everything referenced above was written before it.
         self.fsck_data(&mut scan, opts.verify_data).await?;
         let Scan {
@@ -225,6 +231,23 @@ impl Repository {
         problems.sort();
         report.problems = problems;
         Ok((report, snapshot))
+    }
+
+    /// Tombstones of deleted branches (design 0024). GC skips a damaged one,
+    /// so what it should keep recoverable isn't.
+    async fn fsck_tombstones(&self, scan: &mut Scan) -> Result<()> {
+        for (key, tombstone) in self.tombstones().await? {
+            match tombstone {
+                Err(why) => scan.problem(ProblemKind::TombstoneCorrupt, key, why),
+                Ok(t) => {
+                    if !self.inner.store.exists(&commit_key(&t.commit)).await? {
+                        let what = format!("commit {} of {} is missing", t.commit, t.name);
+                        scan.problem(ProblemKind::TombstoneCorrupt, key, what);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Commits reachable from `roots` (commit, ref key); returns their trees.

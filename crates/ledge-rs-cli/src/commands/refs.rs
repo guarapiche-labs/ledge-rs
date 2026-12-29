@@ -2,15 +2,76 @@
 
 use std::collections::BTreeMap;
 
-use ledge_rs_core::Repo;
+use ledge_rs_core::{Error, Repo, TombstoneKind};
 use serde_json::json;
 
 use crate::Failure;
 use crate::cli::{BranchArgs, Cmd, ProtectAction};
 
+/// `ledge branch --deleted`.
+async fn deleted(r: &dyn Repo, json_out: bool) -> Result<(), Failure> {
+    let deleted = r.deleted_branches().await?;
+    if json_out {
+        outln!("{}", json!(deleted));
+        return Ok(());
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    for t in deleted {
+        let hours = (t.expires_ms - now).max(0) / 3_600_000;
+        outln!(
+            "{}  {:<10}  {}  {}  kept {}d {}h more",
+            t.id,
+            t.kind.as_str(),
+            &t.commit.to_string()[..12],
+            t.name,
+            hours / 24,
+            hours % 24
+        );
+    }
+    Ok(())
+}
+
+/// `ledge branch --restore NAME`: at the commit of its newest tombstone.
+async fn restore(r: &dyn Repo, name: &str, json_out: bool) -> Result<(), Failure> {
+    let last = r
+        .deleted_branches()
+        .await?
+        .into_iter()
+        .find(|t| t.kind == TombstoneKind::Delete && t.name == name)
+        .ok_or_else(|| Error::NotFound(format!("deleted branch {name}")))?;
+    let c = r.create_branch(name, &last.commit.to_string()).await?;
+    if json_out {
+        outln!("{}", json!({"branch": name, "commit": c.to_string()}));
+    } else {
+        outln!("Restored branch {name} at {}", &c.to_string()[..12]);
+    }
+    Ok(())
+}
+
+/// `ledge branch` with one of the recovery options (design 0024). Clap allows
+/// only one of them at a time.
+async fn recovery(args: BranchArgs, r: &dyn Repo, json_out: bool) -> Result<(), Failure> {
+    if let Some(name) = args.restore {
+        restore(r, &name, json_out).await
+    } else if let Some(id) = args.purge {
+        r.purge_deleted(&id).await?;
+        outln!("Purged {id}");
+        Ok(())
+    } else if let Some(days) = args.recovery_window {
+        r.set_recovery_window(days).await?;
+        outln!("Branches deleted from now on stay recoverable for {days} days");
+        Ok(())
+    } else {
+        deleted(r, json_out).await
+    }
+}
+
 /// Run one of this group's commands.
 pub(crate) async fn run(cmd: Cmd, r: &dyn Repo, json_out: bool) -> Result<(), Failure> {
     match cmd {
+        Cmd::Branch(args) if args.is_recovery() => recovery(args, r, json_out).await?,
         Cmd::Branch(BranchArgs { name: None, .. }) => {
             let branches = r.branches().await?;
             if json_out {

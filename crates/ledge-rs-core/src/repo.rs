@@ -37,6 +37,7 @@ mod options;
 mod pages;
 mod publish;
 mod queue;
+mod recovery;
 mod refs;
 pub(crate) mod relation;
 mod reset;
@@ -56,6 +57,7 @@ pub(crate) use keys::{RETIRED_PREFIX, retired_key};
 pub use options::{MergeOptions, MergeStrategy, ObjectOptions, RepoOptions, ResetScope};
 pub use pages::Page;
 pub use queue::{MergeQueueOptions, QueueObserver, QueueRejection};
+pub use recovery::{DEFAULT_RECOVERY_WINDOW_DAYS, Tombstone, TombstoneKind};
 pub use relation::AheadBehind;
 pub use verify::{SignatureProblem, SignatureReport};
 
@@ -108,7 +110,7 @@ struct Inner {
     ns: u64,
     /// Protected-branch patterns, refreshed from `repo.json` at most every
     /// `SETTINGS_TTL` so changes made elsewhere take effect quickly.
-    protection: std::sync::Mutex<Option<(std::time::Instant, Vec<String>)>>,
+    settings: std::sync::Mutex<Option<(std::time::Instant, settings::Settings)>>,
     /// Merges waiting to be published, per branch (design 0019).
     queues: queue::Queues,
     /// Turns between processes that merge into the same branch (design 0025).
@@ -165,6 +167,9 @@ impl Repository {
     ) -> Result<Self> {
         validate_name("branch name", default_branch)?;
         opts.merge_queue.validate()?;
+        if let Some(days) = opts.recovery_window_days {
+            recovery::check_window(days)?;
+        }
         if store.get(REPO_KEY).await?.is_some() {
             return Err(Error::AlreadyExists("repository".into()));
         }
@@ -174,6 +179,7 @@ impl Repository {
             tree,
             created_ms: creation_ms(),
             protected_branches: vec![default_branch.to_owned()],
+            recovery_window_days: opts.recovery_window_days,
         };
         let repo = Self::from_parts(store, config, opts);
         // Initial commit and branch first, settings last: the repository only
@@ -246,7 +252,7 @@ impl Repository {
                 opts,
                 cache,
                 ns,
-                protection: std::sync::Mutex::default(),
+                settings: std::sync::Mutex::default(),
                 queues: queue::Queues::default(),
                 turns: turns::Turns::default(),
             }),

@@ -30,7 +30,8 @@ const DELETE_NOW: GcOptions = GcOptions {
 };
 
 /// What GC should find, by the plainest means: every commit reachable from
-/// every ref, and every file each of them lists.
+/// every ref and every unexpired tombstone (design 0024), and every file
+/// each of them lists.
 struct Expected {
     commits: BTreeSet<CommitId>,
     live: BTreeSet<String>,
@@ -47,6 +48,25 @@ async fn addresses(r: &Repository, commit: CommitId) -> BTreeSet<String> {
         .collect()
 }
 
+fn now_ms() -> i64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    i64::try_from(now.as_millis()).unwrap()
+}
+
+/// End the recovery window of about half the tombstones.
+async fn expire_some(store: &Store, rng: &mut StdRng) {
+    for key in store.list("_ledge/gc/retained").await.unwrap() {
+        if rng.random_range(0..2u8) == 0 {
+            let (bytes, _) = store.get(&key).await.unwrap().unwrap();
+            let mut t: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            t["expires_ms"] = 1.into();
+            store.put(&key, t.to_string().into()).await.unwrap();
+        }
+    }
+}
+
 async fn expected(r: &Repository, store: &Store) -> Expected {
     let mut live = BTreeSet::new();
     let mut stack: Vec<CommitId> = r.tags().await.unwrap().into_iter().map(|t| t.1).collect();
@@ -54,6 +74,11 @@ async fn expected(r: &Repository, store: &Store) -> Expected {
         stack.push(r.branch_state(&b).await.unwrap().commit);
         for c in r.uncommitted(&b).await.unwrap() {
             live.extend(c.right.map(|e| e.address));
+        }
+    }
+    for t in r.deleted_branches().await.unwrap() {
+        if t.expires_ms > now_ms() {
+            stack.push(t.commit);
         }
     }
     let mut commits = BTreeSet::new();
@@ -95,7 +120,7 @@ async fn step(r: &Repository, rng: &mut StdRng, n: usize) {
         rng.random_range(0..4),
         rng.random_range(0..12)
     );
-    match rng.random_range(0..14u8) {
+    match rng.random_range(0..15u8) {
         0..=4 => {
             r.put(&b, &path, Bytes::from(format!("{n}"))).await.unwrap();
         }
@@ -111,6 +136,11 @@ async fn step(r: &Repository, rng: &mut StdRng, n: usize) {
         }
         11 => drop(r.create_tag(&format!("t{n}"), &b).await),
         12 => drop(r.reset_hard(&b, &format!("{b}~1")).await),
+        13 => {
+            if let Some((tag, _)) = r.tags().await.unwrap().first() {
+                r.delete_tag(tag).await.unwrap();
+            }
+        }
         _ => {
             r.delete(&b, &path).await.unwrap();
             if rng.random_range(0..3u8) == 0 {
@@ -122,10 +152,11 @@ async fn step(r: &Repository, rng: &mut StdRng, n: usize) {
 
 /// Random histories, with GC runs in between: each run reports and deletes
 /// exactly what the plain walk says, and retires exactly the commits that
-/// lose data.
+/// lose data. A third of the histories have no recovery window; in the rest,
+/// tombstones keep commits, and some expire before each run.
 #[tokio::test]
 async fn gc_deletes_exactly_what_a_plain_walk_finds_unreferenced() {
-    let (mut deleted, mut retired) = (0, 0);
+    let (mut deleted, mut retired, mut kept) = (0, 0, 0);
     for seed in 0..30u64 {
         let mut rng = StdRng::seed_from_u64(seed);
         let raw = Arc::new(InMemory::new());
@@ -134,10 +165,14 @@ async fn gc_deletes_exactly_what_a_plain_walk_finds_unreferenced() {
             .await
             .unwrap();
         r.set_protected_branches(vec![]).await.unwrap();
+        if seed % 3 == 0 {
+            r.set_recovery_window(0).await.unwrap();
+        }
         for round in 0..4 {
             for n in 0..40 {
                 step(&r, &mut rng, round * 100 + n).await;
             }
+            expire_some(&store, &mut rng).await;
             let want = expected(&r, &store).await;
             let data: BTreeSet<String> = store.list("data").await.unwrap().into_iter().collect();
             let doomed: BTreeSet<&String> = data.difference(&want.live).collect();
@@ -156,9 +191,15 @@ async fn gc_deletes_exactly_what_a_plain_walk_finds_unreferenced() {
             assert_eq!(left, want.live, "{at}");
             deleted += rep.data_deleted;
             retired += rep.commits_retired;
+            let tombstones = r.deleted_branches().await.unwrap();
+            assert!(tombstones.iter().all(|t| t.expires_ms > 1), "{at}");
+            kept += tombstones.len();
         }
     }
-    assert!(deleted > 100 && retired > 20, "{deleted} {retired}");
+    assert!(
+        deleted > 100 && retired > 20 && kept > 100,
+        "{deleted} {retired} {kept}"
+    );
 }
 
 /// A history of 500 commits in one line, on a store with 15 ms reads: one at

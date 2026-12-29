@@ -431,6 +431,7 @@ async fn get_head_ranges_and_preconditions() {
 #[tokio::test]
 async fn collected_commit_surfaces_as_not_found() {
     let repo = new_repo_with_branch("ephemeral").await;
+    repo.set_recovery_window(0).await.unwrap(); // gc may collect at once
     let rw = RefStore::writable(repo.clone(), "ephemeral");
     let p = Path::from("gone.txt");
     rw.put(&p, Bytes::from_static(b"temporary").into())

@@ -177,10 +177,11 @@ Only compare-and-swap takes the lock. It is safe across threads and processes on
 
 **Order matters.**
 1. **List the candidates first:** staging tokens and data objects. A candidate exists before the refs are read. If the refs read later do not reference it, it is truly dead, because tokens never come back once dropped. Anything created after the listing is not a candidate at all.
-2. **Mark from the refs:** every branch and tag, every reachable commit (the whole history is retained, with no retention policy yet), each distinct leaf for live data addresses, and the staged records of referenced tokens.
+2. **Mark from the refs:** every branch and tag, the commit of every unexpired tombstone of a deleted branch or tag or a `reset --hard` ([design 0024](0024-recovery-window.md); listed only after every ref is read), every reachable commit (the whole history is retained, with no retention policy yet), each distinct leaf for live data addresses, and the staged records of referenced tokens.
 3. **If the refs moved during marking, also mark from the new refs.** Marks only ever grow, so this is always safe, and it is incremental: commits and leaves already seen are skipped. After at most 5 rounds GC proceeds; it never gives up. (The first version restarted from scratch and gave up after 5 restarts. Under steady commits that failed in most release-mode runs.)
 
 **What is collected:**
+- **Expired tombstones** (design 0024).
 - **Data objects** that are unreferenced and older than `grace` (since upload). Each upload gets a fresh ULID address and is never deduplicated. Only two things can reference an old address again: a client that uploads, then waits longer than `grace` before `commit_changes` (`grace` must exceed that delay; default 24 h), and a **metadata-only copy** ([design 0006](0006-filesystem-operations.md)). A copy validates after it writes that its source still references the address, and checks with a `HEAD` request that the data exists when the source is a bare commit id. Design 0006 explains why that keeps GC safe.
 - **Staging tokens** that no ref references, once they have been **seen dead for at least `grace`**. The grace period counts from death, not birth: a token can be days old yet alive on an idle branch, then die in a commit while someone is still reading it. Each run records first-seen-dead times in `_ledge/gc/dead-tokens.json` (updated with compare-and-swap; a dry run reads it but does not write). Readers also tolerate a staged record that disappears between LIST and GET, which `reset` can cause too.
 

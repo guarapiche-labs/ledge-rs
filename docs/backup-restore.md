@@ -61,7 +61,13 @@ Always finish a restore by **checking it** ([Verify](#verify)).
 
 ### A branch was moved or deleted by mistake
 
-The commit is still there (nothing is collected for at least `gc.grace`), so **move the branch back**:
+Within the **recovery window** (7 days unless changed), the commit and all its data are kept, whatever garbage collection does, so **bring it back**:
+- **A deleted branch:** `ledge branch --restore run-42`.
+- **Anything else:** `ledge branch --deleted` lists deleted branches and tags, and the commits that `reset --hard` moved away from. Move the branch back with `ledge reset --hard main <commit>`, which needs `maintainer` on a protected branch.
+
+`ledge branch --recovery-window DAYS` changes the window for later deletes. To give up a deleted branch early, for example because it holds a secret, run `ledge branch --purge <id>`. The next `ledge gc --delete` then removes its data once that is older than the grace period.
+
+After the window, the commit stays usable until garbage collection deletes any of its data:
 - **Find the commit.** Look in `ledge log` on another branch or tag that contains it, the commit id in your CI logs, or the previous **version** of the ref object:
   ```sh
   aws s3api list-object-versions --bucket lake --prefix ledge/repos/sales/_ledge/refs/branches/main

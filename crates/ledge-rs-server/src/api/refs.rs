@@ -106,6 +106,47 @@ pub(crate) async fn delete_branch(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/repos/{repo}/deleted-branches",
+    tag = "branches",
+    operation_id = "deleted_branches",
+    summary = "Commits left behind by deleted branches and tags and by hard resets, still recoverable, newest first (`reader`)",
+    params(("repo" = String, Path, description = "Repository name")),
+    responses((status = 200, description = "What can be recovered: create a branch from its commit", body = Vec<crate::openapi::DeletedBranch>))
+)]
+pub(crate) async fn deleted_branches(
+    State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
+    Path(repo): Path<String>,
+) -> ApiResult<Json<Value>> {
+    need(&s, &p, &repo, Role::Reader).await?;
+    let deleted = s.catalog.get(&repo).await?.deleted_branches().await?;
+    Ok(Json(json!(deleted)))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/repos/{repo}/deleted-branches/{id}",
+    tag = "branches",
+    operation_id = "purge_deleted",
+    summary = "Stop keeping a deleted branch's commit before its recovery window ends (`maintainer`)",
+    params(("repo" = String, Path, description = "Repository name"), ("id" = String, Path, description = "Its `id` in the list")),
+    responses((status = 204, description = "Purged: the next garbage collection may delete its data"))
+)]
+pub(crate) async fn purge_deleted(
+    State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
+    Path((repo, id)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    need(&s, &p, &repo, Role::Maintainer).await?;
+    repo_as(&s, &repo, &p, None)
+        .await?
+        .purge_deleted(&id)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CreateTag {

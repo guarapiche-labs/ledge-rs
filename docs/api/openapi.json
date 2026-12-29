@@ -2191,6 +2191,132 @@
         }
       }
     },
+    "/api/v1/repos/{repo}/deleted-branches": {
+      "get": {
+        "tags": [
+          "branches"
+        ],
+        "summary": "Commits left behind by deleted branches and tags and by hard resets, still recoverable, newest first (`reader`)",
+        "operationId": "deleted_branches",
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "Repository name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What can be recovered: create a branch from its commit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DeletedBranch"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidArgument"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "502": {
+            "$ref": "#/components/responses/StorageError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ConcurrentUpdate"
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{repo}/deleted-branches/{id}": {
+      "delete": {
+        "tags": [
+          "branches"
+        ],
+        "summary": "Stop keeping a deleted branch's commit before its recovery window ends (`maintainer`)",
+        "operationId": "purge_deleted",
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "Repository name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Its `id` in the list",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Purged: the next garbage collection may delete its data"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidArgument"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "502": {
+            "$ref": "#/components/responses/StorageError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ConcurrentUpdate"
+          }
+        }
+      }
+    },
     "/api/v1/repos/{repo}/fsck": {
       "post": {
         "tags": [
@@ -2924,7 +3050,7 @@
         "tags": [
           "repositories"
         ],
-        "summary": "Replace repository settings (`admin`)",
+        "summary": "Change repository settings (`admin`)",
         "operationId": "put_settings",
         "parameters": [
           {
@@ -3841,6 +3967,55 @@
         },
         "additionalProperties": false
       },
+      "DeletedBranch": {
+        "type": "object",
+        "description": "A commit that a deleted branch, a deleted tag or a hard reset left behind.",
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "commit",
+          "time_ms",
+          "expires_ms",
+          "committer"
+        ],
+        "properties": {
+          "author": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "commit": {
+            "type": "string",
+            "description": "Create a branch from it to bring it back."
+          },
+          "committer": {
+            "type": "string"
+          },
+          "expires_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Kept at least until then."
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "description": "`delete`, `reset-hard` or `delete-tag`."
+          },
+          "name": {
+            "type": "string",
+            "description": "The branch, or the tag."
+          },
+          "time_ms": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
+      },
       "Entry": {
         "type": "object",
         "description": "An object version: where the bytes are and what they are.",
@@ -3949,7 +4124,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "`ref-corrupt`, `ref-dangling`, `commit-missing`, `commit-corrupt`,\n`commit-invalid`, `node-missing`, `node-corrupt`, `node-invalid`,\n`staged-corrupt`, `data-missing`, `data-size` or `data-checksum`."
+            "description": "`ref-corrupt`, `ref-dangling`, `commit-missing`, `commit-corrupt`,\n`commit-invalid`, `node-missing`, `node-corrupt`, `node-invalid`,\n`staged-corrupt`, `data-missing`, `data-size`, `data-checksum`\nor `tombstone-corrupt`."
           }
         },
         "additionalProperties": false
@@ -4477,7 +4652,8 @@
       "Settings": {
         "type": "object",
         "required": [
-          "protected_branches"
+          "protected_branches",
+          "recovery_window_days"
         ],
         "properties": {
           "protected_branches": {
@@ -4485,6 +4661,12 @@
             "items": {
               "type": "string"
             }
+          },
+          "recovery_window_days": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Days a deleted branch or tag, or a head left by a hard reset, stays\nrecoverable. 0: not at all.",
+            "minimum": 0
           }
         },
         "additionalProperties": false

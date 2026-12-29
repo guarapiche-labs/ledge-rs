@@ -52,6 +52,9 @@ pub enum ResetScope {
 pub struct RepoOptions {
     /// Name recorded as committer.
     pub committer: String,
+    /// The recovery window of a repository created with these options, in
+    /// days (design 0024). `None`: the default, 7. Opening ignores it.
+    pub recovery_window_days: Option<u32>,
     /// Sign every commit this handle creates (ADR 0009).
     pub signer: Option<Arc<crate::signing::SigningKey>>,
     /// Public keys whose commit signatures are trusted, besides the
@@ -83,6 +86,7 @@ impl Default for RepoOptions {
     fn default() -> Self {
         Self {
             committer: "ledge".into(),
+            recovery_window_days: None,
             signer: None,
             trusted: None,
             cache: None,

@@ -5,6 +5,7 @@ from typing import BinaryIO, Literal, Protocol, TypedDict, overload
 from ledgers._records import (
     Change,
     CommitInfo,
+    DeletedBranch,
     FsckReport,
     GcReport,
     ObjectStat,
@@ -379,6 +380,19 @@ class Repository:
         """Protected-branch patterns (they accept only merges)."""
     def set_protected_branches(self, patterns: list[str]) -> None:
         """Replace the protected-branch patterns (`*` and `?` globs)."""
+    def recovery_window(self) -> int:
+        """Days a deleted branch or tag, or a head left by a hard reset, stays
+        recoverable. 0: not at all."""
+    def set_recovery_window(self, days: int) -> None:
+        """Change how many days branches deleted from now on stay recoverable
+        (0: not at all, at most 3650)."""
+    def deleted_branches(self) -> list[DeletedBranch]:
+        """What can still be recovered, newest first: deleted branches and tags,
+        and heads left by a hard reset, each a `DeletedBranch`. Bring one back
+        with `create_branch(name, commit)`."""
+    def purge_deleted(self, id: str) -> None:
+        """Stop keeping a deleted branch (its `id` in `deleted_branches`) before
+        its window ends, so the next `gc` may delete its data."""
     @overload
     def delete(self, branch: str, path: str, *, recursive: Literal[False] = False) -> None: ...
     @overload

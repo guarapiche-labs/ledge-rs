@@ -350,6 +350,8 @@ async fn repo(store: Arc<Faults>) -> (Repository, Arc<Seen>) {
     let seen = Arc::new(Seen::default());
     let opts = RepoOptions {
         queue_observer: Some(seen.clone()),
+        // Tests here collect a deleted branch at once (design 0024).
+        recovery_window_days: Some(0),
         ..RepoOptions::default()
     };
     let r = Repository::create(store, "", "main", TreeConfig::default(), opts)

@@ -17,7 +17,7 @@ use crate::id::CommitId;
 use crate::model::Commit;
 use crate::repo::{
     AheadBehind, CopyOptions, FsckOptions, FsckReport, GcOptions, GcReport, Listing, MergeOptions,
-    ObjectOptions, Page, Repository, ResetScope, SignatureReport,
+    ObjectOptions, Page, Repository, ResetScope, SignatureReport, Tombstone,
 };
 use crate::tree::Change;
 
@@ -272,6 +272,27 @@ pub trait Repo: Send + Sync + std::fmt::Debug {
     async fn protected_branches(&self) -> Result<Vec<String>>;
     /// Replace the protected-branch patterns.
     async fn set_protected_branches(&self, patterns: Vec<String>) -> Result<()>;
+    /// Days a deleted branch or tag, or a head left by `reset --hard`, stays
+    /// recoverable (design 0024). 0: not at all.
+    async fn recovery_window(&self) -> Result<u32> {
+        Ok(0)
+    }
+    /// Change the recovery window, for what is deleted from now on.
+    async fn set_recovery_window(&self, days: u32) -> Result<()> {
+        Err(Error::invalid(
+            "recovery window (not supported by this backend)",
+            days.to_string(),
+        ))
+    }
+    /// What can still be recovered, newest first: `create_branch` from its
+    /// commit brings it back.
+    async fn deleted_branches(&self) -> Result<Vec<Tombstone>> {
+        Ok(Vec::new())
+    }
+    /// Stop keeping a deleted branch's commit before its window ends.
+    async fn purge_deleted(&self, id: &str) -> Result<()> {
+        Err(Error::NotFound(format!("deleted branch {id}")))
+    }
     /// Garbage collection.
     async fn gc(&self, opts: GcOptions) -> Result<GcReport>;
     /// Integrity check (design 0007). Read-only.
@@ -492,6 +513,18 @@ impl Repo for Repository {
     }
     async fn set_protected_branches(&self, patterns: Vec<String>) -> Result<()> {
         Repository::set_protected_branches(self, patterns).await
+    }
+    async fn recovery_window(&self) -> Result<u32> {
+        Repository::recovery_window(self).await
+    }
+    async fn set_recovery_window(&self, days: u32) -> Result<()> {
+        Repository::set_recovery_window(self, days).await
+    }
+    async fn deleted_branches(&self) -> Result<Vec<Tombstone>> {
+        Repository::deleted_branches(self).await
+    }
+    async fn purge_deleted(&self, id: &str) -> Result<()> {
+        Repository::purge_deleted(self, id).await
     }
     async fn gc(&self, opts: GcOptions) -> Result<GcReport> {
         Repository::gc(self, opts).await

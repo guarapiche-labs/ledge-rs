@@ -47,6 +47,7 @@ pub struct Catalog {
     audit_max_paths: usize,
     /// The merge queue's limits and observer for every repository (design 0019).
     merge_queue: crate::MergeQueueOptions,
+    recovery_window_days: Option<u32>,
     queue_observer: Option<Arc<dyn crate::QueueObserver>>,
     cache: RwLock<HashMap<String, Repository>>,
 }
@@ -65,6 +66,7 @@ impl Catalog {
             observer: None,
             audit_max_paths: 100,
             merge_queue: crate::MergeQueueOptions::default(),
+            recovery_window_days: None,
             queue_observer: None,
             cache: RwLock::default(),
         }
@@ -125,6 +127,14 @@ impl Catalog {
         self
     }
 
+    /// The recovery window, in days, of repositories created from now on
+    /// (design 0024). Without it, they use the default, 7.
+    #[must_use]
+    pub fn with_recovery_window(mut self, days: u32) -> Self {
+        self.recovery_window_days = Some(days);
+        self
+    }
+
     /// Merge-queue limits for every repository, and an observer for its
     /// metrics (design 0019). Limits that [`MergeQueueOptions::validate`]
     /// refuses make opening or creating a repository fail.
@@ -175,6 +185,7 @@ impl Catalog {
             trusted: self.trusted.clone(),
             cache: Some(self.nodes.clone()),
             merge_queue: self.merge_queue.clone(),
+            recovery_window_days: self.recovery_window_days,
             queue_observer: self.queue_observer.clone(),
             ..RepoOptions::default()
         }
