@@ -1,6 +1,6 @@
 # Direct reads: clients fetch data from the bucket, not through the server
 
-- **Status:** Draft, for review
+- **Status:** Accepted (questions answered 2026-12-29, see [Decisions](#decisions-gian-2026-12-29-42)); not implemented yet
 - **Date:** 2026-12-26
 - **Crates:** `ledge-rs-core` (`Store`, `location`), `ledge-rs-server` (a route, a setting, metrics), `ledge-rs-client` (transparent use), `ledge-rs-cli`, `ledge-rs-py` (options), `deploy/helm/ledge`
 - **Issue:** [#42](https://github.com/guarapiche-labs/ledge-rs/issues/42). Milestone decided in [#26](https://github.com/guarapiche-labs/ledge-rs/issues/26). Builds on design [0002](0002-service.md) ("Large objects"), [0004](0004-storage-protection.md) and [0020](0020-object-store-adapter.md)
@@ -71,7 +71,7 @@ A signed URL is a bearer token: whoever has it can read that object until it exp
 
 ### Settings and metrics
 
-- `--direct-reads` / `LEDGE_DIRECT_READS`, chart value `directReads.enabled`, **on by default** (question 2), and `directReads.ttlMinutes`.
+- `--direct-reads` / `LEDGE_DIRECT_READS`, chart value `directReads.enabled`, **on by default** (decision 2), and `directReads.ttlMinutes`.
 - `ledge_direct_read_urls_total{repo}`, and `ledge_direct_reads_unavailable_total{reason}`.
 
 ### Polars, DuckDB and other engines
@@ -104,14 +104,13 @@ A signed URL is a bearer token: whoever has it can read that object until it exp
 - **Hand out temporary bucket credentials** for a prefix (AWS STS). One request for a whole table, and engines could use them directly. But a prefix covers a whole repository's data: every branch, and every deleted file. It also differs per cloud.
 - **Leave it to embedded clients.** They read directly today, but without the server's roles and audit log.
 
-## Open questions (for review)
+## Decisions (Gian, 2026-12-29, #42)
 
-1. **May clients also read with their own bucket credentials?** The route would then return the object's plain address (`s3://bucket/…`) for clients that ask for it.
-   - For: no expiry, and the engine's own S3 reader at full speed.
-   - Against: ledge neither controls nor records those reads, and a user with bucket access can read everything in the repository, whatever ledge says. It relaxes design 0004's rule that only ledge's identity touches the storage.
-   - **Proposed:** yes, as a separate setting that is **off** by default.
-2. **On by default?** Proposed: yes, since direct reads are the expected way to read, and clients fall back by themselves.
-3. **15 minutes** as the default lifetime?
+1. **Clients may also read with their own bucket credentials,** as a separate setting that is **off** by default. The route then returns the object's plain address (`s3://bucket/…`) for clients that ask for it.
+   - It gives no expiry, and the engine's own S3 reader at full speed.
+   - ledge neither controls nor records those reads, and a user with bucket access can read everything in the repository, whatever ledge says. It relaxes design 0004's rule that only ledge's identity touches the storage, so the setting's documentation must say so.
+2. **Signed links are on by default,** since direct reads are the expected way to read, and clients fall back by themselves.
+3. **A link lasts 15 minutes by default.**
 
 ## Sources
 
