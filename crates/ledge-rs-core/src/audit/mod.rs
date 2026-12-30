@@ -13,9 +13,13 @@
 //!   `_ledge/audit/<yyyy-mm-dd>/<replica>/<seq>.jsonl`, each sealed with a
 //!   keyed BLAKE3 MAC bound to its storage key and chained to the previous
 //!   batch of that replica;
+//! - a per-replica MAC-sealed stream head at `_ledge/audit-heads/<replica>.json`,
+//!   written with a plain put by that replica alone so tail truncation is
+//!   detected without cross-replica contention (#191);
 //! - a MAC-sealed replica-stream manifest at `_ledge/audit/streams.json`,
-//!   updated by compare-and-swap so deleting an entire `<replica>/` prefix or
-//!   truncating a replica's tail is detected by [`verify_audit_log`].
+//!   updated once per replica by compare-and-swap to register it so deleting
+//!   an entire `<replica>/` prefix or its head file is detected by
+//!   [`verify_audit_log`].
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -46,6 +50,7 @@ pub const MIN_AUDIT_SECRET_LEN: usize = 32;
 pub const MAX_BATCH_EVENTS: usize = 1_000;
 
 pub(super) const AUDIT_PREFIX: &str = "_ledge/audit";
+pub(super) const HEADS_PREFIX: &str = "_ledge/audit-heads";
 pub(super) const MANIFEST_KEY: &str = "_ledge/audit/streams.json";
 pub(super) const KEY_CONTEXT: &str = "ledge audit integrity v1";
 pub(super) const CAS_ATTEMPTS: usize = 16;

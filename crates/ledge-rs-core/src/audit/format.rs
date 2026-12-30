@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use super::HEADS_PREFIX;
+
 /// Trailing seal line of each `_ledge/audit/<day>/<replica>/<seq>.jsonl` batch.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct BatchSeal {
@@ -38,6 +40,36 @@ pub struct StreamHead {
     pub head_hash: String,
     /// Unix milliseconds when this head was recorded.
     pub updated_ms: i64,
+}
+
+/// MAC-sealed per-replica stream head (`_ledge/audit-heads/<replica>.json`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct HeadFile {
+    #[serde(flatten)]
+    pub(super) head: StreamHead,
+    /// Keyed BLAKE3 MAC bound to `_ledge/audit-heads/<replica>.json`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) mac: Option<String>,
+}
+
+impl HeadFile {
+    pub(super) fn canonical_body(&self) -> Vec<u8> {
+        serde_json::to_vec(&self.head).expect("StreamHead is serializable")
+    }
+}
+
+pub(super) fn head_file_key(replica: &str) -> String {
+    format!("{HEADS_PREFIX}/{replica}.json")
+}
+
+pub(super) fn parse_head_key(key: &str) -> Option<&str> {
+    let rest = key.strip_prefix("_ledge/audit-heads/")?;
+    let replica = rest.strip_suffix(".json")?;
+    (!replica.is_empty() && !replica.contains('/')).then_some(replica)
+}
+
+pub(super) fn is_registration(head: &StreamHead) -> bool {
+    head.head_seq == 0 && head.head_key.starts_with("_ledge/audit-heads/")
 }
 
 /// MAC-sealed manifest of all replica audit streams (`_ledge/audit/streams.json`).

@@ -197,13 +197,16 @@ async fn a_tampered_manifest_is_never_overwritten() {
     w.flush().await.unwrap();
     let (good, _) = store.get(MANIFEST).await.unwrap().unwrap();
 
+    // A second, unregistered replica must refuse to overwrite a tampered manifest.
+    let w2 = AuditWriter::new(store.clone(), key(), Some("pod-b".into()));
+
     // Not JSON.
     store
         .put(MANIFEST, Bytes::from_static(b"not json"))
         .await
         .unwrap();
-    w.push_line(line(2));
-    let e = w.flush().await.unwrap_err();
+    w2.push_line(line(2));
+    let e = w2.flush().await.unwrap_err();
     assert!(
         matches!(&e, Error::Corrupt { reason, .. } if reason.contains("invalid JSON")),
         "{e}"
@@ -214,13 +217,13 @@ async fn a_tampered_manifest_is_never_overwritten() {
         "left as found"
     );
 
-    // Valid JSON with a forged head and a MAC that doesn't match.
+    // Valid JSON with a forged registration and a MAC that doesn't match.
     let forged = String::from_utf8(good.to_vec())
         .unwrap()
-        .replace(r#""head_seq":1"#, r#""head_seq":9"#);
+        .replace(r#""head_seq":0"#, r#""head_seq":9"#);
     store.put(MANIFEST, Bytes::from(forged)).await.unwrap();
-    w.push_line(line(3));
-    let e = w.flush().await.unwrap_err();
+    w2.push_line(line(3));
+    let e = w2.flush().await.unwrap_err();
     assert!(
         matches!(&e, Error::Corrupt { reason, .. } if reason.contains("invalid MAC")),
         "{e}"
@@ -228,7 +231,7 @@ async fn a_tampered_manifest_is_never_overwritten() {
 }
 
 #[tokio::test]
-async fn a_batch_is_never_overwritten_and_the_head_only_moves_forward() {
+async fn a_batch_is_never_overwritten_and_an_existing_entry_is_kept() {
     // Two writers on one replica id (a misconfiguration; the server's ids
     // are `<hostname>-<ulid>`).
     let store = Store::new(Arc::new(InMemory::new()), "");
@@ -238,6 +241,26 @@ async fn a_batch_is_never_overwritten_and_the_head_only_moves_forward() {
         a.push_line(line(i));
         written.extend(a.flush().await.unwrap());
     }
+    // Simulate a legacy v0.1 manifest entry pointing at batch 3.
+    let (raw, _) = store.get(MANIFEST).await.unwrap().unwrap();
+    let mut m: ledge_rs_core::audit::StreamManifest = serde_json::from_slice(&raw).unwrap();
+    m.streams.insert(
+        "same".into(),
+        ledge_rs_core::audit::StreamHead {
+            head_seq: 3,
+            head_key: written[2].clone(),
+            head_hash: "legacy-hash".into(),
+            updated_ms: 123,
+        },
+    );
+    m.mac = None;
+    let body = serde_json::to_vec(&m).unwrap();
+    m.mac = Some(key().seal(MANIFEST, &body));
+    store
+        .put(MANIFEST, Bytes::from(serde_json::to_vec(&m).unwrap()))
+        .await
+        .unwrap();
+
     let b = AuditWriter::new(store.clone(), key(), Some("same".into()));
     b.push_line(line(9));
     let e = b.flush().await.unwrap_err();
@@ -246,14 +269,40 @@ async fn a_batch_is_never_overwritten_and_the_head_only_moves_forward() {
         "{e}"
     );
     assert_eq!(b.pending_len(), 1);
-    // With that key free (as on another day), b's batch lands, but the
-    // manifest keeps a's newer head.
+    // With that key free (as on another day), b's batch lands, but registration
+    // leaves the existing legacy manifest entry untouched.
     store.delete(&written[0]).await.unwrap();
     assert_eq!(b.flush().await.unwrap(), vec![written[0].clone()]);
     let (m, _) = store.get(MANIFEST).await.unwrap().unwrap();
     let m: serde_json::Value = serde_json::from_slice(&m).unwrap();
     assert_eq!(m["streams"]["same"]["head_seq"], 3);
     assert_eq!(m["streams"]["same"]["head_key"], written[2].as_str());
+}
+
+/// #362 + #191: a failed W1 head-file put keeps the batch stored, does not
+/// register (W2) until W1 succeeds, and writes no event twice.
+#[tokio::test]
+async fn a_failed_head_file_write_defers_registration_and_writes_no_event_twice() {
+    let (flaky, store, w) = writer();
+    w.push_line(line(1));
+    flaky.fail_next("_ledge/audit-heads/", Fail::Unapplied);
+    assert!(matches!(w.flush().await, Err(Error::Store(_))));
+    assert_eq!(w.pending_len(), 0, "the batch is stored");
+    assert!(
+        store.get(MANIFEST).await.unwrap().is_none(),
+        "W2 must not run before W1 succeeds"
+    );
+    // An idle flush finishes W1 and W2.
+    assert_eq!(w.flush().await.unwrap(), Vec::<String>::new());
+    let rep = verify_audit_log(&store, &key()).await.unwrap();
+    assert!(rep.is_clean(), "{:?}", rep.problems);
+    assert!(rep.notices.is_empty(), "{:?}", rep.notices);
+    w.push_line(line(2));
+    w.flush().await.unwrap();
+    assert_eq!(times(&store).await, vec![1, 2]);
+    let rep = verify_audit_log(&store, &key()).await.unwrap();
+    assert!(rep.is_clean(), "{:?}", rep.problems);
+    assert_eq!((rep.batches, rep.events), (2, 2));
 }
 
 /// #362: a stored batch stays stored when only the manifest update fails;

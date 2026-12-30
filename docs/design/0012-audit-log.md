@@ -1,6 +1,6 @@
 # Audit log: who moved which ref, and what else changed
 
-- **Status:** Accepted by Gian on 2026-12-20, with the answers under *Decisions* below. A further change (per-replica stream heads, #191) is accepted (PR #380) and not implemented yet; its section says so. **Implemented:** ref, request and admin events, stdout `ledge::audit` sink (#177), MAC-chained `_ledge/audit/` storage sink, `_ledge/audit/streams.json` replica manifest, `GET /api/v1/audit`, `ledge audit log` and `ledge audit verify` (#153).
+- **Status:** Accepted by Gian on 2026-12-20, with the answers under *Decisions* below. A further change (per-replica stream heads, #191) is accepted (PR #380) and **implemented**. **Implemented:** ref, request and admin events, stdout `ledge::audit` sink (#177), MAC-chained `_ledge/audit/` storage sink, per-replica `_ledge/audit-heads/<replica>.json` stream heads and create-only registration in `_ledge/audit/streams.json` (#191), `GET /api/v1/audit`, `ledge audit log` and `ledge audit verify` (#153).
 - **Date:** 2026-12-19
 - **Crates:** `ledge-rs-core` (a ref-update hook), `ledge-rs-server` (events, sinks, API), `ledge-rs-cli` (`ledge audit`), Helm chart
 
@@ -50,7 +50,7 @@ Both sinks are on by default, and both ship in **v0.1** (#31 and #153; decided 2
 
 ### Next: per-replica stream heads (#191, AR-16)
 
-> **Status of this section:** accepted (PR #380), not implemented yet. Everything above describes `main`.
+> **Status of this section:** implemented (#191).
 
 **Problem.** Every batch updates `_ledge/audit/streams.json` with compare-and-swap (`record_stream_head`). At the default 5 s window, that is 0.2 writes per second per replica, and contention is negligible. With `audit.storage.sync=true`, every request writes a batch, so every replica races on that one object for every request. Each lost race re-reads, re-verifies the MAC and retries, and after 16 losses the flush fails. Ten replicas at a few hundred requests per second each make the manifest the bottleneck of the whole service.
 

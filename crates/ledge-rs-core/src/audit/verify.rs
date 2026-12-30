@@ -1,22 +1,27 @@
 //! Verifying the audit log: every batch's seal, every chain, every replica's stream.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::Result;
 use crate::store::Store;
 
-use super::format::{BatchSeal, StreamManifest, parse_batch_key, split_events_and_seal};
+use super::format::{
+    BatchSeal, HeadFile, StreamHead, StreamManifest, head_file_key, is_registration,
+    parse_batch_key, parse_head_key, split_events_and_seal,
+};
 use super::key::AuditKey;
-use super::{AUDIT_PREFIX, AUDIT_SCHEMA, MANIFEST_KEY};
+use super::{AUDIT_PREFIX, AUDIT_SCHEMA, HEADS_PREFIX, MANIFEST_KEY};
 
-/// One integrity problem found in `_ledge/audit/`.
+/// One integrity problem (or notice) found in `_ledge/audit/` or `_ledge/audit-heads/`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditProblem {
     /// Machine-readable problem slug (e.g. `batch-mac-invalid`, `sequence-gap`,
-    /// `chain-broken`, `stream-deleted`, `stream-truncated`, `manifest-missing`).
+    /// `chain-broken`, `stream-deleted`, `stream-truncated`, `manifest-missing`,
+    /// `stream-head-missing`, `stream-head-mac-invalid`, `stream-unregistered`).
     pub kind: String,
     /// Relative storage key affected.
     pub key: String,
@@ -45,6 +50,9 @@ pub struct AuditVerifyReport {
     pub events: u64,
     /// Integrity problems detected (empty when clean).
     pub problems: Vec<AuditProblem>,
+    /// Non-fatal notices (e.g. `stream-unregistered`). Does not affect [`Self::is_clean`].
+    #[serde(default)]
+    pub notices: Vec<AuditProblem>,
 }
 
 impl AuditVerifyReport {
@@ -63,44 +71,150 @@ pub(super) struct ParsedBatch {
     object_hash: String,
 }
 
-/// Verify every audit batch and `_ledge/audit/streams.json` under `store`.
+struct Snapshot {
+    manifest: Option<Bytes>,
+    heads: BTreeMap<String, Bytes>,
+    batch_keys: Vec<String>,
+}
+
+/// Strict read order (design 0012, #191): V1 GET `streams.json`, V2 LIST and
+/// GET `_ledge/audit-heads/`, V3 LIST `_ledge/audit/`.
+///
+/// The reverse of the writer's order (W0 batch -> W1 head -> W2 registration),
+/// so a live replica cannot trigger a false alarm.
+async fn read_snapshot(store: &Store) -> Result<Snapshot> {
+    let manifest = store.get(MANIFEST_KEY).await?.map(|(bytes, _)| bytes);
+    let mut head_keys = store.list(HEADS_PREFIX).await?;
+    head_keys.sort();
+    let mut heads = BTreeMap::new();
+    for hk in head_keys {
+        if let Some((bytes, _)) = store.get(&hk).await? {
+            heads.insert(hk, bytes);
+        }
+    }
+    let mut batch_keys = store.list(AUDIT_PREFIX).await?;
+    batch_keys.sort();
+    Ok(Snapshot {
+        manifest,
+        heads,
+        batch_keys,
+    })
+}
+
+/// Verify every audit batch, per-replica head file under `_ledge/audit-heads/`,
+/// and `_ledge/audit/streams.json` under `store`.
 ///
 /// Detects modified event lines, forged or unsealed batches, moved batches,
 /// sequence gaps within a replica stream, broken `prev` hash links, truncated
-/// stream tails, and deleted `<replica>/` prefixes.
+/// stream tails, missing or forged head files, and deleted `<replica>/`
+/// prefixes. Streams not yet registered in `streams.json` are reported in
+/// [`AuditVerifyReport::notices`] rather than `problems`.
 ///
 /// # Errors
 /// Returns an error only if storage I/O itself fails; corruption and tampering
 /// are recorded in [`AuditVerifyReport::problems`].
 pub async fn verify_audit_log(store: &Store, key: &AuditKey) -> Result<AuditVerifyReport> {
     let mut report = AuditVerifyReport::default();
-    // The manifest first, then the batches. A writer stores a batch before
-    // it records its head, so every head read here has its batch in the
-    // listing, even while replicas write. The other way round, a flush in
-    // between looked like a truncated or deleted stream (#383).
-    let mut manifest = store.get(MANIFEST_KEY).await?;
-    let mut keys = store.list(AUDIT_PREFIX).await?;
-    if manifest.is_none() && !keys.is_empty() {
-        // Maybe the lake's first flush landed in between: look once more.
-        manifest = store.get(MANIFEST_KEY).await?;
-        keys = store.list(AUDIT_PREFIX).await?;
+    let mut snap = read_snapshot(store).await?;
+    let has_batches = snap.batch_keys.iter().any(|k| k != MANIFEST_KEY);
+    if snap.manifest.is_none() && (!snap.heads.is_empty() || has_batches) {
+        // Maybe the lake's first flush landed in between: re-run V1 -> V2 -> V3 once.
+        snap = read_snapshot(store).await?;
     }
-    keys.sort();
 
     let manifest = check_manifest(
-        manifest.as_ref().map(|(bytes, _)| bytes.as_ref()),
+        snap.manifest.as_deref(),
         key,
-        &keys,
+        !snap.heads.is_empty() || snap.batch_keys.iter().any(|k| k != MANIFEST_KEY),
         &mut report.problems,
     );
-    let mut by_replica: BTreeMap<String, Vec<(u64, String)>> = BTreeMap::new();
 
-    for k in &keys {
+    let mut valid_heads: BTreeMap<String, StreamHead> = BTreeMap::new();
+    let mut observed_heads: BTreeSet<String> = BTreeSet::new();
+    collect_heads(
+        &snap.heads,
+        key,
+        &mut valid_heads,
+        &mut observed_heads,
+        &mut report.problems,
+    );
+    let mut by_replica = group_batches(&snap.batch_keys, &mut report.problems);
+
+    for (replica, items) in &mut by_replica {
+        report.streams += 1;
+        items.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        let (last_good, seq_hashes) =
+            verify_replica_stream(store, key, replica, items, &mut report).await?;
+        verify_stream_heads(
+            replica,
+            manifest.as_ref().and_then(|m| m.streams.get(replica)),
+            valid_heads.get(replica),
+            last_good.as_ref(),
+            &seq_hashes,
+            &mut report.problems,
+        );
+    }
+
+    check_manifest_entries(
+        manifest.as_ref(),
+        &snap.heads,
+        &by_replica,
+        &valid_heads,
+        &mut report.problems,
+    );
+    if let Some(m) = &manifest {
+        report_unregistered(
+            store,
+            key,
+            m,
+            &snap.heads,
+            &by_replica,
+            observed_heads,
+            &mut report.notices,
+        )
+        .await?;
+    }
+
+    Ok(report)
+}
+
+fn collect_heads(
+    heads: &BTreeMap<String, Bytes>,
+    key: &AuditKey,
+    valid_heads: &mut BTreeMap<String, StreamHead>,
+    observed_heads: &mut BTreeSet<String>,
+    problems: &mut Vec<AuditProblem>,
+) {
+    for (hk, bytes) in heads {
+        let Some(replica) = parse_head_key(hk) else {
+            problems.push(AuditProblem::new(
+                "unexpected-object",
+                hk.clone(),
+                "unexpected object path under _ledge/audit-heads/",
+            ));
+            continue;
+        };
+        match check_head_file(hk, bytes, key) {
+            Ok(head) => {
+                observed_heads.insert(replica.to_owned());
+                valid_heads.insert(replica.to_owned(), head);
+            }
+            Err(problem) => problems.push(problem),
+        }
+    }
+}
+
+fn group_batches(
+    batch_keys: &[String],
+    problems: &mut Vec<AuditProblem>,
+) -> BTreeMap<String, Vec<(u64, String)>> {
+    let mut by_replica: BTreeMap<String, Vec<(u64, String)>> = BTreeMap::new();
+    for k in batch_keys {
         if k == MANIFEST_KEY {
             continue;
         }
         let Some((_, replica, seq)) = parse_batch_key(k) else {
-            report.problems.push(AuditProblem::new(
+            problems.push(AuditProblem::new(
                 "unexpected-object",
                 k.clone(),
                 "unexpected object path under _ledge/audit/",
@@ -112,31 +226,151 @@ pub async fn verify_audit_log(store: &Store, key: &AuditKey) -> Result<AuditVeri
             .or_default()
             .push((seq, k.clone()));
     }
+    by_replica
+}
 
-    for (replica, mut items) in by_replica {
-        report.streams += 1;
-        items.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-        verify_replica_stream(store, key, &replica, &items, manifest.as_ref(), &mut report).await?;
+fn verify_stream_heads(
+    replica: &str,
+    manifest_entry: Option<&StreamHead>,
+    head_file_entry: Option<&StreamHead>,
+    last_good: Option<&(u64, String)>,
+    seq_hashes: &BTreeMap<u64, String>,
+    problems: &mut Vec<AuditProblem>,
+) {
+    if let Some(entry) = manifest_entry {
+        if is_registration(entry) {
+            if let Some(head) = head_file_entry {
+                check_head_against_batches(replica, head, last_good, seq_hashes, problems);
+            }
+        } else {
+            // Legacy v0.1 entry with head_seq > 0.
+            check_head_against_batches(replica, entry, last_good, seq_hashes, problems);
+            if let Some(head) = head_file_entry {
+                check_head_against_batches(replica, head, last_good, seq_hashes, problems);
+            }
+        }
+    } else if let Some(head) = head_file_entry {
+        // Unregistered stream: still check truncation against its head file.
+        check_head_against_batches(replica, head, last_good, seq_hashes, problems);
     }
+}
 
-    if let Some(m) = &manifest {
-        for (replica, head) in &m.streams {
-            let present = keys
-                .iter()
-                .any(|k| parse_batch_key(k).is_some_and(|(_, r, _)| r == replica.as_str()));
-            if !present {
-                report.problems.push(AuditProblem::new(
+fn check_manifest_entries(
+    manifest: Option<&StreamManifest>,
+    heads: &BTreeMap<String, Bytes>,
+    by_replica: &BTreeMap<String, Vec<(u64, String)>>,
+    valid_heads: &BTreeMap<String, StreamHead>,
+    problems: &mut Vec<AuditProblem>,
+) {
+    if let Some(m) = manifest {
+        for (replica, entry) in &m.streams {
+            let present = by_replica.contains_key(replica);
+            if is_registration(entry) {
+                if !present {
+                    problems.push(AuditProblem::new(
+                        "stream-deleted",
+                        entry.head_key.clone(),
+                        format!(
+                            "replica stream {replica} (registered at {}) is missing from storage",
+                            entry.head_key
+                        ),
+                    ));
+                } else if !heads.contains_key(&entry.head_key) {
+                    problems.push(AuditProblem::new(
+                        "stream-head-missing",
+                        entry.head_key.clone(),
+                        format!(
+                            "replica stream {replica} is registered, but {} is missing",
+                            entry.head_key
+                        ),
+                    ));
+                }
+            } else if !present {
+                problems.push(AuditProblem::new(
                     "stream-deleted",
-                    head.head_key.clone(),
+                    entry.head_key.clone(),
                     format!(
                         "replica stream {replica} (expected up to seq {}) is missing from storage",
-                        head.head_seq
+                        entry.head_seq
                     ),
                 ));
             }
         }
     }
-    Ok(report)
+
+    // An unregistered head file with no batches at all cannot come from a live
+    // replica because W0 < W1 < V2 < V3.
+    for (replica, head) in valid_heads {
+        let in_manifest = manifest.is_some_and(|m| m.streams.contains_key(replica));
+        if !in_manifest && !by_replica.contains_key(replica) {
+            problems.push(AuditProblem::new(
+                "stream-truncated",
+                head_file_key(replica),
+                format!(
+                    "replica {replica} has head seq {} but no batches in storage",
+                    head.head_seq
+                ),
+            ));
+        }
+    }
+}
+
+/// Unregistered streams are a notice, never a failure (design 0012, #191).
+/// Re-read `streams.json` once before reporting to clear most W1/W2 races;
+/// never use the re-read manifest for `stream-deleted` or `stream-head-missing`.
+async fn report_unregistered(
+    store: &Store,
+    key: &AuditKey,
+    manifest: &StreamManifest,
+    heads: &BTreeMap<String, Bytes>,
+    by_replica: &BTreeMap<String, Vec<(u64, String)>>,
+    observed_heads: BTreeSet<String>,
+    notices: &mut Vec<AuditProblem>,
+) -> Result<()> {
+    let mut observed: BTreeSet<String> = by_replica.keys().cloned().collect();
+    observed.extend(observed_heads);
+    let unregistered: Vec<String> = observed
+        .into_iter()
+        .filter(|r| !manifest.streams.contains_key(r))
+        .collect();
+    if unregistered.is_empty() {
+        return Ok(());
+    }
+    let reread = store
+        .get(MANIFEST_KEY)
+        .await?
+        .and_then(|(bytes, _)| parse_verified_manifest(&bytes, key));
+    for replica in unregistered {
+        if reread
+            .as_ref()
+            .is_some_and(|rm| rm.streams.contains_key(&replica))
+        {
+            continue;
+        }
+        let hk = head_file_key(&replica);
+        let notice_key = if heads.contains_key(&hk) {
+            hk
+        } else {
+            by_replica[&replica][0].1.clone()
+        };
+        notices.push(AuditProblem::new(
+            "stream-unregistered",
+            notice_key,
+            format!("replica stream {replica} is not registered in {MANIFEST_KEY}"),
+        ));
+    }
+    Ok(())
+}
+
+fn parse_verified_manifest(bytes: &[u8], key: &AuditKey) -> Option<StreamManifest> {
+    let m: StreamManifest = serde_json::from_slice(bytes).ok()?;
+    if m.v != AUDIT_SCHEMA {
+        return None;
+    }
+    if !key.verify(MANIFEST_KEY, &m.canonical_body(), m.mac.as_deref()) {
+        return None;
+    }
+    Some(m)
 }
 
 /// The manifest, if `bytes` hold one that can be trusted; what is wrong with
@@ -144,12 +378,11 @@ pub async fn verify_audit_log(store: &Store, key: &AuditKey) -> Result<AuditVeri
 fn check_manifest(
     bytes: Option<&[u8]>,
     key: &AuditKey,
-    keys: &[String],
+    has_streams: bool,
     problems: &mut Vec<AuditProblem>,
 ) -> Option<StreamManifest> {
-    let has_batches = keys.iter().any(|k| k != MANIFEST_KEY);
     let Some(bytes) = bytes else {
-        if has_batches {
+        if has_streams {
             problems.push(AuditProblem::new(
                 "manifest-missing",
                 MANIFEST_KEY,
@@ -185,17 +418,84 @@ fn check_manifest(
     Some(m)
 }
 
+fn check_head_file(
+    head_key: &str,
+    bytes: &[u8],
+    key: &AuditKey,
+) -> Result<StreamHead, AuditProblem> {
+    let Ok(hf) = serde_json::from_slice::<HeadFile>(bytes) else {
+        return Err(AuditProblem::new(
+            "stream-head-mac-invalid",
+            head_key,
+            "head file is not valid JSON",
+        ));
+    };
+    if !key.verify(head_key, &hf.canonical_body(), hf.mac.as_deref()) {
+        return Err(AuditProblem::new(
+            "stream-head-mac-invalid",
+            head_key,
+            "head file MAC is missing or invalid",
+        ));
+    }
+    Ok(hf.head)
+}
+
+fn check_head_against_batches(
+    replica: &str,
+    head: &StreamHead,
+    last_good: Option<&(u64, String)>,
+    seq_hashes: &BTreeMap<u64, String>,
+    problems: &mut Vec<AuditProblem>,
+) {
+    match last_good {
+        Some((max_seq, _)) if *max_seq < head.head_seq => {
+            problems.push(AuditProblem::new(
+                "stream-truncated",
+                head.head_key.clone(),
+                format!(
+                    "replica {replica} ends at seq {max_seq}, head expects seq {}",
+                    head.head_seq
+                ),
+            ));
+        }
+        Some(_) => {
+            if let Some(hash) = seq_hashes.get(&head.head_seq)
+                && hash != &head.head_hash
+            {
+                problems.push(AuditProblem::new(
+                    "stream-truncated",
+                    head.head_key.clone(),
+                    format!(
+                        "replica {replica} head hash at seq {} does not match recorded head",
+                        head.head_seq
+                    ),
+                ));
+            }
+        }
+        None => {
+            problems.push(AuditProblem::new(
+                "stream-truncated",
+                head.head_key.clone(),
+                format!(
+                    "replica {replica} has no valid head batch (head expects seq {})",
+                    head.head_seq
+                ),
+            ));
+        }
+    }
+}
+
 pub(super) async fn verify_replica_stream(
     store: &Store,
     key: &AuditKey,
     replica: &str,
     items: &[(u64, String)],
-    manifest: Option<&StreamManifest>,
     report: &mut AuditVerifyReport,
-) -> Result<()> {
+) -> Result<(Option<(u64, String)>, BTreeMap<u64, String>)> {
     let mut expected_seq = 1u64;
     let mut prev_hash: Option<String> = None;
     let mut last_good: Option<(u64, String)> = None;
+    let mut seq_hashes: BTreeMap<u64, String> = BTreeMap::new();
 
     for (seq, batch_key) in items {
         let Some((bytes, _)) = store.get(batch_key).await? else {
@@ -230,6 +530,7 @@ pub(super) async fn verify_replica_stream(
                     ),
                 ));
             }
+            seq_hashes.insert(parsed.seq, parsed.object_hash.clone());
             prev_hash = Some(parsed.object_hash.clone());
             last_good = Some((parsed.seq, parsed.object_hash));
         } else {
@@ -237,39 +538,7 @@ pub(super) async fn verify_replica_stream(
         }
     }
 
-    if let Some(head) = manifest.and_then(|m| m.streams.get(replica)) {
-        match last_good {
-            Some((max_seq, _)) if max_seq < head.head_seq => {
-                report.problems.push(AuditProblem::new(
-                    "stream-truncated",
-                    head.head_key.clone(),
-                    format!(
-                        "replica {replica} ends at seq {max_seq}, manifest expects seq {}",
-                        head.head_seq
-                    ),
-                ));
-            }
-            Some((max_seq, ref hash)) if max_seq == head.head_seq && hash != &head.head_hash => {
-                report.problems.push(AuditProblem::new(
-                    "stream-truncated",
-                    head.head_key.clone(),
-                    format!("replica {replica} head hash at seq {max_seq} does not match manifest"),
-                ));
-            }
-            None => {
-                report.problems.push(AuditProblem::new(
-                    "stream-truncated",
-                    head.head_key.clone(),
-                    format!(
-                        "replica {replica} has no valid head batch (manifest expects seq {})",
-                        head.head_seq
-                    ),
-                ));
-            }
-            _ => {}
-        }
-    }
-    Ok(())
+    Ok((last_good, seq_hashes))
 }
 
 pub(super) fn check_batch_bytes(
@@ -513,12 +782,34 @@ mod tests {
             .await
             .unwrap();
         check("manifest-corrupt").await;
-        // A forged head (say, to hide a truncation) fails the manifest's MAC.
-        let forged = text.replacen("\"head_seq\":2", "\"head_seq\":1", 1);
+        // A forged registration entry fails the manifest's MAC.
+        let forged = text.replacen("\"head_seq\":0", "\"head_seq\":1", 1);
         assert_ne!(forged, text, "{text}");
         store.put(MANIFEST_KEY, Bytes::from(forged)).await.unwrap();
         check("manifest-mac-invalid").await;
         store.put(MANIFEST_KEY, manifest).await.unwrap();
+
+        // Head file problems (#191): missing, invalid JSON, forged MAC, and
+        // forged unregistered head file.
+        let hk = head_file_key("pod-a");
+        let (head_bytes, _) = store.get(&hk).await.unwrap().unwrap();
+        store.delete(&hk).await.unwrap();
+        check("stream-head-missing").await;
+        store
+            .put(&hk, Bytes::from_static(b"{not json"))
+            .await
+            .unwrap();
+        check("stream-head-mac-invalid").await;
+        let head_text = String::from_utf8(head_bytes.to_vec()).unwrap();
+        let forged_head = head_text.replacen("\"head_seq\":2", "\"head_seq\":1", 1);
+        assert_ne!(forged_head, head_text, "{head_text}");
+        store.put(&hk, Bytes::from(forged_head)).await.unwrap();
+        check("stream-head-mac-invalid").await;
+        store.put(&hk, head_bytes.clone()).await.unwrap();
+        let rogue_hk = head_file_key("pod-rogue");
+        store.put(&rogue_hk, head_bytes).await.unwrap();
+        check("stream-head-mac-invalid").await;
+        store.delete(&rogue_hk).await.unwrap();
 
         store
             .put(
