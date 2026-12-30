@@ -12,6 +12,7 @@ use pyo3::types::{PyDict, PyList};
 
 struct RecordConstructors {
     object_stat: Py<PyAny>,
+    list_entry: Py<PyAny>,
     change: Py<PyAny>,
     commit_info: Py<PyAny>,
     gc_report: Py<PyAny>,
@@ -31,6 +32,7 @@ fn constructors(py: Python<'_>) -> PyResult<&'static RecordConstructors> {
         };
         Ok(RecordConstructors {
             object_stat: get("ObjectStat")?,
+            list_entry: get("ListEntry")?,
             change: get("Change")?,
             commit_info: get("CommitInfo")?,
             gc_report: get("GcReport")?,
@@ -56,6 +58,28 @@ pub(crate) fn object_stat<'py>(
     d.set_item("metadata", e.metadata)?;
     d.set_item("address", e.address)?;
     constructors(py)?.object_stat.bind(py).call1((d,))
+}
+
+pub(crate) fn list_entry<'py>(
+    py: Python<'py>,
+    path: &str,
+    entry: Option<core::Entry>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let d = PyDict::new(py);
+    d.set_item("path", path)?;
+    match entry {
+        Some(e) => {
+            d.set_item("type", "file")?;
+            d.set_item("size", e.size)?;
+            d.set_item("checksum", e.checksum)?;
+            d.set_item("content_type", e.content_type)?;
+            d.set_item("mtime_ms", e.mtime_ms)?;
+            d.set_item("metadata", e.metadata)?;
+            d.set_item("address", e.address)?;
+        }
+        None => d.set_item("type", "directory")?,
+    }
+    constructors(py)?.list_entry.bind(py).call1((d,))
 }
 
 pub(crate) fn change(py: Python<'_>, c: core::Change) -> PyResult<Bound<'_, PyAny>> {

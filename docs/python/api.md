@@ -77,10 +77,12 @@ Every error is a `LedgeError`. Some are also the matching standard exception, so
     options: {heading_level: 3, show_root_heading: true}
 ::: ledgers.PermissionDeniedError
     options: {heading_level: 3, show_root_heading: true}
+::: ledgers.CommitCollectedError
+    options: {heading_level: 3, show_root_heading: true}
 
 ## Return types
 
-Metadata methods return shallowly immutable `dict` subclasses with typed attributes (so `pandas.DataFrame(...)`, `polars.DataFrame(...)`, `json.dumps(...)`, `pickle`, and `rec["field"]` all work alongside `rec.field`). `list(..., detail=True)` returns plain dicts typed as `ListEntry`.
+Metadata methods return shallowly immutable `dict` subclasses with typed attributes (so `pandas.DataFrame(...)`, `polars.DataFrame(...)`, `json.dumps(...)`, `pickle`, and `rec["field"]` all work alongside `rec.field`).
 
 ::: ledgers.CommitInfo
     options: {heading_level: 3, show_root_heading: true}
@@ -88,7 +90,7 @@ Metadata methods return shallowly immutable `dict` subclasses with typed attribu
     options: {heading_level: 3, show_root_heading: true}
 ::: ledgers.Change
     options: {heading_level: 3, show_root_heading: true}
-::: ledgers._ledgers.ListEntry
+::: ledgers.ListEntry
     options: {heading_level: 3, show_root_heading: true}
 ::: ledgers.FsckReport
     options: {heading_level: 3, show_root_heading: true}
