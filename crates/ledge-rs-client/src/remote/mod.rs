@@ -8,6 +8,7 @@ use crate::client::Client;
 use crate::http::{problem, transport};
 use crate::wire::{change_from, commit_from};
 
+mod direct;
 mod repo;
 
 /// How often a streaming read retries when the object changes between its

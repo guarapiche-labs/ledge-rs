@@ -12,6 +12,7 @@ use ledge_rs_core::{
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
+use super::direct::{DirectOutcome, range_spec};
 use super::{
     READ_ATTEMPTS, RemoteRepository, byte_stream, etag_is, page_query, with_object_headers,
 };
@@ -174,6 +175,11 @@ impl Repo for RemoteRepository {
     }
 
     async fn get(&self, reference: &str, path: &str) -> Result<Option<Bytes>> {
+        if self.direct_active()
+            && let DirectOutcome::Done(res) = self.direct_get(reference, path).await?
+        {
+            return Ok(res);
+        }
         match self.object_get(reference, path, &[]).await? {
             Some(resp) => resp.bytes().await.map(Some).map_err(|e| transport(&e)),
             None => Ok(None),
@@ -191,6 +197,12 @@ impl Repo for RemoteRepository {
             let Some(entry) = self.stat(reference, path).await? else {
                 return Ok(None);
             };
+            if self.direct_active()
+                && let DirectOutcome::Done(res) =
+                    self.direct_read_stream(reference, path, &entry).await?
+            {
+                return Ok(res.map(|s| (entry, s)));
+            }
             let Some(resp) = self.object_get(reference, path, &[]).await? else {
                 return Ok(None); // deleted in between
             };
@@ -212,6 +224,13 @@ impl Repo for RemoteRepository {
                 return Ok(None);
             };
             let r = range.resolve(entry.size)?;
+            if self.direct_active()
+                && let DirectOutcome::Done(res) = self
+                    .direct_read_range(reference, path, &entry, r.clone())
+                    .await?
+            {
+                return Ok(res.map(|s| (entry, r, s)));
+            }
             let spec = format!("bytes={}-{}", r.start, r.end - 1);
             let etag = format!("\"{}\"", entry.checksum);
             let headers = [("range", spec.as_str()), ("if-range", etag.as_str())];
@@ -234,15 +253,12 @@ impl Repo for RemoteRepository {
         path: &str,
         range: ByteRange,
     ) -> Result<Option<Bytes>> {
-        let spec = match range {
-            ByteRange::Bounded { start, end } if end <= start => {
-                // the embedded backend's answer (invalid range), without a request
-                return range.resolve(u64::MAX).map(|_| None);
-            }
-            ByteRange::Bounded { start, end } => format!("bytes={start}-{}", end - 1),
-            ByteRange::From(start) => format!("bytes={start}-"),
-            ByteRange::Suffix(n) => format!("bytes=-{n}"),
-        };
+        let spec = range_spec(range)?;
+        if self.direct_active()
+            && let DirectOutcome::Done(res) = self.direct_get_range(reference, path, range).await?
+        {
+            return Ok(res);
+        }
         let url = self.object_url(&["refs", reference, "objects"], path);
         let req = self.client.http.get(url).header("range", spec);
         let resp = self.client.execute(req).await?;

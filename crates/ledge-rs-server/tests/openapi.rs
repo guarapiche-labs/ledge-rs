@@ -13,8 +13,9 @@ use ledge_rs_server::access::Binding;
 use ledge_rs_server::identity::{AuthMode, Authenticator};
 use ledge_rs_server::openapi::{
     AuditLogPage, BranchInfo, Change, ChangePage, Commit, CompareCounts, Count, FsckReport,
-    GcReport, LogPage, NamedRef, NewKey, PathEntry, PrincipalInfo, Problem, RepoInfo, ResetResult,
-    ResolvedRef, Settings, SignatureReport, SigningKeys, TreePage, Uploaded, Whoami,
+    GcReport, LocationsResponse, LogPage, NamedRef, NewKey, PathEntry, PrincipalInfo, Problem,
+    RepoInfo, ResetResult, ResolvedRef, Settings, SignatureReport, SigningKeys, TreePage, Uploaded,
+    Whoami,
 };
 use ledge_rs_server::principals::PrincipalStore;
 use ledge_rs_server::{AppState, Catalog, router};
@@ -341,6 +342,23 @@ async fn responses_match_the_documented_types() {
         )
         .await;
     assert_eq!(p.status, 403);
+    // In-memory store cannot sign: 409 direct-reads-unavailable matches Problem schema.
+    let p: Problem = s
+        .call(
+            M::POST,
+            "/repos/docs/refs/main/locations",
+            Some(json!({"paths": ["a.txt"]})),
+        )
+        .await;
+    assert_eq!(p.status, 409);
+    // Ensure LocationsResponse deserializes strictly (`deny_unknown_fields`).
+    let _: LocationsResponse = serde_json::from_value(json!({
+        "commit": "00".repeat(32),
+        "expires_at": null,
+        "files": [{"path": "a.txt", "size": 1, "checksum": "11".repeat(32), "url": "s3://b/k"}],
+        "missing": [],
+    }))
+    .unwrap();
 }
 
 fn up_entry(u: &Uploaded) -> Value {

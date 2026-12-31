@@ -7,6 +7,7 @@ use reqwest::{Method, RequestBuilder, Response, StatusCode, Url};
 use serde_json::{Value, json};
 
 use crate::credentials::{Credentials, TOKEN_FILE_TTL, TokenFile};
+use crate::direct::{DirectReadMode, DirectState};
 use crate::http::{
     BUSY_RETRIES, RATE_LIMIT_RETRIES, concurrent_update, problem, retry_after, transport,
 };
@@ -20,6 +21,7 @@ pub struct Client {
     pub(crate) base: Url,
     pub(crate) creds: Arc<Credentials>,
     pub(crate) token_file: Arc<TokenFile>,
+    pub(crate) direct: Arc<DirectState>,
 }
 
 impl Client {
@@ -39,7 +41,22 @@ impl Client {
             base,
             creds: Arc::new(creds),
             token_file: Arc::new(TokenFile::new(TOKEN_FILE_TTL)),
+            direct: Arc::new(DirectState::new(DirectReadMode::default())),
         })
+    }
+
+    /// Configure direct bucket reads (design 0028, #42). Defaults to
+    /// [`DirectReadMode::Auto`].
+    #[must_use]
+    pub fn with_direct_reads(mut self, mode: DirectReadMode) -> Self {
+        self.direct = Arc::new(DirectState::new(mode));
+        self
+    }
+
+    /// Current direct-read mode.
+    #[must_use]
+    pub fn direct_reads(&self) -> DirectReadMode {
+        self.direct.mode
     }
 
     /// The `Authorization` header to send, if any. A token file is read again

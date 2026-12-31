@@ -217,6 +217,11 @@ def test_connect_errors(server_url: str) -> None:
         ledgers.Repository.connect(server_url, "does-not-exist")
     with pytest.raises(ledgers.InvalidArgumentError):
         ledgers.Repository.connect(server_url, "x", token="t", access_key_id="a", secret="s")
+    with pytest.raises(ledgers.InvalidArgumentError):
+        ledgers.Repository.connect(server_url, "x", direct="bogus")  # type: ignore[arg-type]
+    for mode in ("auto", "always", "never"):
+        cat = ledgers.Catalog.connect(server_url, direct=mode)  # type: ignore[arg-type]
+        assert isinstance(cat.repos(), list)
 
 
 @pytest.fixture(params=["embedded", "server"])

@@ -35,6 +35,9 @@ pub(crate) struct Cli {
     /// signatures `ledge verify` trusts. A server uses its own.
     #[arg(long, env = "LEDGE_TRUSTED_KEYS_FILE", global = true)]
     pub(crate) trusted_keys_file: Option<PathBuf>,
+    /// Remote repositories only: how to use direct bucket reads (design 0028).
+    #[arg(long, env = "LEDGE_DIRECT_READ_MODE", global = true, default_value = "auto", value_parser = ["auto", "always", "never"])]
+    pub(crate) direct_reads: String,
     #[command(subcommand)]
     pub(crate) cmd: Cmd,
 }

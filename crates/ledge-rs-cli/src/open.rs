@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use ledge_rs_client::{Client, Credentials};
+use ledge_rs_client::{Client, Credentials, DirectReadMode};
 use ledge_rs_core::{Repo, RepoOptions, Repository, SigningKey, TreeConfig, TrustedKeys};
 use object_store::ObjectStore;
 
@@ -23,7 +23,8 @@ pub(crate) async fn open_repo(cli: &Cli, create: Option<&str>) -> Result<Arc<dyn
             .trim_end_matches('/')
             .rsplit_once('/')
             .ok_or_else(|| format!("expected <server URL>/<repository>, got {}", cli.repo))?;
-        let client = Client::new(base, Credentials::from_env())?;
+        let mode: DirectReadMode = cli.direct_reads.parse()?;
+        let client = Client::new(base, Credentials::from_env())?.with_direct_reads(mode);
         let r = match create {
             Some(default_branch) => client.create_repo(name, default_branch).await?,
             None => client.repo(name).await?,

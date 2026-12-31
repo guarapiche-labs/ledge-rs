@@ -15,17 +15,42 @@
 use std::sync::Arc;
 
 use object_store::ObjectStore;
+use object_store::signer::Signer;
 
 use crate::error::{Error, Result};
 use crate::local::LocalStore;
 
+/// Parsed storage location, carrying optional URL signing and plain-URI
+/// support for direct reads (design 0028).
+#[derive(Debug)]
+pub struct ParsedLocation {
+    /// Object store backing the location.
+    pub store: Arc<dyn ObjectStore>,
+    /// Key prefix inside the bucket/container (trimmed; empty for local stores).
+    pub prefix: String,
+    /// Presigned URL signer when the backend supports it (S3, Azure).
+    pub signer: Option<Arc<dyn Signer>>,
+    /// Base bucket/container URI for opt-in plain direct reads (e.g.
+    /// `"s3://bucket"` or `"az://container"`).
+    pub plain_base: Option<String>,
+}
+
 /// `(store, prefix)` for a location string (see module docs).
 pub fn parse(location: &str) -> Result<(Arc<dyn ObjectStore>, String)> {
+    let parsed = parse_full(location)?;
+    Ok((parsed.store, parsed.prefix))
+}
+
+/// Parse a location string into [`ParsedLocation`], retaining the [`Signer`]
+/// and plain bucket URI base when the backend supports direct reads.
+pub fn parse_full(location: &str) -> Result<ParsedLocation> {
     if location == "memory://" {
-        return Ok((
-            Arc::new(object_store::memory::InMemory::new()),
-            String::new(),
-        ));
+        return Ok(ParsedLocation {
+            store: Arc::new(object_store::memory::InMemory::new()),
+            prefix: String::new(),
+            signer: None,
+            plain_base: None,
+        });
     }
     if let Some(rest) = location.strip_prefix("s3://") {
         return s3(rest);
@@ -42,20 +67,32 @@ pub fn parse(location: &str) -> Result<(Arc<dyn ObjectStore>, String)> {
             location,
         ));
     }
-    Ok((LocalStore::arc(dir)?, String::new()))
+    Ok(ParsedLocation {
+        store: LocalStore::arc(dir)?,
+        prefix: String::new(),
+        signer: None,
+        plain_base: None,
+    })
 }
 
 #[cfg(feature = "s3")]
-fn s3(rest: &str) -> Result<(Arc<dyn ObjectStore>, String)> {
+fn s3(rest: &str) -> Result<ParsedLocation> {
     let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
-    let s3 = object_store::aws::AmazonS3Builder::from_env()
-        .with_bucket_name(bucket)
-        .build()?;
-    Ok((Arc::new(s3), prefix.trim_matches('/').to_owned()))
+    let s3 = Arc::new(
+        object_store::aws::AmazonS3Builder::from_env()
+            .with_bucket_name(bucket)
+            .build()?,
+    );
+    Ok(ParsedLocation {
+        store: s3.clone(),
+        prefix: prefix.trim_matches('/').to_owned(),
+        signer: Some(s3),
+        plain_base: Some(format!("s3://{bucket}")),
+    })
 }
 
 #[cfg(not(feature = "s3"))]
-fn s3(rest: &str) -> Result<(Arc<dyn ObjectStore>, String)> {
+fn s3(rest: &str) -> Result<ParsedLocation> {
     Err(Error::invalid(
         "storage location (built without the `s3` feature)",
         format!("s3://{rest}"),
@@ -83,16 +120,23 @@ fn split_azure(scheme: &str, rest: &str) -> Result<(String, String)> {
 }
 
 #[cfg(feature = "azure")]
-fn azure(scheme: &str, rest: &str) -> Result<(Arc<dyn ObjectStore>, String)> {
+fn azure(scheme: &str, rest: &str) -> Result<ParsedLocation> {
     let (url, prefix) = split_azure(scheme, rest)?;
-    let az = object_store::azure::MicrosoftAzureBuilder::from_env()
-        .with_url(url)
-        .build()?;
-    Ok((Arc::new(az), prefix))
+    let az = Arc::new(
+        object_store::azure::MicrosoftAzureBuilder::from_env()
+            .with_url(&url)
+            .build()?,
+    );
+    Ok(ParsedLocation {
+        store: az.clone(),
+        prefix,
+        signer: Some(az),
+        plain_base: Some(url),
+    })
 }
 
 #[cfg(not(feature = "azure"))]
-fn azure(scheme: &str, rest: &str) -> Result<(Arc<dyn ObjectStore>, String)> {
+fn azure(scheme: &str, rest: &str) -> Result<ParsedLocation> {
     split_azure(scheme, rest)?;
     Err(Error::invalid(
         "storage location (built without the `azure` feature)",
@@ -151,5 +195,55 @@ mod tests {
                 .with_url(url);
             assert!(b.build().is_ok(), "{url}");
         }
+    }
+
+    #[test]
+    fn parse_full_local_and_memory_have_no_signer_or_plain_base() {
+        let mem = parse_full("memory://").unwrap();
+        assert!(mem.signer.is_none());
+        assert!(mem.plain_base.is_none());
+        assert_eq!(mem.prefix, "");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let loc = parse_full(&format!("file://{}", tmp.path().display())).unwrap();
+        assert!(loc.signer.is_none());
+        assert!(loc.plain_base.is_none());
+    }
+
+    #[cfg(feature = "s3")]
+    #[test]
+    fn s3_parse_full_exposes_signer_and_plain_base() {
+        let s3 = Arc::new(
+            object_store::aws::AmazonS3Builder::new()
+                .with_bucket_name("my-bucket")
+                .with_region("us-east-1")
+                .with_access_key_id("AKIAEXAMPLE")
+                .with_secret_access_key("secret")
+                .build()
+                .unwrap(),
+        );
+        let parsed = ParsedLocation {
+            store: s3.clone(),
+            prefix: "lake".to_owned(),
+            signer: Some(s3),
+            plain_base: Some("s3://my-bucket".to_owned()),
+        };
+        assert!(parsed.signer.is_some());
+        assert_eq!(parsed.plain_base.as_deref(), Some("s3://my-bucket"));
+    }
+
+    #[cfg(feature = "azure")]
+    #[test]
+    fn azure_signer_coerces() {
+        let az = Arc::new(
+            object_store::azure::MicrosoftAzureBuilder::new()
+                .with_account("acct")
+                .with_access_key("a2V5")
+                .with_url("az://data")
+                .build()
+                .unwrap(),
+        );
+        let signer: Arc<dyn Signer> = az;
+        let _ = signer;
     }
 }

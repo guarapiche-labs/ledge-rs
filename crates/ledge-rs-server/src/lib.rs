@@ -8,6 +8,7 @@
 pub mod access;
 pub mod api;
 pub mod audit;
+pub mod direct_reads;
 pub mod error;
 pub mod identity;
 pub mod integrity;
@@ -19,5 +20,8 @@ pub mod principals;
 pub mod routing;
 pub mod ui;
 
-pub use api::{AppState, router, router_with_audit, router_with_limits, router_with_routing};
+pub use api::{
+    AppState, router, router_with_audit, router_with_direct_reads, router_with_limits,
+    router_with_routing,
+};
 pub use ledge_rs_core::Catalog;

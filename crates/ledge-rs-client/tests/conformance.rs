@@ -16,8 +16,8 @@ use ledge_rs_core::{
 use ledge_rs_server::identity::{AuthMode, Authenticator};
 use ledge_rs_server::principals::PrincipalStore;
 use ledge_rs_server::{AppState, Catalog, router};
-use object_store::ObjectStore;
 use object_store::memory::InMemory;
+use object_store::{ObjectStore, ObjectStoreExt as _};
 
 fn b(s: &'static str) -> Bytes {
     Bytes::from_static(s.as_bytes())
@@ -631,6 +631,136 @@ async fn remote_backend_without_auth() {
     let r = client.create_repo("conformance", "main").await.unwrap();
     suite(Arc::new(r)).await;
     assert_eq!(client.list_repos().await.unwrap(), vec!["conformance"]);
+}
+
+async fn serve_with_mock_bucket(store: Arc<dyn ObjectStore>) -> String {
+    use axum::Router;
+    use axum::body::Body;
+    use axum::extract::{Path as AxumPath, State};
+    use axum::http::{HeaderValue, StatusCode, header};
+    use axum::response::{IntoResponse, Response};
+    use axum::routing::get;
+    use ledge_rs_server::audit::{Audit, AuditConfig};
+    use ledge_rs_server::direct_reads::DirectReads;
+    use ledge_rs_server::limits::BodyLimits;
+    use ledge_rs_server::router_with_direct_reads;
+    use object_store::path::Path;
+    use object_store::signer::{Method as SignMethod, Signer, Url};
+
+    #[derive(Debug)]
+    struct LocalSigner(String);
+
+    #[async_trait::async_trait]
+    impl Signer for LocalSigner {
+        async fn signed_url(
+            &self,
+            _method: SignMethod,
+            path: &Path,
+            _expires_in: Duration,
+        ) -> object_store::Result<Url> {
+            Ok(Url::parse(&format!("{}/{}", self.0, path.as_ref())).unwrap())
+        }
+    }
+
+    async fn bucket_get(
+        State(s): State<Arc<dyn ObjectStore>>,
+        AxumPath(key): AxumPath<String>,
+        headers: axum::http::HeaderMap,
+    ) -> Response {
+        let Ok(obj) = s.get(&Path::from(key)).await else {
+            return (StatusCode::NOT_FOUND, "missing").into_response();
+        };
+        let data = obj.bytes().await.unwrap();
+        if let Some(range) = headers.get(header::RANGE).and_then(|v| v.to_str().ok())
+            && let Some(spec) = range.strip_prefix("bytes=")
+            && let Some((a, b)) = spec.split_once('-')
+        {
+            let len = data.len();
+            let (start, end) = match (a.is_empty(), b.is_empty()) {
+                (true, false) => {
+                    let n: usize = b.parse().unwrap();
+                    if n == 0 {
+                        return (
+                            StatusCode::RANGE_NOT_SATISFIABLE,
+                            [(header::CONTENT_RANGE, format!("bytes */{len}"))],
+                        )
+                            .into_response();
+                    }
+                    (len.saturating_sub(n), len)
+                }
+                (false, true) => (a.parse().unwrap(), len),
+                (false, false) => {
+                    let s: usize = a.parse().unwrap();
+                    let e: usize = b.parse::<usize>().unwrap().saturating_add(1).min(len);
+                    (s, e)
+                }
+                _ => (0, len),
+            };
+            if start >= len {
+                return (
+                    StatusCode::RANGE_NOT_SATISFIABLE,
+                    [(header::CONTENT_RANGE, format!("bytes */{len}"))],
+                )
+                    .into_response();
+            }
+            let slice = data.slice(start..end);
+            let mut resp = (StatusCode::PARTIAL_CONTENT, Body::from(slice)).into_response();
+            resp.headers_mut().insert(
+                header::CONTENT_RANGE,
+                HeaderValue::from_str(&format!("bytes {start}-{}/{len}", end - 1)).unwrap(),
+            );
+            return resp;
+        }
+        (StatusCode::OK, Body::from(data)).into_response()
+    }
+
+    let bucket_app = Router::new()
+        .route("/{*key}", get(bucket_get))
+        .with_state(store.clone());
+    let bl = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let baddr = bl.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(bl, bucket_app).await.unwrap() });
+
+    let state = Arc::new(AppState {
+        catalog: Catalog::new(store, "lake"),
+        auth: AuthMode::None,
+    });
+    let direct = Arc::new(DirectReads {
+        enabled: true,
+        ttl: Duration::from_mins(15),
+        allow_plain: false,
+        signer: Some(Arc::new(LocalSigner(format!("http://{baddr}")))),
+        plain_base: None,
+    });
+    let app = router_with_direct_reads(
+        state,
+        Arc::new(Audit::from_config(AuditConfig::default())),
+        BodyLimits::default(),
+        None,
+        direct,
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn remote_backend_direct_reads_modes() {
+    use ledge_rs_client::DirectReadMode;
+
+    for (mode, name) in [
+        (DirectReadMode::Always, "direct-always"),
+        (DirectReadMode::Auto, "direct-auto"),
+        (DirectReadMode::Never, "direct-never"),
+    ] {
+        let url = serve_with_mock_bucket(Arc::new(InMemory::new())).await;
+        let client = Client::new(&url, Credentials::None)
+            .unwrap()
+            .with_direct_reads(mode);
+        let r = client.create_repo(name, "main").await.unwrap();
+        suite(Arc::new(r)).await;
+    }
 }
 
 #[tokio::test]

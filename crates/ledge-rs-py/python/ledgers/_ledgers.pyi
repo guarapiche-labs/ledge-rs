@@ -195,6 +195,7 @@ class Repository:
         secret: str | None = None,
         create: bool = False,
         default_branch: str = "main",
+        direct: Literal["auto", "always", "never"] | None = None,
     ) -> Repository:
         """Connect to repository `repo` on a ledge-server at `url`.
 
@@ -203,7 +204,10 @@ class Repository:
         `access_key_id` + `secret` (service principal). Without arguments they
         come from `LEDGE_TOKEN`, `LEDGE_TOKEN_FILE` or
         `LEDGE_ACCESS_KEY_ID` + `LEDGE_SECRET_ACCESS_KEY`. The committer is the
-        authenticated identity."""
+        authenticated identity.
+
+        `direct` controls direct bucket reads (design 0028): `"auto"` (default,
+        or `LEDGE_DIRECT_READ_MODE`), `"always"`, or `"never"`."""
     @staticmethod
     def in_memory(default_branch: str = "main", committer: str = "ledgers") -> Repository:
         """A new, empty repository held in memory (for tests and experiments)."""
@@ -536,9 +540,10 @@ class Catalog:
         token_file: str | os.PathLike[str] | None = None,
         access_key_id: str | None = None,
         secret: str | None = None,
+        direct: Literal["auto", "always", "never"] | None = None,
     ) -> Catalog:
-        """The repositories on the ledge-server at `url` (credentials as in
-        `Repository.connect`)."""
+        """The repositories on the ledge-server at `url` (credentials and `direct`
+        as in `Repository.connect`)."""
     def repos(self) -> list[str]:
         """Repository names, sorted."""
     def create_repo(self, name: str, *, default_branch: str = "main") -> Repository:

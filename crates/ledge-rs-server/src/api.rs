@@ -70,6 +70,24 @@ pub fn router_with_routing(
     body: BodyLimits,
     routing: Option<Arc<crate::routing::Routing>>,
 ) -> Router {
+    router_with_direct_reads(
+        state,
+        audit,
+        body,
+        routing,
+        Arc::new(crate::direct_reads::DirectReads::default()),
+    )
+}
+
+/// Like [`router_with_routing`], with explicit direct-read settings and
+/// signer (design 0028, #42).
+pub fn router_with_direct_reads(
+    state: Arc<AppState>,
+    audit: Arc<crate::audit::Audit>,
+    body: BodyLimits,
+    routing: Option<Arc<crate::routing::Routing>>,
+    direct_reads: Arc<crate::direct_reads::DirectReads>,
+) -> Router {
     let api = Router::new()
         .route("/whoami", get(whoami))
         .route("/signing-keys", get(signing_keys))
@@ -118,6 +136,7 @@ pub fn router_with_routing(
         .route("/repos/{repo}/refs/{reference}/log", get(log))
         .route("/repos/{repo}/refs/{reference}/tree", get(tree))
         .route("/repos/{repo}/refs/{reference}/verify", get(verify))
+        .route("/repos/{repo}/refs/{reference}/locations", post(locations))
         .route(
             "/repos/{repo}/refs/{reference}/objects/{*path}",
             get(get_object),
@@ -134,6 +153,7 @@ pub fn router_with_routing(
         .route("/openapi.json", get(openapi_json))
         .layer(DefaultBodyLimit::max(body.json))
         .layer(Extension(body))
+        .layer(Extension(direct_reads))
         .layer(middleware::from_fn_with_state(body, problem_for_too_large));
 
     let mut app = Router::new()
@@ -385,7 +405,7 @@ use commits::{commit, merge, reset, revert};
 use history::{compare, compare_counts, log, rev_parse, show_commit, status, tree, verify};
 use maintenance::{fsck, gc};
 use objects::{
-    copy, delete_object, delete_prefix, get_object, move_paths, put_object, stat, upload,
+    copy, delete_object, delete_prefix, get_object, locations, move_paths, put_object, stat, upload,
 };
 use principals::{
     create_key, create_principal, delete_key, delete_principal, get_principal, list_principals,
