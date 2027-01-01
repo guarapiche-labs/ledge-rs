@@ -21,14 +21,17 @@
 //! whole history is retained. The ref snapshot is re-checked before deleting;
 //! if refs moved, marking is repeated.
 //!
-//! Retired commits (design 0016): before deleting any data, GC **retires**
-//! every unreachable commit that references a doomed data object, by writing
-//! a marker under `_ledge/gc/retired/`. It then re-reads the refs and spares
-//! anything that became live again, and only then deletes. Ref writers
-//! (`create_branch`, `create_tag`, `reset_hard`, `merge`, `revert`) check the
-//! marker after writing and back out, so no ref is left on a commit whose
-//! data was deleted. A deleted branch stays recoverable until GC deletes any
-//! of its data.
+//! Retired commits (design 0016, #385): before deleting any data, GC claims
+//! every unreachable commit that references a doomed data object by writing a
+//! `Claiming` marker under `_ledge/gc/retired/` (escalating any overlapping
+//! run's `Claiming` marker to permanent `Retired`). It then re-reads the refs
+//! and spares anything that became live again: claims for still-losing commits
+//! are finalized to permanent 0-byte `Retired`, while claims for spared commits
+//! are transitioned to `Released` (never deleted). Only then does GC delete.
+//! Ref writers (`create_branch`, `create_tag`, `reset_hard`, `merge`, `revert`)
+//! treat `Claiming` and `Retired` as collected and back out, while `Absent` and
+//! `Released` stay usable. A deleted branch stays recoverable until GC deletes
+//! any of its data.
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -36,10 +39,14 @@ use std::time::Duration;
 
 use futures::{StreamExt, TryStreamExt};
 
-use super::{RETIRED_PREFIX, Repository, now_ms, retired_key};
+use super::{
+    MAX_ATTEMPTS, RETIRED_PREFIX, Repository, RetiredMarker, backoff, decode_retired_marker,
+    new_token, now_ms, retired_key,
+};
 use crate::error::{Error, Result};
 use crate::id::{CommitId, TreeId};
 use crate::model::BranchState;
+use crate::store::Version;
 use crate::tree::Node;
 
 const DELETE_CONCURRENCY: usize = 64;
@@ -140,6 +147,14 @@ fn subtree_loses(
     let any = children.iter().any(|c| subtree_loses(*c, inner, loses));
     loses.insert(id, any);
     any
+}
+
+/// Outcome of claiming a commit's marker in GC Step 4 (design 0016, #385).
+enum Claim {
+    /// This run moved the marker to `Claiming { run }` and holds its version.
+    Owned(Version),
+    /// The marker is permanently `Retired` (pre-existing or escalated on overlap).
+    Permanent,
 }
 
 impl Repository {
@@ -281,10 +296,139 @@ impl Repository {
         Ok(())
     }
 
-    /// Retire every unreachable commit that loses data (design 0016), then
-    /// re-read the refs: a ref written meanwhile keeps its data live (dropped
-    /// from `doomed`), and its writer backs out on the marker. A dry run only
-    /// counts.
+    /// Claim `id`'s marker for `run_id` before re-reading refs (design 0016,
+    /// #385). Escalates an overlapping run's `Claiming` marker to permanent
+    /// `Retired` (0 bytes) so no writer can slip past either run.
+    async fn gc_claim_marker(&self, id: CommitId, run_id: &str) -> Result<Claim> {
+        let store = &self.inner.store;
+        let key = retired_key(&id);
+        let claiming = RetiredMarker::Claiming {
+            run: run_id.to_owned(),
+        }
+        .encode();
+        let retired = RetiredMarker::Retired.encode();
+        for attempt in 0..MAX_ATTEMPTS {
+            if attempt > 0 {
+                backoff(attempt - 1).await;
+            }
+            if let Some(ver) = store.put_if_absent_version(&key, claiming.clone()).await? {
+                return Ok(Claim::Owned(ver));
+            }
+            let Some((bytes, ver)) = store.get(&key).await? else {
+                continue;
+            };
+            match decode_retired_marker(&bytes, &key)? {
+                RetiredMarker::Retired => return Ok(Claim::Permanent),
+                RetiredMarker::Released => {
+                    if let Some(new_ver) = store.put_if_match(&key, claiming.clone(), &ver).await? {
+                        return Ok(Claim::Owned(new_ver));
+                    }
+                }
+                RetiredMarker::Claiming { .. } => {
+                    // Another GC run overlaps on this commit: escalate to
+                    // permanent Retired so no writer can slip past either run.
+                    if store
+                        .put_if_match(&key, retired.clone(), &ver)
+                        .await?
+                        .is_some()
+                    {
+                        return Ok(Claim::Permanent);
+                    }
+                }
+            }
+        }
+        Err(Error::ConcurrentUpdate(format!("retired marker {id}")))
+    }
+
+    /// Best-effort release of claims owned by this run before returning an
+    /// error prior to Step 6 deletion. Ignores CAS conflicts (an overlapping
+    /// run escalated the marker) and store errors.
+    async fn gc_release_owned_best_effort(&self, claims: Vec<(CommitId, Claim)>) {
+        let store = &self.inner.store;
+        let released = RetiredMarker::Released.encode();
+        futures::stream::iter(claims.into_iter().filter_map(|(id, claim)| match claim {
+            Claim::Owned(ver) => Some((id, ver)),
+            Claim::Permanent => None,
+        }))
+        .for_each_concurrent(DELETE_CONCURRENCY, |(id, ver)| {
+            let released = released.clone();
+            async move {
+                let _ = store.put_if_match(&retired_key(&id), released, &ver).await;
+            }
+        })
+        .await;
+    }
+
+    /// Re-read refs after claiming (Step 5); if refs moved, incrementally
+    /// re-mark, shrink `doomed`, and return which `condemned` commits still
+    /// lose data.
+    async fn gc_still_losing(
+        &self,
+        condemned: &[CommitId],
+        (states, tags): (&[BranchState], &[CommitId]),
+        (marks, links): (&mut Marks, &mut CommitLinks),
+        doomed: &mut HashMap<String, u64>,
+        report: &mut GcReport,
+    ) -> Result<HashSet<CommitId>> {
+        let (s2, t2) = self.gc_snapshot().await?;
+        if s2 == states && t2 == tags {
+            return Ok(condemned.iter().copied().collect());
+        }
+        report.rescans += 1;
+        self.gc_mark_into(marks, links, &s2, &t2).await?;
+        doomed.retain(|k, _| !marks.live.contains(k));
+        let remaining: Vec<CommitId> = condemned
+            .iter()
+            .copied()
+            .filter(|id| !marks.commits.contains(id))
+            .collect();
+        Ok(self
+            .gc_losing_commits(remaining, (marks, links), doomed)
+            .await?
+            .into_iter()
+            .collect())
+    }
+
+    /// Finalize claims for commits still losing data to permanent 0-byte
+    /// `Retired`, and transition spared claims to `Released` (never deleting
+    /// markers). Returns how many commits ended up permanently retired.
+    async fn gc_settle_claims(
+        &self,
+        claims: Vec<(CommitId, Claim)>,
+        still_losing: &HashSet<CommitId>,
+    ) -> Result<usize> {
+        let store = &self.inner.store;
+        let released = RetiredMarker::Released.encode();
+        let retired = RetiredMarker::Retired.encode();
+        let outcomes: Vec<bool> = futures::stream::iter(claims.into_iter().map(|(id, claim)| {
+            let key = retired_key(&id);
+            let losing = still_losing.contains(&id);
+            let released = released.clone();
+            let retired = retired.clone();
+            async move {
+                match (losing, claim) {
+                    (true, Claim::Owned(ver)) => {
+                        // A CAS conflict means another run escalated it to Retired.
+                        let _ = store.put_if_match(&key, retired, &ver).await?;
+                        Ok::<bool, Error>(true)
+                    }
+                    (false, Claim::Owned(ver)) => {
+                        // A CAS conflict means another run escalated it to Retired.
+                        Ok(store.put_if_match(&key, released, &ver).await?.is_none())
+                    }
+                    (_, Claim::Permanent) => Ok(true),
+                }
+            }
+        }))
+        .buffer_unordered(DELETE_CONCURRENCY)
+        .try_collect()
+        .await?;
+        Ok(outcomes.into_iter().filter(|&retired| retired).count())
+    }
+
+    /// Claim every unreachable commit that loses data (design 0016, #385),
+    /// re-read the refs, keep any data that became live again, and settle each
+    /// claim to `Retired` or `Released`. A dry run only counts.
     async fn gc_retire(
         &self,
         (all_commits, retired): (&[String], &HashSet<String>),
@@ -297,33 +441,49 @@ impl Repository {
         let condemned = self
             .gc_condemned(all_commits, retired, (marks, links), doomed)
             .await?;
-        report.commits_retired = condemned.len();
         if dry_run {
+            report.commits_retired = condemned.len();
             return Ok(());
         }
-        let store = &self.inner.store;
-        let markers: Vec<String> = condemned.iter().map(retired_key).collect();
-        futures::stream::iter(markers.into_iter().map(|k| async move {
-            store
-                .put_if_absent(&k, bytes::Bytes::new())
-                .await
-                .map(|_| ())
-        }))
-        .buffer_unordered(DELETE_CONCURRENCY)
-        .try_collect::<Vec<()>>()
-        .await?;
-        let (s2, t2) = self.gc_snapshot().await?;
-        if s2 != states || t2 != tags {
-            report.rescans += 1;
-            self.gc_mark_into(marks, links, &s2, &t2).await?;
-            doomed.retain(|k, _| !marks.live.contains(k));
+        let run_id = new_token();
+        let results: Vec<(CommitId, Result<Claim>)> =
+            futures::stream::iter(condemned.iter().copied().map(|id| {
+                let run_id = &run_id;
+                async move { (id, self.gc_claim_marker(id, run_id).await) }
+            }))
+            .buffer_unordered(DELETE_CONCURRENCY)
+            .collect()
+            .await;
+        let mut claims = Vec::with_capacity(results.len());
+        let mut first_err = None;
+        for (id, res) in results {
+            match res {
+                Ok(claim) => claims.push((id, claim)),
+                Err(e) => {
+                    first_err.get_or_insert(e);
+                }
+            }
         }
+        if let Some(e) = first_err {
+            self.gc_release_owned_best_effort(claims).await;
+            return Err(e);
+        }
+        let still_losing = match self
+            .gc_still_losing(&condemned, (states, tags), (marks, links), doomed, report)
+            .await
+        {
+            Ok(set) => set,
+            Err(e) => {
+                self.gc_release_owned_best_effort(claims).await;
+                return Err(e);
+            }
+        };
+        report.commits_retired = self.gc_settle_claims(claims, &still_losing).await?;
         Ok(())
     }
 
     /// Unreachable, not yet retired commits that reference any doomed data
-    /// object (design 0016). Subtrees already marked live only hold live
-    /// addresses, so they are skipped; other nodes are read once per run.
+    /// object (design 0016).
     async fn gc_condemned(
         &self,
         all_commits: &[String],
@@ -331,14 +491,27 @@ impl Repository {
         (marks, links): (&Marks, &mut CommitLinks),
         doomed: &HashMap<String, u64>,
     ) -> Result<Vec<CommitId>> {
+        let ids: Vec<CommitId> = all_commits
+            .iter()
+            .filter_map(|k| k.rsplit('/').next())
+            .filter(|name| !retired.contains(*name))
+            .filter_map(|name| name.parse::<CommitId>().ok())
+            .filter(|id| !marks.commits.contains(id))
+            .collect();
+        self.gc_losing_commits(ids, (marks, links), doomed).await
+    }
+
+    /// Subset of `ids` that reference any doomed data object. Subtrees already
+    /// marked live only hold live addresses, so they are skipped; other nodes
+    /// are read once per call.
+    async fn gc_losing_commits(
+        &self,
+        ids: impl IntoIterator<Item = CommitId>,
+        (marks, links): (&Marks, &mut CommitLinks),
+        doomed: &HashMap<String, u64>,
+    ) -> Result<Vec<CommitId>> {
         let mut candidates: Vec<(CommitId, TreeId)> = Vec::new();
-        for name in all_commits.iter().filter_map(|k| k.rsplit('/').next()) {
-            let Ok(id) = name.parse::<CommitId>() else {
-                continue;
-            };
-            if marks.commits.contains(&id) || retired.contains(name) {
-                continue;
-            }
+        for id in ids {
             let tree = match links.get(&id) {
                 Some((_, tree)) => *tree,
                 None => self.commit_info(id).await?.tree,
@@ -411,6 +584,20 @@ impl Repository {
         Err(Error::ConcurrentUpdate("gc state".into()))
     }
 
+    /// Commits already permanently retired (0-byte `Retired` markers only;
+    /// `Claiming` and `Released` markers must not be skipped).
+    async fn gc_retired_set(&self) -> Result<HashSet<String>> {
+        Ok(self
+            .inner
+            .store
+            .list_meta(RETIRED_PREFIX)
+            .await?
+            .into_iter()
+            .filter(|(_, size, _)| *size == 0)
+            .filter_map(|(k, _, _)| k.rsplit('/').next().map(str::to_owned))
+            .collect())
+    }
+
     /// Delete unreferenced data objects and staging tokens older than
     /// `opts.grace` (see the module docs for what is and is not collected).
     pub async fn gc(&self, opts: GcOptions) -> Result<GcReport> {
@@ -438,14 +625,7 @@ impl Repository {
         let data = self.inner.store.list_meta("data").await?;
         // Every commit, and those already retired (design 0016).
         let all_commits = self.inner.store.list("_ledge/commits").await?;
-        let retired: HashSet<String> = self
-            .inner
-            .store
-            .list(RETIRED_PREFIX)
-            .await?
-            .into_iter()
-            .filter_map(|k| k.rsplit('/').next().map(str::to_owned))
-            .collect();
+        let retired = self.gc_retired_set().await?;
 
         // 2. Mark from the refs. If they moved meanwhile, also mark from the
         //    new refs (marks only grow). Then proceed: never give up.

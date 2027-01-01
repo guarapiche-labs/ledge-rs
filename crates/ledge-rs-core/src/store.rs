@@ -232,9 +232,18 @@ impl Store {
 
     /// Create-only write. `Ok(false)` if the key already exists.
     pub async fn put_if_absent(&self, key: &str, bytes: Bytes) -> Result<bool> {
+        Ok(self.put_if_absent_version(key, bytes).await?.is_some())
+    }
+
+    /// Create-only write returning the created object's [`Version`].
+    /// `Ok(None)` if the key already exists.
+    pub async fn put_if_absent_version(&self, key: &str, bytes: Bytes) -> Result<Option<Version>> {
         match self.put_mode(key, bytes, PutMode::Create).await {
-            Ok(_) => Ok(true),
-            Err(object_store::Error::AlreadyExists { .. }) => Ok(false),
+            Ok(r) => Ok(Some(Version {
+                e_tag: r.e_tag,
+                version: r.version,
+            })),
+            Err(object_store::Error::AlreadyExists { .. }) => Ok(None),
             Err(e) => Err(e.into()),
         }
     }
