@@ -4,11 +4,11 @@ Releases are cut by [release-please](https://github.com/googleapis/release-pleas
 
 ## How a release happens
 
-1. **Release PR.** On every push to `main`, `.github/workflows/release-please.yml` keeps one PR open. That PR bumps the version (the workspace `Cargo.toml` and its internal dependencies, `Cargo.lock`, and the chart's `version` and `appVersion`) and writes `CHANGELOG.md` from the Conventional Commit subjects since the last release. Review it like any other PR.
+1. **Release PR.** On every push to `main`, `.github/workflows/release-please.yml` keeps one PR open. That PR bumps the version (the workspace `Cargo.toml` and its internal dependencies, `Cargo.lock`, and the chart's `version` and `appVersion`) and writes `CHANGELOG.md` from the Conventional Commit subjects since the last release. Review it like any other PR. On this PR only, `release.yml` packages and verifies every crate and builds every wheel and the sdist, without publishing. Its last job, **Release builds**, must pass before you merge.
 2. **Tag.** Merging that PR makes release-please tag `vX.Y.Z` and create the GitHub release.
 3. **Dispatch.** A tag made with `GITHUB_TOKEN` starts no workflows by itself, so release-please then dispatches `release.yml`, `k8s.yml` and `docs.yml` on the new tag (#303). This is what failed for v0.1.0: its tag published nothing until it was re-created by hand.
 4. **Artifacts.** The runs on the tag publish:
-   - `.github/workflows/release.yml`:
+   - `.github/workflows/release.yml`, which builds everything first and publishes only if all of it succeeded, crates.io before PyPI:
      - **crates.io:** `ledge-rs-core`, `-tables`, `-client`, `-ui`, `-cli` and `-server`, packaged, verified and published in dependency order (`cargo publish --workspace`). Only crates whose version isn't on crates.io yet are published (`tools/release/crates_to_publish.py`, #297), so the job can be re-run after a partial or manual publish;
      - **PyPI:** `ledge-rs-py` as abi3 wheels for Linux x86_64 and aarch64 (manylinux 2.28), macOS arm64 and x86_64, and Windows x64, plus the sdist;
    - `.github/workflows/k8s.yml`: the multi-arch image `ghcr.io/guarapiche-labs/ledge-rs:X.Y.Z` (with SBOM and provenance), the chart `oci://ghcr.io/guarapiche-labs/charts/ledge`, and Artifact Hub's repository metadata ([`deploy/helm/artifacthub-repo.yml`](https://github.com/guarapiche-labs/ledge-rs/blob/main/deploy/helm/artifacthub-repo.yml), the verified-publisher ID) under the chart's tag `artifacthub.io`.
@@ -19,7 +19,7 @@ The first release was **v0.1.0** (2026-12-23), pinned with `"release-as": "0.1.0
 
 ## Dry run
 
-*Actions → release → Run workflow* **on a branch** (`main`) packages and verifies every crate and builds every wheel and the sdist, and publishes nothing. **On a `v*` tag it publishes**, exactly like the tag's own release: choose the branch, not a tag, for a dry run. PyPI still waits for approval of the `pypi` environment either way. It costs CI minutes (about 5 runners, roughly 15–25 minutes each), so run it on purpose: once before the first release, and after changes to the packaging.
+*Actions → release → Run workflow* **on a branch** (`main`) packages and verifies every crate and builds every wheel and the sdist, and publishes nothing. **On a `v*` tag it publishes**, exactly like the tag's own release: choose the branch, not a tag, for a dry run. PyPI still waits for approval of the `pypi` environment either way. It costs CI minutes (about 5 runners, roughly 15–25 minutes each), so run it on purpose, after changes to the packaging. The release PR runs the same thing by itself (0.1.4 was tagged without it, and then failed).
 
 ## Image retention (GHCR)
 
@@ -41,13 +41,13 @@ These need the owner's accounts and can't be done by automation:
 2. **crates.io trusted publishing.** It can only be configured for a crate that exists, so v0.1.0 is published by hand: see [First publish to crates.io](#first-publish-to-cratesio).
 3. **PyPI trusted publishing.** Add a *pending publisher* for project `ledge-rs-py` with owner `guarapiche-labs`, repository `ledge-rs`, workflow `release.yml` and environment `pypi`. In GitHub, create the environment `pypi` (*Settings → Environments*), optionally with required reviewers.
 4. **Let Actions open the release PR.** *Settings → Actions → General → Workflow permissions →* tick **Allow GitHub Actions to create and approve pull requests**. If it's greyed out, enable it first at the organisation level (*Organisation settings → Actions → General*). Without it, release-please creates its branch but fails with "GitHub Actions is not permitted to create or approve pull requests" (#257). An approval from Actions doesn't count for `main`: the ruleset requires a code owner's review, which is Gian's.
-5. **Release PRs and CI.** PRs opened with the default `GITHUB_TOKEN` don't trigger other workflows, so CI doesn't run on the release PR by itself, and neither does the `Cargo.lock` refresh commit. `main`'s ruleset requires the CI and CodeQL checks, so the release PR can't merge until they've run. Either close and reopen it to run CI (do it after the `Cargo.lock` commit has landed), or give release-please a GitHub App token (`token:` input) so that its PRs trigger CI.
+5. **Release PRs and CI.** PRs opened with the default `GITHUB_TOKEN` don't trigger other workflows, so CI doesn't run on the release PR by itself, and neither does the `Cargo.lock` refresh commit. `main`'s ruleset requires the CI and CodeQL checks, and should require **Release builds** too, so the release PR can't merge until they've run. Either close and reopen it to run CI (do it after the `Cargo.lock` commit has landed), or give release-please a GitHub App token (`token:` input) so that its PRs trigger CI.
 
 ## First publish to crates.io
 
 Decided by Gian on 2026-12-23 (#297): v0.1.0 goes to crates.io by hand, once, from the release tag. Every later release uses trusted publishing only, and no API token is kept.
 
-1. **Merge the release PR.** release-please tags `v0.1.0` and the tag runs `release.yml`. Its `crates.io` job **fails on purpose** at "Crates still to publish": no crate exists yet, so trusted publishing can't be configured. The other jobs carry on (the wheels, then PyPI, which waits for your approval of the `pypi` environment).
+1. **Merge the release PR.** release-please tags `v0.1.0` and the tag runs `release.yml`. Its `crates.io` job **fails on purpose** at "Crates still to publish": no crate exists yet, so trusted publishing can't be configured. PyPI waits for that job (step 6), and the image and chart are published meanwhile.
 2. **Create a short-lived token** on crates.io (*Account Settings → API Tokens*): scope `publish-new` (plus `publish-update`), an expiry of one day, and the crate pattern `ledge-rs-*`.
 3. **Publish from the tag**, on a clean checkout:
    ```sh
