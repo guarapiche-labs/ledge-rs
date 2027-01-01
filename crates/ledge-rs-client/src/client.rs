@@ -7,7 +7,7 @@ use reqwest::{Method, RequestBuilder, Response, StatusCode, Url};
 use serde_json::{Value, json};
 
 use crate::credentials::{Credentials, TOKEN_FILE_TTL, TokenFile};
-use crate::direct::{DirectReadMode, DirectState};
+use crate::direct::{BUCKET_CONNECT_TIMEOUT, DirectReadMode, DirectState, build_bucket_http};
 use crate::http::{
     BUSY_RETRIES, RATE_LIMIT_RETRIES, concurrent_update, problem, retry_after, transport,
 };
@@ -18,6 +18,7 @@ use crate::wire::{parse, str_field};
 #[derive(Clone, Debug)]
 pub struct Client {
     pub(crate) http: reqwest::Client,
+    pub(crate) bucket_http: reqwest::Client,
     pub(crate) base: Url,
     pub(crate) creds: Arc<Credentials>,
     pub(crate) token_file: Arc<TokenFile>,
@@ -36,8 +37,10 @@ impl Client {
             .user_agent(concat!("ledge-rs-client/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|e| transport(&e))?;
+        let bucket_http = build_bucket_http(BUCKET_CONNECT_TIMEOUT)?;
         Ok(Self {
             http,
+            bucket_http,
             base,
             creds: Arc::new(creds),
             token_file: Arc::new(TokenFile::new(TOKEN_FILE_TTL)),

@@ -3,15 +3,16 @@
 
 use bytes::Bytes;
 use futures::TryStreamExt as _;
-use ledge_rs_core::{ByteRange, ByteStream, CommitId, Entry, Error, Repo as _, Result};
+use ledge_rs_core::{ByteRange, ByteStream, CommitId, Entry, Error, Result};
 use reqwest::header::{DATE, HeaderValue};
 use reqwest::{Method, Response, StatusCode};
 use serde_json::{Value, json};
 
 use super::{RemoteRepository, byte_stream, etag_is};
 use crate::direct::{
-    DIRECT_MIN_BYTES, DirectReadMode, LocatedFile, Locations, bucket_status_err,
-    bucket_transport_err, collect_verified, verify_blake3_stream,
+    BUCKET_TRANSIENT_RETRIES, DIRECT_MIN_BYTES, DirectReadMode, LocatedFile, Locations,
+    bucket_retry_wait, bucket_status_err, bucket_transport_err, collect_verified,
+    verify_blake3_stream,
 };
 use crate::http::transport;
 use crate::wire::{parse, str_field};
@@ -213,7 +214,7 @@ impl RemoteRepository {
         url: &str,
         range_header: Option<&str>,
     ) -> std::result::Result<Response, reqwest::Error> {
-        let mut req = self.client.http.get(url);
+        let mut req = self.client.bucket_http.get(url);
         if let Some(spec) = range_header {
             req = req.header("range", spec);
         }
@@ -276,6 +277,7 @@ impl RemoteRepository {
     ) -> Result<DirectOutcome<FetchResult>> {
         let mut refreshed_403 = false;
         let mut retried_404 = false;
+        let mut transient_retries: u32 = 0;
         loop {
             let resp = match self.bucket_get(&target.url, range_header).await {
                 Ok(r) => r,
@@ -338,6 +340,26 @@ impl RemoteRepository {
                         }
                     }
                 }
+                status if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS => {
+                    if transient_retries < BUCKET_TRANSIENT_RETRIES {
+                        let wait = bucket_retry_wait(&resp, transient_retries);
+                        drop(resp);
+                        tokio::time::sleep(wait).await;
+                        transient_retries += 1;
+                        continue;
+                    }
+                    if self.client.direct.mode == DirectReadMode::Auto {
+                        tracing::warn!(
+                            status = status.as_u16(),
+                            "bucket returned transient error after retries; reading through server"
+                        );
+                        return Ok(DirectOutcome::Fallback);
+                    }
+                    return Err(bucket_status_err(
+                        status,
+                        &format!("bucket returned HTTP {}", status.as_u16()),
+                    ));
+                }
                 status => {
                     return Err(bucket_status_err(
                         status,
@@ -360,53 +382,24 @@ impl RemoteRepository {
         }
     }
 
-    /// Resolve a target for `get` / `get_range`:
-    /// - In `Auto`, reuse a cached commit-id URL (`size >= DIRECT_MIN_BYTES`)
-    ///   with zero server round trips; on a miss, `stat` first so `< 1 MiB`
-    ///   objects never trigger `POST .../locations`, URL signing, or a
-    ///   spurious `409` fallback.
-    /// - In `Always`, skip `stat` and call `locate_one` directly.
-    async fn resolve_direct_target(
-        &self,
-        reference: &str,
-        path: &str,
-    ) -> Result<DirectOutcome<Option<Target>>> {
-        if self.client.direct.mode == DirectReadMode::Auto {
-            if let Some(commit) = parse_commit_ref(reference)
-                && let Some(c) = self.client.direct.cached(&self.name, commit, path)
-            {
-                if c.size < DIRECT_MIN_BYTES {
-                    return Ok(DirectOutcome::Fallback);
-                }
-                return Ok(DirectOutcome::Done(Some(Target {
-                    url: c.url,
-                    checksum: c.checksum,
-                    commit,
-                    from_cache: true,
-                })));
-            }
-            let Some(entry) = self.stat(reference, path).await? else {
-                return Ok(DirectOutcome::Done(None));
-            };
-            if entry.size < DIRECT_MIN_BYTES {
-                return Ok(DirectOutcome::Fallback);
-            }
-            return self.locate_one(reference, path, 0, false).await;
-        }
-        self.locate_one(reference, path, 0, true).await
+    /// Return a cached commit-id target if one is valid and meets `min_size`.
+    fn cached_target(&self, reference: &str, path: &str, min_size: u64) -> Option<Target> {
+        let commit = parse_commit_ref(reference)?;
+        let c = self.client.direct.cached(&self.name, commit, path)?;
+        (c.size >= min_size).then_some(Target {
+            url: c.url,
+            checksum: c.checksum,
+            commit,
+            from_cache: true,
+        })
     }
 
-    /// Direct whole-object read for `Repo::get` (verifies BLAKE3).
-    pub(crate) async fn direct_get(
+    async fn finish_direct_get(
         &self,
         reference: &str,
         path: &str,
+        target: Target,
     ) -> Result<DirectOutcome<Option<Bytes>>> {
-        let target = match self.resolve_direct_target(reference, path).await? {
-            DirectOutcome::Done(Some(t)) => t,
-            DirectOutcome::Done(None) => return Ok(DirectOutcome::Done(None)),
-            DirectOutcome::Fallback => return Ok(DirectOutcome::Fallback),
-        };
         match self
             .fetch_target(reference, path, target, None, None)
             .await?
@@ -423,6 +416,46 @@ impl RemoteRepository {
                 Ok(DirectOutcome::Done(Some(bytes)))
             }
         }
+    }
+
+    /// Direct whole-object read for `Repo::get` (verifies BLAKE3).
+    ///
+    /// In `Auto`, small objects stay on a single server `GET`; only when
+    /// `Content-Length >= 1 MiB` (or a commit-id URL is already cached) does
+    /// the client switch to a direct bucket read.
+    pub(crate) async fn direct_get(
+        &self,
+        reference: &str,
+        path: &str,
+    ) -> Result<DirectOutcome<Option<Bytes>>> {
+        if self.client.direct.mode == DirectReadMode::Auto {
+            if let Some(target) = self.cached_target(reference, path, DIRECT_MIN_BYTES) {
+                return self.finish_direct_get(reference, path, target).await;
+            }
+            let Some(resp) = self.object_get(reference, path, &[]).await? else {
+                return Ok(DirectOutcome::Done(None));
+            };
+            if resp.content_length().is_some_and(|n| n >= DIRECT_MIN_BYTES) {
+                match self
+                    .locate_one(reference, path, DIRECT_MIN_BYTES, false)
+                    .await?
+                {
+                    DirectOutcome::Done(Some(target)) => {
+                        drop(resp);
+                        return self.finish_direct_get(reference, path, target).await;
+                    }
+                    DirectOutcome::Fallback | DirectOutcome::Done(None) => {}
+                }
+            }
+            let bytes = resp.bytes().await.map_err(|e| transport(&e))?;
+            return Ok(DirectOutcome::Done(Some(bytes)));
+        }
+        let target = match self.locate_one(reference, path, 0, true).await? {
+            DirectOutcome::Done(Some(t)) => t,
+            DirectOutcome::Done(None) => return Ok(DirectOutcome::Done(None)),
+            DirectOutcome::Fallback => return Ok(DirectOutcome::Fallback),
+        };
+        self.finish_direct_get(reference, path, target).await
     }
 
     /// Direct streaming read for `Repo::read_stream` (streaming BLAKE3).
@@ -469,21 +502,16 @@ impl RemoteRepository {
         }
     }
 
-    /// Direct ranged read for `Repo::get_range`.
-    pub(crate) async fn direct_get_range(
+    async fn finish_direct_get_range(
         &self,
         reference: &str,
         path: &str,
+        target: Target,
         range: ByteRange,
+        spec: &str,
     ) -> Result<DirectOutcome<Option<Bytes>>> {
-        let spec = range_spec(range)?;
-        let target = match self.resolve_direct_target(reference, path).await? {
-            DirectOutcome::Done(Some(t)) => t,
-            DirectOutcome::Done(None) => return Ok(DirectOutcome::Done(None)),
-            DirectOutcome::Fallback => return Ok(DirectOutcome::Fallback),
-        };
         match self
-            .fetch_target(reference, path, target, Some(&spec), None)
+            .fetch_target(reference, path, target, Some(spec), None)
             .await?
         {
             DirectOutcome::Done(FetchResult::Missing) => Ok(DirectOutcome::Done(None)),
@@ -491,20 +519,61 @@ impl RemoteRepository {
                 Ok(DirectOutcome::Fallback)
             }
             DirectOutcome::Done(FetchResult::Bucket { resp, .. }) => {
-                if resp.status() == StatusCode::PARTIAL_CONTENT {
-                    let bytes = resp.bytes().await.map_err(bucket_transport_err)?;
-                    Ok(DirectOutcome::Done(Some(bytes)))
-                } else {
-                    let all = resp.bytes().await.map_err(bucket_transport_err)?;
-                    let r = range.resolve(all.len() as u64)?;
-                    let (a, b) = (
-                        usize::try_from(r.start).unwrap_or(usize::MAX),
-                        usize::try_from(r.end).unwrap_or(usize::MAX),
-                    );
-                    Ok(DirectOutcome::Done(Some(all.slice(a..b))))
-                }
+                let bytes = read_range_response(resp, range, bucket_transport_err).await?;
+                Ok(DirectOutcome::Done(Some(bytes)))
             }
         }
+    }
+
+    /// Direct ranged read for `Repo::get_range`.
+    ///
+    /// In `Auto`, small ranges (or ranges on small objects) finish in a single
+    /// server `GET` with `Range`; only when `Content-Length >= 1 MiB` (or a
+    /// commit-id URL is already cached) does the client switch to a direct
+    /// bucket read.
+    pub(crate) async fn direct_get_range(
+        &self,
+        reference: &str,
+        path: &str,
+        range: ByteRange,
+    ) -> Result<DirectOutcome<Option<Bytes>>> {
+        let spec = range_spec(range)?;
+        if self.client.direct.mode == DirectReadMode::Auto {
+            if let Some(target) = self.cached_target(reference, path, DIRECT_MIN_BYTES) {
+                return self
+                    .finish_direct_get_range(reference, path, target, range, &spec)
+                    .await;
+            }
+            let Some(resp) = self
+                .object_get(reference, path, &[("range", spec.as_str())])
+                .await?
+            else {
+                return Ok(DirectOutcome::Done(None));
+            };
+            if resp.content_length().is_some_and(|n| n >= DIRECT_MIN_BYTES) {
+                match self
+                    .locate_one(reference, path, DIRECT_MIN_BYTES, false)
+                    .await?
+                {
+                    DirectOutcome::Done(Some(target)) => {
+                        drop(resp);
+                        return self
+                            .finish_direct_get_range(reference, path, target, range, &spec)
+                            .await;
+                    }
+                    DirectOutcome::Fallback | DirectOutcome::Done(None) => {}
+                }
+            }
+            let bytes = read_range_response(resp, range, |e| transport(&e)).await?;
+            return Ok(DirectOutcome::Done(Some(bytes)));
+        }
+        let target = match self.locate_one(reference, path, 0, true).await? {
+            DirectOutcome::Done(Some(t)) => t,
+            DirectOutcome::Done(None) => return Ok(DirectOutcome::Done(None)),
+            DirectOutcome::Fallback => return Ok(DirectOutcome::Fallback),
+        };
+        self.finish_direct_get_range(reference, path, target, range, &spec)
+            .await
     }
 
     /// Direct streaming ranged read for `Repo::read_range`.
@@ -555,6 +624,24 @@ impl RemoteRepository {
                 }
             }
         }
+    }
+}
+
+async fn read_range_response(
+    resp: Response,
+    range: ByteRange,
+    map_err: impl FnOnce(reqwest::Error) -> Error,
+) -> Result<Bytes> {
+    if resp.status() == StatusCode::PARTIAL_CONTENT {
+        resp.bytes().await.map_err(map_err)
+    } else {
+        let all = resp.bytes().await.map_err(map_err)?;
+        let r = range.resolve(all.len() as u64)?;
+        let (a, b) = (
+            usize::try_from(r.start).unwrap_or(usize::MAX),
+            usize::try_from(r.end).unwrap_or(usize::MAX),
+        );
+        Ok(all.slice(a..b))
     }
 }
 

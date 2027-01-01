@@ -1,7 +1,7 @@
 //! Client integration tests for direct bucket reads (design 0028, #42).
 #![allow(clippy::too_many_lines)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -41,6 +41,7 @@ struct BucketState {
     hits: Arc<AtomicUsize>,
     reject_all_403: Arc<AtomicBool>,
     reject_sig: Arc<Mutex<Option<String>>>,
+    fail_statuses: Arc<Mutex<VecDeque<StatusCode>>>,
     corrupt_bytes: Arc<AtomicBool>,
     sig_counter: Arc<AtomicUsize>,
     saw_auth_header: Arc<AtomicBool>,
@@ -67,6 +68,9 @@ async fn bucket_get(
     }
     if st.reject_sig.lock().unwrap().as_deref() == Some(q.sig.as_str()) {
         return (StatusCode::FORBIDDEN, "expired").into_response();
+    }
+    if let Some(status) = st.fail_statuses.lock().unwrap().pop_front() {
+        return (status, "transient error").into_response();
     }
     let hook = st.on_next_404.lock().unwrap().take();
     if let Some(action) = hook {
@@ -168,8 +172,18 @@ impl Signer for MockSigner {
 
 struct Env {
     server_url: String,
+    server_requests: Arc<AtomicUsize>,
     bucket: BucketState,
     sign_calls: Arc<AtomicUsize>,
+}
+
+async fn count_requests(
+    State(counter): State<Arc<AtomicUsize>>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    counter.fetch_add(1, Ordering::Relaxed);
+    next.run(req).await
 }
 
 async fn setup(direct_enabled: bool, unreachable_bucket: bool) -> Env {
@@ -179,6 +193,7 @@ async fn setup(direct_enabled: bool, unreachable_bucket: bool) -> Env {
         hits: Arc::new(AtomicUsize::new(0)),
         reject_all_403: Arc::new(AtomicBool::new(false)),
         reject_sig: Arc::new(Mutex::new(None)),
+        fail_statuses: Arc::new(Mutex::new(VecDeque::new())),
         corrupt_bytes: Arc::new(AtomicBool::new(false)),
         sig_counter: Arc::new(AtomicUsize::new(0)),
         saw_auth_header: Arc::new(AtomicBool::new(false)),
@@ -215,12 +230,16 @@ async fn setup(direct_enabled: bool, unreachable_bucket: bool) -> Env {
         auth: AuthMode::None,
     });
     let audit = Arc::new(Audit::from_config(AuditConfig::default()));
-    let app = router_with_direct_reads(state, audit, BodyLimits::default(), None, direct);
+    let server_requests = Arc::new(AtomicUsize::new(0));
+    let app = router_with_direct_reads(state, audit, BodyLimits::default(), None, direct).layer(
+        axum::middleware::from_fn_with_state(server_requests.clone(), count_requests),
+    );
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
     Env {
         server_url: format!("http://{addr}"),
+        server_requests,
         bucket,
         sign_calls,
     }
@@ -620,4 +639,175 @@ async fn bucket_404_distinguishes_collected_commit_from_branch_changes() {
         !env.bucket.saw_auth_header.load(Ordering::Relaxed),
         "Authorization header must never be forwarded to bucket URLs"
     );
+}
+
+#[tokio::test]
+async fn small_reads_cost_one_request_in_auto() {
+    let env = setup(true, false).await;
+    let admin = Client::new(&env.server_url, Credentials::None)
+        .unwrap()
+        .with_direct_reads(DirectReadMode::Never);
+    let r = admin.create_repo("small-reqs", "main").await.unwrap();
+    r.set_protected_branches(vec![]).await.unwrap();
+    let small = Bytes::from_static(b"hello-small-world");
+    let big = Bytes::from(vec![b'M'; (1 << 20) + 64]);
+    r.put(
+        "main",
+        "small.bin",
+        small.clone(),
+        &ObjectOptions::default(),
+    )
+    .await
+    .unwrap();
+    r.put("main", "big.bin", big.clone(), &ObjectOptions::default())
+        .await
+        .unwrap();
+    let cid = r
+        .commit("main", "seed", BTreeMap::default(), None)
+        .await
+        .unwrap()
+        .to_string();
+
+    let auto_r = Client::new(&env.server_url, Credentials::None)
+        .unwrap()
+        .with_direct_reads(DirectReadMode::Auto)
+        .repo("small-reqs")
+        .await
+        .unwrap();
+
+    macro_rules! assert_one_server_req {
+        ($label:expr, $expr:expr, $expected:expr) => {{
+            let before = env.server_requests.load(Ordering::Relaxed);
+            assert_eq!($expr.await.unwrap(), Some($expected), $label);
+            let after = env.server_requests.load(Ordering::Relaxed);
+            assert_eq!(after - before, 1, "{} should cost 1 server request", $label);
+            assert_eq!(env.bucket.hits.load(Ordering::Relaxed), 0, $label);
+            assert_eq!(env.sign_calls.load(Ordering::Relaxed), 0, $label);
+        }};
+    }
+
+    assert_one_server_req!("get commit", auto_r.get(&cid, "small.bin"), small.clone());
+    assert_one_server_req!("get branch", auto_r.get("main", "small.bin"), small.clone());
+    assert_one_server_req!(
+        "get_range bounded",
+        auto_r.get_range(&cid, "small.bin", ByteRange::Bounded { start: 0, end: 5 }),
+        small.slice(0..5)
+    );
+    assert_one_server_req!(
+        "get_range from",
+        auto_r.get_range("main", "small.bin", ByteRange::From(0)),
+        small.clone()
+    );
+    assert_one_server_req!(
+        "get_range suffix",
+        auto_r.get_range(&cid, "small.bin", ByteRange::Suffix(5)),
+        small.slice(small.len() - 5..)
+    );
+
+    // Large range on a big object switches to direct on a cold cache.
+    let got = auto_r
+        .get_range(&cid, "big.bin", ByteRange::From(0))
+        .await
+        .unwrap();
+    assert_eq!(got, Some(big));
+    assert_eq!(env.bucket.hits.load(Ordering::Relaxed), 1);
+    assert_eq!(env.sign_calls.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn bucket_503_retries_then_falls_back_in_auto() {
+    let env = setup(true, false).await;
+    let admin = Client::new(&env.server_url, Credentials::None)
+        .unwrap()
+        .with_direct_reads(DirectReadMode::Never);
+    let r = admin.create_repo("retry-503", "main").await.unwrap();
+    r.set_protected_branches(vec![]).await.unwrap();
+    let big = Bytes::from(vec![b'R'; (1 << 20) + 32]);
+    r.put("main", "big.bin", big.clone(), &ObjectOptions::default())
+        .await
+        .unwrap();
+    let cid = r
+        .commit("main", "seed", BTreeMap::default(), None)
+        .await
+        .unwrap()
+        .to_string();
+
+    // Transient 503 twice then 200: both Auto and Always recover directly from the bucket.
+    let auto_r = Client::new(&env.server_url, Credentials::None)
+        .unwrap()
+        .with_direct_reads(DirectReadMode::Auto)
+        .repo("retry-503")
+        .await
+        .unwrap();
+    env.bucket.fail_statuses.lock().unwrap().extend([
+        StatusCode::SERVICE_UNAVAILABLE,
+        StatusCode::SERVICE_UNAVAILABLE,
+    ]);
+    let hits_before = env.bucket.hits.load(Ordering::Relaxed);
+    assert_eq!(
+        auto_r.get(&cid, "big.bin").await.unwrap(),
+        Some(big.clone())
+    );
+    assert_eq!(env.bucket.hits.load(Ordering::Relaxed) - hits_before, 3);
+
+    let always_r = Client::new(&env.server_url, Credentials::None)
+        .unwrap()
+        .with_direct_reads(DirectReadMode::Always)
+        .repo("retry-503")
+        .await
+        .unwrap();
+    env.bucket.fail_statuses.lock().unwrap().extend([
+        StatusCode::SERVICE_UNAVAILABLE,
+        StatusCode::SERVICE_UNAVAILABLE,
+    ]);
+    let hits_before = env.bucket.hits.load(Ordering::Relaxed);
+    assert_eq!(
+        always_r.get(&cid, "big.bin").await.unwrap(),
+        Some(big.clone())
+    );
+    assert_eq!(env.bucket.hits.load(Ordering::Relaxed) - hits_before, 3);
+
+    // Sustained 503: Auto retries 3 times then falls back to the server without
+    // locking out direct reads for 10 minutes.
+    env.bucket.fail_statuses.lock().unwrap().extend([
+        StatusCode::SERVICE_UNAVAILABLE,
+        StatusCode::SERVICE_UNAVAILABLE,
+        StatusCode::SERVICE_UNAVAILABLE,
+    ]);
+    let hits_before = env.bucket.hits.load(Ordering::Relaxed);
+    assert_eq!(
+        auto_r.get(&cid, "big.bin").await.unwrap(),
+        Some(big.clone())
+    );
+    assert_eq!(env.bucket.hits.load(Ordering::Relaxed) - hits_before, 3);
+
+    // Subsequent read hits the bucket again once it recovers.
+    let hits_before = env.bucket.hits.load(Ordering::Relaxed);
+    assert_eq!(
+        auto_r.get(&cid, "big.bin").await.unwrap(),
+        Some(big.clone())
+    );
+    assert_eq!(env.bucket.hits.load(Ordering::Relaxed) - hits_before, 1);
+
+    // Sustained 500: Auto retries 3 times then falls back to the server.
+    env.bucket.fail_statuses.lock().unwrap().extend([
+        StatusCode::INTERNAL_SERVER_ERROR,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        StatusCode::INTERNAL_SERVER_ERROR,
+    ]);
+    let hits_before = env.bucket.hits.load(Ordering::Relaxed);
+    assert_eq!(auto_r.get(&cid, "big.bin").await.unwrap(), Some(big));
+    assert_eq!(env.bucket.hits.load(Ordering::Relaxed) - hits_before, 3);
+
+    // Sustained 503 in Always: retries 3 times and returns sanitized error.
+    env.bucket.fail_statuses.lock().unwrap().extend([
+        StatusCode::SERVICE_UNAVAILABLE,
+        StatusCode::SERVICE_UNAVAILABLE,
+        StatusCode::SERVICE_UNAVAILABLE,
+    ]);
+    let hits_before = env.bucket.hits.load(Ordering::Relaxed);
+    let err = always_r.get(&cid, "big.bin").await.unwrap_err();
+    assert_eq!(env.bucket.hits.load(Ordering::Relaxed) - hits_before, 3);
+    assert!(matches!(err, Error::Remote { status: 503, .. }), "{err}");
+    assert!(!err.to_string().contains("sig="), "{err}");
 }

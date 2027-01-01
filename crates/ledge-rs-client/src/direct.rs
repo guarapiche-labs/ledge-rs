@@ -21,6 +21,12 @@ pub(crate) const FALLBACK_DURATION: Duration = Duration::from_mins(10);
 const MAX_CACHE_ENTRIES: usize = 4096;
 /// Upper bound on URL lifetime accepted when caching.
 const MAX_CACHE_TTL: Duration = Duration::from_hours(1);
+/// Connect timeout for direct bucket requests (no total timeout, so large downloads can finish).
+pub(crate) const BUCKET_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Transient bucket `5xx` / `429` retry attempts before falling back in [`DirectReadMode::Auto`].
+pub(crate) const BUCKET_TRANSIENT_RETRIES: u32 = 2;
+/// Upper bound on wait time between transient bucket retries.
+const MAX_BUCKET_RETRY_WAIT: Duration = Duration::from_secs(2);
 
 /// How [`RemoteRepository`](crate::RemoteRepository) chooses between direct
 /// bucket reads (`POST .../locations`) and streaming through `ledge-server`.
@@ -388,6 +394,38 @@ pub(crate) fn bucket_status_err(status: reqwest::StatusCode, detail: &str) -> Er
     }
 }
 
+/// Build the HTTP client used for direct object-storage requests.
+///
+/// Sets a short connect timeout so silently dropped firewall traffic falls
+/// back quickly, without imposing a total request timeout that would cut off
+/// large downloads.
+pub(crate) fn build_bucket_http(connect_timeout: Duration) -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .user_agent(concat!("ledge-rs-client/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(connect_timeout)
+        .build()
+        .map_err(bucket_transport_err)
+}
+
+/// Delay before retrying a transient bucket `5xx` or `429` response.
+pub(crate) fn bucket_retry_wait(resp: &reqwest::Response, attempt: u32) -> Duration {
+    if let Some(secs) = resp
+        .headers()
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok())
+    {
+        return Duration::from_secs(secs).min(MAX_BUCKET_RETRY_WAIT);
+    }
+    let base = Duration::from_millis(100u64 << attempt).min(MAX_BUCKET_RETRY_WAIT);
+    let jitter = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos())
+        .wrapping_add(attempt.wrapping_mul(7_919))
+        % 50;
+    (base + Duration::from_millis(u64::from(jitter))).min(MAX_BUCKET_RETRY_WAIT)
+}
+
 /// Collect a whole object body from `inner` while verifying its BLAKE3 digest.
 pub(crate) async fn collect_verified(
     mut inner: ByteStream,
@@ -470,5 +508,44 @@ mod tests {
             stream::once(async { Ok(Bytes::from_static(b"tampered!!!")) }).boxed();
         let err = collect_verified(bad_stream, &good, "p").await.unwrap_err();
         assert!(matches!(err, Error::Corrupt { key, .. } if key == "p"));
+    }
+
+    #[tokio::test]
+    async fn bucket_http_has_no_total_request_timeout() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let mut seen = Vec::new();
+            while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = sock.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                seen.extend_from_slice(&buf[..n]);
+            }
+            sock.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nhello",
+            )
+            .await
+            .unwrap();
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            sock.write_all(b"world").await.unwrap();
+        });
+
+        let client = build_bucket_http(Duration::from_millis(50)).unwrap();
+        let body = client
+            .get(format!("http://{addr}/obj"))
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        assert_eq!(body, Bytes::from_static(b"helloworld"));
+        server.await.unwrap();
     }
 }
