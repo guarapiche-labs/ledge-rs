@@ -15,6 +15,7 @@
 use std::sync::Arc;
 
 use object_store::ObjectStore;
+#[cfg(any(feature = "s3", feature = "azure"))]
 use object_store::signer::Signer;
 
 use crate::error::{Error, Result};
@@ -28,7 +29,9 @@ pub struct ParsedLocation {
     pub store: Arc<dyn ObjectStore>,
     /// Key prefix inside the bucket/container (trimmed; empty for local stores).
     pub prefix: String,
-    /// Presigned URL signer when the backend supports it (S3, Azure).
+    /// Presigned URL signer when the backend supports it (S3, Azure). Only
+    /// with the `s3` or `azure` feature: `object_store` has no signer otherwise.
+    #[cfg(any(feature = "s3", feature = "azure"))]
     pub signer: Option<Arc<dyn Signer>>,
     /// Base bucket/container URI for opt-in plain direct reads (e.g.
     /// `"s3://bucket"` or `"az://container"`).
@@ -48,6 +51,7 @@ pub fn parse_full(location: &str) -> Result<ParsedLocation> {
         return Ok(ParsedLocation {
             store: Arc::new(object_store::memory::InMemory::new()),
             prefix: String::new(),
+            #[cfg(any(feature = "s3", feature = "azure"))]
             signer: None,
             plain_base: None,
         });
@@ -70,6 +74,7 @@ pub fn parse_full(location: &str) -> Result<ParsedLocation> {
     Ok(ParsedLocation {
         store: LocalStore::arc(dir)?,
         prefix: String::new(),
+        #[cfg(any(feature = "s3", feature = "azure"))]
         signer: None,
         plain_base: None,
     })
@@ -200,12 +205,14 @@ mod tests {
     #[test]
     fn parse_full_local_and_memory_have_no_signer_or_plain_base() {
         let mem = parse_full("memory://").unwrap();
+        #[cfg(any(feature = "s3", feature = "azure"))]
         assert!(mem.signer.is_none());
         assert!(mem.plain_base.is_none());
         assert_eq!(mem.prefix, "");
 
         let tmp = tempfile::tempdir().unwrap();
         let loc = parse_full(&format!("file://{}", tmp.path().display())).unwrap();
+        #[cfg(any(feature = "s3", feature = "azure"))]
         assert!(loc.signer.is_none());
         assert!(loc.plain_base.is_none());
     }
