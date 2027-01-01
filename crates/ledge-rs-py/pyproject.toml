@@ -57,7 +57,9 @@ ledge = "ledgers.fs:LedgeFileSystem"
 # Development tools; `uv sync` installs this group by default.
 dev = ["maturin>=1.16,<2", "pytest>=8", "pytest-cov>=7"]
 # Third-party readers and writers the fsspec and DataFrame tests exercise (`uv sync --group interop`).
-interop = ["pandas>=2", "pyarrow>=15", "duckdb>=1.1"]
+# PyArrow: older wheels bundle a Brotli with a buffer overflow in its decoder;
+# 26.0.1 is fixed, and has no build for Python 3.10 (those tests are skipped).
+interop = ["pandas>=2", "pyarrow>=26.0.1; python_version >= '3.11'", "duckdb>=1.1"]
 # The repository's tool tests (tools/, #316): `mise run tools:test`. Exact
 # pins; uv.lock holds the hashes. The wall's engines themselves never import
 # these (tools/test_engines_stdlib.py).
