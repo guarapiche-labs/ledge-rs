@@ -7,6 +7,7 @@ use ledge_rs_core as core;
 use pyo3::prelude::*;
 use pyo3::types::PyList;
 
+use super::iterators::DiffIter;
 use super::{Repository, UPLOAD_CONCURRENCY, change_kind, strategy};
 use crate::block;
 use crate::content::{self, Failed};
@@ -177,6 +178,29 @@ impl Repository {
             }
         }
         Ok(out)
+    }
+
+    /// Lazily iterate over committed differences between two refs, one page at
+    /// a time (releasing the GIL for each page fetch).
+    ///
+    /// Resolves `left` and `right` once on the first page fetch so every page
+    /// belongs to the same pair of commits. Yields `(path, kind)` tuples, or
+    /// `Change` records with `detail=True`.
+    #[pyo3(signature = (left, right, *, detail = false, page_size = 1000))]
+    fn diff_iter(
+        &self,
+        left: &str,
+        right: &str,
+        detail: bool,
+        page_size: isize,
+    ) -> PyResult<DiffIter> {
+        DiffIter::new(
+            self.inner.clone(),
+            left.to_owned(),
+            right.to_owned(),
+            detail,
+            page_size,
+        )
     }
 
     /// First-parent history: list of `CommitInfo` records (`id`, `message`,

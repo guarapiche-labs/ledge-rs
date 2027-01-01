@@ -19,6 +19,7 @@ use crate::errors::{LedgeError, invalid_argument};
 use crate::stores::{azure_store, client, s3_store};
 
 mod commits;
+pub(crate) mod iterators;
 mod maintenance;
 mod objects;
 mod refs;

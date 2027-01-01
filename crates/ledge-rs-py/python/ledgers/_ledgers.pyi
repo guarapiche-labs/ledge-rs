@@ -1,12 +1,13 @@
 import os
 from collections.abc import Iterator
-from typing import BinaryIO, Literal, Protocol, TypedDict, overload
+from typing import BinaryIO, Literal, Protocol, overload
 
 from ledgers._records import (
     Change,
     CommitInfo,
     FsckReport,
     GcReport,
+    ListEntry,
     ObjectStat,
     SignatureReport,
 )
@@ -52,17 +53,6 @@ class ArrowStreamExportable(Protocol):
 ChangeKind = Literal["added", "removed", "changed"]
 Compression = Literal["none", "snappy", "gzip", "lz4", "zstd", "brotli"]
 Strategy = Literal["fail", "source-wins", "dest-wins"]
-
-class ListEntry(TypedDict, total=False):
-    """`list(..., detail=True)`: directories have only `path` and `type`."""
-
-    path: str
-    type: Literal["file", "directory"]
-    size: int
-    checksum: str
-    content_type: str | None
-    mtime_ms: int
-    metadata: dict[str, str]
 
 class ObjectWriter:
     """A chunked streaming writer for one object on a branch (`Repository.open_write`).
@@ -422,9 +412,47 @@ class Repository:
     ) -> list[str] | list[ListEntry]:
         """Paths under `prefix` on `reference`, sorted. With `recursive=False`,
         only the directory `prefix`: its files and its sub-directories (which
-        end in `/`). With `detail=True`, dicts instead of paths: `path`,
-        `type` (`"file"` or `"directory"`) and, for files, `size`,
-        `checksum`, `content_type`, `mtime_ms` and `metadata`."""
+        end in `/`). With `detail=True`, `ListEntry` records instead of paths:
+        `path`, `type` (`"file"` or `"directory"`) and, for files, `size`,
+        `checksum`, `content_type`, `mtime_ms`, `mtime`, `metadata` and
+        `address`."""
+    @overload
+    def list_iter(
+        self,
+        reference: str,
+        prefix: str = "",
+        *,
+        recursive: bool = True,
+        detail: Literal[False] = False,
+        page_size: int = 1000,
+    ) -> Iterator[str]: ...
+    @overload
+    def list_iter(
+        self,
+        reference: str,
+        prefix: str = "",
+        *,
+        recursive: bool = True,
+        detail: Literal[True],
+        page_size: int = 1000,
+    ) -> Iterator[ListEntry]: ...
+    def list_iter(
+        self,
+        reference: str,
+        prefix: str = "",
+        *,
+        recursive: bool = True,
+        detail: bool = False,
+        page_size: int = 1000,
+    ) -> Iterator[str] | Iterator[ListEntry]:
+        """Lazily iterate over paths under `prefix` on `reference`, one page at a
+        time (releasing the GIL for each page fetch).
+
+        With `recursive=False`, yields only the directory `prefix`: its files
+        and sub-directories (ending in `/`). With `detail=True`, yields
+        `ListEntry` records instead of paths. Pages of a branch can come from
+        different commits if it moves in between; pass `repo.resolve(branch)`
+        to pin them."""
     def commit(
         self, branch: str, message: str, metadata: dict[str, str] | None = None, *, author: str | None = None
     ) -> str:
@@ -456,6 +484,23 @@ class Repository:
         """Committed differences between two refs: list of
         `(path, 'added'|'removed'|'changed')`, or with `detail=True`, list of
         `Change` records carrying `before` and `after` `ObjectStat` entries."""
+    @overload
+    def diff_iter(
+        self, left: str, right: str, *, detail: Literal[False] = False, page_size: int = 1000
+    ) -> Iterator[tuple[str, ChangeKind]]: ...
+    @overload
+    def diff_iter(
+        self, left: str, right: str, *, detail: Literal[True], page_size: int = 1000
+    ) -> Iterator[Change]: ...
+    def diff_iter(
+        self, left: str, right: str, *, detail: bool = False, page_size: int = 1000
+    ) -> Iterator[tuple[str, ChangeKind]] | Iterator[Change]:
+        """Lazily iterate over committed differences between two refs, one page at
+        a time (releasing the GIL for each page fetch).
+
+        Resolves `left` and `right` once on the first page fetch so every page
+        belongs to the same pair of commits. Yields `(path, kind)` tuples, or
+        `Change` records with `detail=True`."""
     def diff_rows(self, left: str, right: str, path: str) -> RowDiff:
         """Row-level diff of a tabular file (CSV, TSV, Parquet, JSON lines)
         between the commits `left` and `right` point at: the rows only in

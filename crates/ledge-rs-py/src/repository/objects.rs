@@ -4,9 +4,10 @@ use std::collections::BTreeMap;
 
 use ledge_rs_core as core;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyList};
+use pyo3::types::{PyBytes, PyList};
 
 use super::Repository;
+use super::iterators::ListIter;
 use crate::content::{self, Content};
 use crate::errors::to_py;
 use crate::records;
@@ -191,9 +192,10 @@ impl Repository {
 
     /// Paths under `prefix` on `reference`, sorted. With `recursive=False`,
     /// only the directory `prefix`: its files and its sub-directories (which
-    /// end in `/`). With `detail=True`, dicts instead of paths: `path`,
-    /// `type` (`"file"` or `"directory"`) and, for files, `size`,
-    /// `checksum`, `content_type`, `mtime_ms` and `metadata`.
+    /// end in `/`). With `detail=True`, `ListEntry` records instead of paths:
+    /// `path`, `type` (`"file"` or `"directory"`) and, for files, `size`,
+    /// `checksum`, `content_type`, `mtime_ms`, `mtime`, `metadata` and
+    /// `address`.
     #[pyo3(signature = (reference, prefix = "", *, recursive = true, detail = false))]
     fn list<'py>(
         &self,
@@ -234,22 +236,36 @@ impl Repository {
                 out.append(path)?;
                 continue;
             }
-            let d = PyDict::new(py);
-            d.set_item("path", &path)?;
-            match entry {
-                Some(e) => {
-                    d.set_item("type", "file")?;
-                    d.set_item("size", e.size)?;
-                    d.set_item("checksum", e.checksum)?;
-                    d.set_item("content_type", e.content_type)?;
-                    d.set_item("mtime_ms", e.mtime_ms)?;
-                    d.set_item("metadata", e.metadata)?;
-                }
-                None => d.set_item("type", "directory")?,
-            }
-            out.append(d)?;
+            out.append(records::list_entry(py, &path, entry)?)?;
         }
         Ok(out)
+    }
+
+    /// Lazily iterate over paths under `prefix` on `reference`, one page at a
+    /// time (releasing the GIL for each page fetch).
+    ///
+    /// With `recursive=False`, yields only the directory `prefix`: its files
+    /// and sub-directories (ending in `/`). With `detail=True`, yields
+    /// `ListEntry` records instead of paths. Pages of a branch can come from
+    /// different commits if it moves in between; pass `repo.resolve(branch)`
+    /// to pin them.
+    #[pyo3(signature = (reference, prefix = "", *, recursive = true, detail = false, page_size = 1000))]
+    fn list_iter(
+        &self,
+        reference: &str,
+        prefix: &str,
+        recursive: bool,
+        detail: bool,
+        page_size: isize,
+    ) -> PyResult<ListIter> {
+        ListIter::new(
+            self.inner.clone(),
+            reference.to_owned(),
+            prefix.to_owned(),
+            recursive,
+            detail,
+            page_size,
+        )
     }
 }
 
