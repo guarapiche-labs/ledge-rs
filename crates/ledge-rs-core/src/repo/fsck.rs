@@ -7,7 +7,11 @@ use std::collections::{HashMap, HashSet};
 use futures::{StreamExt, TryStreamExt};
 use serde::de::DeserializeOwned;
 
-use super::{Repository, commit_key, staging_key, staging_prefix, validate_entry};
+use super::compact::{COMPACT_INDEX_VERSION, CompactIndex, decode_segment};
+use super::{
+    Repository, commit_key, staging_compact_index_key, staging_compact_run_prefix, staging_key,
+    staging_prefix, validate_entry,
+};
 use crate::entry::Entry;
 use crate::error::Result;
 use crate::id::{CommitId, TreeId};
@@ -61,6 +65,9 @@ pub enum ProblemKind {
     NodeInvalid,
     /// An uncommitted record that doesn't decode, or is misplaced or invalid.
     StagedCorrupt,
+    /// A compacted staging index or segment that is missing, corrupt, out of
+    /// order, or disagrees with the raw staging records (design 0026).
+    StagingCompactionMismatch,
     /// Referenced data that is missing.
     DataMissing,
     /// Referenced data whose size differs from the entry's.
@@ -83,6 +90,7 @@ impl ProblemKind {
             Self::NodeCorrupt => "node-corrupt",
             Self::NodeInvalid => "node-invalid",
             Self::StagedCorrupt => "staged-corrupt",
+            Self::StagingCompactionMismatch => "staging-compaction-mismatch",
             Self::DataMissing => "data-missing",
             Self::DataSize => "data-size",
             Self::DataChecksum => "data-checksum",
@@ -96,7 +104,7 @@ impl ProblemKind {
     }
 }
 
-const ALL_KINDS: [ProblemKind; 12] = [
+const ALL_KINDS: [ProblemKind; 13] = [
     ProblemKind::RefCorrupt,
     ProblemKind::RefDangling,
     ProblemKind::CommitMissing,
@@ -106,6 +114,7 @@ const ALL_KINDS: [ProblemKind; 12] = [
     ProblemKind::NodeCorrupt,
     ProblemKind::NodeInvalid,
     ProblemKind::StagedCorrupt,
+    ProblemKind::StagingCompactionMismatch,
     ProblemKind::DataMissing,
     ProblemKind::DataSize,
     ProblemKind::DataChecksum,
@@ -211,10 +220,11 @@ impl Repository {
         let snapshot = self.fsck_refs_snapshot().await?;
         let mut scan = Scan::default();
         scan.report.refs = snapshot.len();
-        let (roots, tokens) = scan.refs(&snapshot);
+        let (roots, tokens, compacted) = scan.refs(&snapshot);
         let trees = self.fsck_commits(&mut scan, roots).await?;
         self.fsck_trees(&mut scan, trees).await?;
         self.fsck_staged(&mut scan, tokens).await?;
+        self.fsck_compacted(&mut scan, compacted).await?;
         // Data last: everything referenced above was written before it.
         self.fsck_data(&mut scan, opts.verify_data).await?;
         let Scan {
@@ -418,6 +428,174 @@ impl Repository {
         Ok(())
     }
 
+    /// Check each referenced compaction index and its segments, bypassing caches,
+    /// and sample a few lines per segment against the raw staging records (design 0026).
+    async fn fsck_compacted(
+        &self,
+        scan: &mut Scan,
+        compacted: Vec<(String, String, String)>,
+    ) -> Result<()> {
+        let store = &self.inner.store;
+        let mut seen = HashSet::new();
+        for (token, run_id, branch) in compacted {
+            if !seen.insert((token.clone(), run_id.clone())) {
+                continue;
+            }
+            let index_key = staging_compact_index_key(&token, &run_id);
+            let Some((bytes, _)) = store.get(&index_key).await? else {
+                scan.problem(
+                    ProblemKind::StagingCompactionMismatch,
+                    index_key,
+                    format!("missing compaction index for {token} on {branch}"),
+                );
+                continue;
+            };
+            let index = match decode::<CompactIndex>(&bytes) {
+                Ok(idx) => idx,
+                Err(e) => {
+                    scan.problem(ProblemKind::StagingCompactionMismatch, index_key, e);
+                    continue;
+                }
+            };
+            if index.v != COMPACT_INDEX_VERSION {
+                scan.problem(
+                    ProblemKind::StagingCompactionMismatch,
+                    index_key,
+                    format!("unsupported compaction index version {}", index.v),
+                );
+                continue;
+            }
+            let counted: Option<usize> = index
+                .segments
+                .iter()
+                .try_fold(0usize, |acc, s| acc.checked_add(s.count));
+            if counted != Some(index.records) {
+                scan.problem(
+                    ProblemKind::StagingCompactionMismatch,
+                    index_key.clone(),
+                    format!(
+                        "segment counts sum to {:?}, index says {}",
+                        counted, index.records
+                    ),
+                );
+            }
+            let run_prefix = staging_compact_run_prefix(&token, &run_id);
+            let mut prev_last: Option<&str> = None;
+            for seg in &index.segments {
+                if let Some(prev) = prev_last
+                    && seg.first.as_str() <= prev
+                {
+                    scan.problem(
+                        ProblemKind::StagingCompactionMismatch,
+                        seg.key.clone(),
+                        format!("segment overlaps or is out of order after {prev:?}"),
+                    );
+                }
+                prev_last = Some(&seg.last);
+                self.fsck_compacted_segment(scan, &token, &branch, &run_prefix, seg)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Verify one compacted segment's key, digest, ordering, bounds, and a
+    /// deterministic sample of lines against the raw staging records.
+    async fn fsck_compacted_segment(
+        &self,
+        scan: &mut Scan,
+        token: &str,
+        branch: &str,
+        run_prefix: &str,
+        seg: &super::compact::CompactSegmentRef,
+    ) -> Result<()> {
+        let store = &self.inner.store;
+        if !seg.key.starts_with(run_prefix) {
+            scan.problem(
+                ProblemKind::StagingCompactionMismatch,
+                seg.key.clone(),
+                format!("segment key outside {run_prefix}"),
+            );
+            return Ok(());
+        }
+        let Some((seg_bytes, _)) = store.get(&seg.key).await? else {
+            scan.problem(
+                ProblemKind::StagingCompactionMismatch,
+                seg.key.clone(),
+                format!("missing compaction segment for {token} on {branch}"),
+            );
+            return Ok(());
+        };
+        let got_hash = blake3::hash(&seg_bytes).to_hex().to_string();
+        if got_hash != seg.blake3 {
+            scan.problem(
+                ProblemKind::StagingCompactionMismatch,
+                seg.key.clone(),
+                format!(
+                    "BLAKE3 {} expected {}",
+                    short(&got_hash),
+                    short(&seg.blake3)
+                ),
+            );
+            return Ok(());
+        }
+        let lines = match decode_segment(&seg_bytes, &seg.key) {
+            Ok(l) => l,
+            Err(e) => {
+                scan.problem(
+                    ProblemKind::StagingCompactionMismatch,
+                    seg.key.clone(),
+                    e.to_string(),
+                );
+                return Ok(());
+            }
+        };
+        if lines.is_empty() || lines.len() != seg.count {
+            scan.problem(
+                ProblemKind::StagingCompactionMismatch,
+                seg.key.clone(),
+                format!("{} records in segment, expected {}", lines.len(), seg.count),
+            );
+            return Ok(());
+        }
+        if lines[0].0 != seg.first || lines[lines.len() - 1].0 != seg.last {
+            scan.problem(
+                ProblemKind::StagingCompactionMismatch,
+                seg.key.clone(),
+                format!(
+                    "bounds {:?}..={:?} do not match index {:?}..={:?}",
+                    lines[0].0,
+                    lines[lines.len() - 1].0,
+                    seg.first,
+                    seg.last
+                ),
+            );
+        }
+        for idx in sample_indices(lines.len(), 8) {
+            let (path, seg_entry) = &lines[idx];
+            let raw_key = staging_key(token, path);
+            match store.get(&raw_key).await? {
+                None => scan.problem(
+                    ProblemKind::StagingCompactionMismatch,
+                    seg.key.clone(),
+                    format!("raw record missing for {path} ({raw_key})"),
+                ),
+                Some((raw_bytes, _)) => match decode::<StagedRecord>(&raw_bytes) {
+                    Ok(raw) if raw.path == *path && raw.entry == *seg_entry => {}
+                    Ok(_) => scan.problem(
+                        ProblemKind::StagingCompactionMismatch,
+                        seg.key.clone(),
+                        format!("raw record disagrees with compacted entry for {path}"),
+                    ),
+                    Err(e) => {
+                        scan.problem(ProblemKind::StagingCompactionMismatch, raw_key, e);
+                    }
+                },
+            }
+        }
+        Ok(())
+    }
+
     /// Referenced data: present with the right size; optionally re-hashed.
     async fn fsck_data(&self, scan: &mut Scan, verify: DataCheck) -> Result<()> {
         let store = &self.inner.store;
@@ -505,6 +683,21 @@ fn sampled(salt: &str, address: &str, rate: f64) -> bool {
 type Root = (CommitId, String);
 /// A staging token a branch references, with the branch's key.
 type LiveToken = (String, String);
+/// A compacted staging token `(token, run_id, branch_key)`.
+type CompactedToken = (String, String, String);
+
+/// Up to `max` deterministic indices spanning `0..len` (always including the ends).
+fn sample_indices(len: usize, max: usize) -> Vec<usize> {
+    if len <= max {
+        return (0..len).collect();
+    }
+    let mut out = Vec::with_capacity(max);
+    for i in 0..max {
+        out.push(i * (len - 1) / (max - 1));
+    }
+    out.dedup();
+    out
+}
 
 /// A parent's claim about one child node.
 struct Edge {
@@ -539,17 +732,31 @@ impl Scan {
             });
     }
 
-    /// Decode the refs; returns root commits and live staging tokens, each
-    /// with the ref key they came from.
-    fn refs(&mut self, snapshot: &[(String, Vec<u8>)]) -> (Vec<Root>, Vec<LiveToken>) {
+    /// Decode the refs; returns root commits, live staging tokens, and
+    /// compacted staging tokens, each with the ref key they came from.
+    fn refs(
+        &mut self,
+        snapshot: &[(String, Vec<u8>)],
+    ) -> (Vec<Root>, Vec<LiveToken>, Vec<CompactedToken>) {
         let mut roots = Vec::new();
         let mut tokens = Vec::new();
+        let mut compacted = Vec::new();
         for (key, bytes) in snapshot {
             if key.starts_with(BRANCHES) {
                 match decode::<BranchState>(bytes) {
                     Ok(s) => {
                         roots.push((s.commit, key.clone()));
                         tokens.extend(s.tokens().into_iter().map(|t| (t, key.clone())));
+                        for (tok, run_id) in &s.compacted {
+                            if !s.sealed.contains(tok) {
+                                self.problem(
+                                    ProblemKind::StagingCompactionMismatch,
+                                    key.clone(),
+                                    format!("compacted token {tok} is not in sealed"),
+                                );
+                            }
+                            compacted.push((tok.clone(), run_id.clone(), key.clone()));
+                        }
                     }
                     Err(e) => self.problem(ProblemKind::RefCorrupt, key.clone(), e),
                 }
@@ -560,7 +767,7 @@ impl Scan {
                 }
             }
         }
-        (roots, tokens)
+        (roots, tokens, compacted)
     }
 
     /// Check one decoded node; queue its children and their claims.

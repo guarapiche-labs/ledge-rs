@@ -117,6 +117,22 @@ pub(super) fn staging_key(token: &str, path: &str) -> String {
     format!("{}{}", staging_prefix(token), &h[..40])
 }
 
+/// Prefix of compacted staging runs (design 0026). Kept outside `_ledge/staging/`
+/// so older readers never list or try to decode indexes/segments as records.
+pub(super) const STAGING_COMPACT_PREFIX: &str = "_ledge/staging-compact";
+
+pub(super) fn staging_compact_run_prefix(token: &str, run_id: &str) -> String {
+    format!("{STAGING_COMPACT_PREFIX}/{token}/{run_id}/")
+}
+
+pub(super) fn staging_compact_index_key(token: &str, run_id: &str) -> String {
+    format!("{STAGING_COMPACT_PREFIX}/{token}/{run_id}/index.json")
+}
+
+pub(super) fn staging_compact_segment_key(token: &str, run_id: &str, seq: usize) -> String {
+    format!("{STAGING_COMPACT_PREFIX}/{token}/{run_id}/{seq}.jsonl")
+}
+
 pub(super) fn validate_name(what: &'static str, name: &str) -> Result<()> {
     let ok = !name.is_empty()
         && name.len() <= 128

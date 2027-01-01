@@ -202,12 +202,13 @@ impl Repository {
             }
             // 2. build
             let head = self.commit_info(state.commit).await?;
-            let staged = self.read_staged(&remaining).await?;
+            let staged = self.read_staged(&remaining, &state.compacted, None).await?;
             let staged_paths: Option<Vec<String>> =
                 self.observed().then(|| staged.keys().cloned().collect());
             let tree = self.inner.trees.apply(head.tree, staged).await?;
             let mut publish = state.clone();
             publish.sealed.retain(|t| !remaining.contains(t));
+            publish.compacted.retain(|t, _| publish.sealed.contains(t));
             publish.seq += 1;
             let id = if tree == head.tree {
                 None // only no-op changes: drop the tokens, keep the head

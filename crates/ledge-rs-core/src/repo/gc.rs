@@ -40,8 +40,8 @@ use std::time::Duration;
 use futures::{StreamExt, TryStreamExt};
 
 use super::{
-    MAX_ATTEMPTS, RETIRED_PREFIX, Repository, RetiredMarker, backoff, decode_retired_marker,
-    new_token, now_ms, retired_key,
+    MAX_ATTEMPTS, RETIRED_PREFIX, Repository, RetiredMarker, STAGING_COMPACT_PREFIX, backoff,
+    decode_retired_marker, new_token, now_ms, retired_key,
 };
 use crate::error::{Error, Result};
 use crate::id::{CommitId, TreeId};
@@ -289,7 +289,7 @@ impl Repository {
         // several merges them by path, and one branch's uncommitted file
         // would hide another's at the same path (#389).
         for token in &new_tokens {
-            let records = self.read_staged(std::slice::from_ref(token)).await?;
+            let records = self.read_staged_raw(std::slice::from_ref(token)).await?;
             m.live
                 .extend(records.into_values().flatten().map(|e| e.address));
         }
@@ -549,7 +549,7 @@ impl Repository {
     /// return it. A dry run reads but does not write.
     async fn gc_record_dead_tokens(
         &self,
-        dead: &HashMap<String, Vec<String>>,
+        dead: &HashSet<String>,
         now: i64,
         dry_run: bool,
     ) -> Result<std::collections::BTreeMap<String, i64>> {
@@ -562,8 +562,8 @@ impl Repository {
                 }
                 None => DeadTokens::default(),
             };
-            state.tokens.retain(|t, _| dead.contains_key(t));
-            for t in dead.keys() {
+            state.tokens.retain(|t, _| dead.contains(t));
+            for t in dead {
                 state.tokens.entry(t.clone()).or_insert(now);
             }
             if dry_run {
@@ -598,6 +598,53 @@ impl Repository {
             .collect())
     }
 
+    /// List keys under `prefix` grouped by the first path component after `prefix/`.
+    async fn gc_list_by_token(&self, prefix: &str) -> Result<HashMap<String, Vec<String>>> {
+        let slash = format!("{prefix}/");
+        let mut by_token: HashMap<String, Vec<String>> = HashMap::new();
+        for key in self.inner.store.list(prefix).await? {
+            if let Some(token) = key.strip_prefix(&slash).and_then(|r| r.split('/').next()) {
+                by_token.entry(token.to_owned()).or_default().push(key);
+            }
+        }
+        Ok(by_token)
+    }
+
+    /// Collect dead raw and compacted token keys, track first-seen times, and
+    /// return keys whose grace period has elapsed.
+    async fn gc_collect_dead_tokens(
+        &self,
+        (by_token, compact_by_token): (HashMap<String, Vec<String>>, HashMap<String, Vec<String>>),
+        live_tokens: &HashSet<String>,
+        (now, grace_ms, dry_run): (i64, i64, bool),
+        report: &mut GcReport,
+    ) -> Result<Vec<String>> {
+        let mut dead: HashMap<String, (Vec<String>, Vec<String>)> = HashMap::new();
+        for (t, keys) in by_token {
+            if !live_tokens.contains(&t) {
+                dead.entry(t).or_default().0 = keys;
+            }
+        }
+        for (t, keys) in compact_by_token {
+            if !live_tokens.contains(&t) {
+                dead.entry(t).or_default().1 = keys;
+            }
+        }
+        let dead_ids: HashSet<String> = dead.keys().cloned().collect();
+        let first_seen = self.gc_record_dead_tokens(&dead_ids, now, dry_run).await?;
+        let mut doomed: Vec<String> = Vec::new();
+        for (token, (raw_keys, compact_keys)) in dead {
+            let seen = first_seen.get(&token).copied().unwrap_or(now);
+            if now - seen >= grace_ms {
+                report.tokens_deleted += 1;
+                report.records_deleted += raw_keys.len();
+                doomed.extend(raw_keys);
+                doomed.extend(compact_keys);
+            }
+        }
+        Ok(doomed)
+    }
+
     /// Delete unreferenced data objects and staging tokens older than
     /// `opts.grace` (see the module docs for what is and is not collected).
     pub async fn gc(&self, opts: GcOptions) -> Result<GcReport> {
@@ -610,18 +657,8 @@ impl Repository {
         // 1. Candidates are listed *before* the refs are read. A token that
         //    exists now but is unreferenced by refs read later is truly dead
         //    (tokens never come back); anything created later is not a candidate.
-        let mut by_token: HashMap<String, Vec<String>> = HashMap::new();
-        for key in self.inner.store.list("_ledge/staging").await? {
-            if let Some(token) = key
-                .strip_prefix("_ledge/staging/")
-                .and_then(|r| r.split('/').next())
-            {
-                by_token
-                    .entry(token.to_owned())
-                    .or_default()
-                    .push(key.clone());
-            }
-        }
+        let by_token = self.gc_list_by_token("_ledge/staging").await?;
+        let compact_by_token = self.gc_list_by_token(STAGING_COMPACT_PREFIX).await?;
         let data = self.inner.store.list_meta("data").await?;
         // Every commit, and those already retired (design 0016).
         let all_commits = self.inner.store.list("_ledge/commits").await?;
@@ -648,20 +685,14 @@ impl Repository {
         report.live_data = marks.live.len();
         let now = now_ms();
 
-        let dead: HashMap<String, Vec<String>> = by_token
-            .into_iter()
-            .filter(|(t, _)| !marks.tokens.contains(t))
-            .collect();
-        let first_seen = self.gc_record_dead_tokens(&dead, now, opts.dry_run).await?;
-        let mut doomed: Vec<String> = Vec::new();
-        for (token, keys) in dead {
-            let seen = first_seen.get(&token).copied().unwrap_or(now);
-            if now - seen >= grace_ms {
-                report.tokens_deleted += 1;
-                report.records_deleted += keys.len();
-                doomed.extend(keys);
-            }
-        }
+        let mut doomed = self
+            .gc_collect_dead_tokens(
+                (by_token, compact_by_token),
+                &marks.tokens,
+                (now, grace_ms, opts.dry_run),
+                &mut report,
+            )
+            .await?;
 
         // Data objects: unreferenced and old.
         let mut doomed_data: HashMap<String, u64> = HashMap::new();

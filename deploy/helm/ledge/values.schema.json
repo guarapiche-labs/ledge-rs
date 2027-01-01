@@ -235,6 +235,18 @@
         }
       }
     },
+    "staging": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Background staging compaction settings (design 0026)",
+      "properties": {
+        "compactAfter": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Staged writes per replica before compacting a branch in the background; 0 disables it (LEDGE_STAGING_COMPACT_AFTER)"
+        }
+      }
+    },
     "extraEnv": {
       "type": "array",
       "items": {

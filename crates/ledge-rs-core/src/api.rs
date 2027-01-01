@@ -257,6 +257,10 @@ pub trait Repo: Send + Sync + std::fmt::Debug {
     ) -> Result<CommitId>;
     /// Discard uncommitted changes.
     async fn reset(&self, branch: &str, scope: ResetScope) -> Result<()>;
+    /// Fold sealed staging tokens on `branch` into sorted segments (design 0026).
+    async fn compact(&self, _branch: &str) -> Result<()> {
+        Ok(())
+    }
     /// Move a branch to a ref and discard uncommitted changes.
     async fn reset_hard(&self, branch: &str, to: &str) -> Result<CommitId>;
     /// Commit that undoes another (`parent` = git `-m`).
@@ -472,6 +476,9 @@ impl Repo for Repository {
     }
     async fn reset(&self, branch: &str, scope: ResetScope) -> Result<()> {
         Repository::reset(self, branch, scope).await
+    }
+    async fn compact(&self, branch: &str) -> Result<()> {
+        Repository::compact(self, branch).await
     }
     async fn reset_hard(&self, branch: &str, to: &str) -> Result<CommitId> {
         Repository::reset_hard(self, branch, to).await

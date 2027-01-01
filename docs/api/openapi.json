@@ -1199,6 +1199,73 @@
         }
       }
     },
+    "/api/v1/repos/{repo}/branches/{branch}/compact": {
+      "post": {
+        "tags": [
+          "branches"
+        ],
+        "summary": "Fold sealed staging tokens into sorted segments (`writer`; `maintainer` if protected)",
+        "operationId": "compact",
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "Repository name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "branch",
+            "in": "path",
+            "description": "Branch name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Compacted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidArgument"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "502": {
+            "$ref": "#/components/responses/StorageError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ConcurrentUpdate"
+          }
+        }
+      }
+    },
     "/api/v1/repos/{repo}/branches/{branch}/copy": {
       "post": {
         "tags": [
@@ -4034,7 +4101,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "`ref-corrupt`, `ref-dangling`, `commit-missing`, `commit-corrupt`,\n`commit-invalid`, `node-missing`, `node-corrupt`, `node-invalid`,\n`staged-corrupt`, `data-missing`, `data-size` or `data-checksum`."
+            "description": "`ref-corrupt`, `ref-dangling`, `commit-missing`, `commit-corrupt`,\n`commit-invalid`, `node-missing`, `node-corrupt`, `node-invalid`,\n`staged-corrupt`, `staging-compaction-mismatch`, `data-missing`,\n`data-size` or `data-checksum`."
           }
         },
         "additionalProperties": false

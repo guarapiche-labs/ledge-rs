@@ -50,6 +50,7 @@ impl Repository {
             commit,
             staging: new_token(),
             sealed: vec![],
+            compacted: std::collections::BTreeMap::new(),
             seq: 0,
         };
         if self

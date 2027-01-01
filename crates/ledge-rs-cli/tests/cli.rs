@@ -795,3 +795,18 @@ fn ledge_ui_serves_storage_and_refuses_servers() {
     let msg = String::from_utf8(err.get_output().stderr.clone()).unwrap();
     assert!(msg.contains("serves the UI itself at /ui"), "{msg}");
 }
+
+#[test]
+fn compact_command_folds_staging_and_commits() {
+    let r = Repo::new();
+    r.ok(&["branch", "dev"]);
+    let file = r.0.path().join("in.txt");
+    std::fs::write(&file, "hello").unwrap();
+    r.ok(&["put", "dev", file.to_str().unwrap(), "a/in.txt"]);
+    let out = r.ok(&["--json", "compact", "dev"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["branch"], "dev");
+    assert_eq!(r.ok(&["cat", "dev", "a/in.txt"]), "hello");
+    r.ok(&["reset", "dev", "--path", "a/in.txt"]);
+    assert_eq!(r.ok(&["status", "dev"]), "");
+}

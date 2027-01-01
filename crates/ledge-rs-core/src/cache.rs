@@ -20,18 +20,25 @@ use std::sync::{Arc, OnceLock};
 use crate::entry::Entry;
 use crate::id::{CommitId, TreeId};
 use crate::model::Commit;
+use crate::repo::compact::{CompactIndex, CompactSegmentRef};
 use crate::tree::{ChildRef, Node};
+
+pub(crate) type CompactEntries = Vec<(String, Option<Entry>)>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Key {
     Node(u64, TreeId),
     Commit(u64, CommitId),
+    CompactIndex(u64, String),
+    CompactSegment(u64, [u8; 32]),
 }
 
 #[derive(Clone, Debug)]
 enum Value {
     Node(Arc<Node>),
     Commit(Arc<Commit>),
+    CompactIndex(Arc<CompactIndex>),
+    CompactSegment(Arc<CompactEntries>),
 }
 
 /// Point-in-time numbers for monitoring (`ledge_cache_*` metrics).
@@ -83,6 +90,8 @@ impl Cache {
                 let w = match v {
                     Value::Node(n) => node_weight(n),
                     Value::Commit(c) => commit_weight(c),
+                    Value::CompactIndex(i) => compact_index_weight(i),
+                    Value::CompactSegment(s) => compact_segment_weight(s),
                 };
                 u32::try_from(w).unwrap_or(u32::MAX)
             })
@@ -173,6 +182,30 @@ impl Cache {
         self.inner
             .insert(Key::Commit(ns, id), Value::Commit(commit));
     }
+
+    pub(crate) fn compact_index(&self, ns: u64, key: &str) -> Option<Arc<CompactIndex>> {
+        match self.get(&Key::CompactIndex(ns, key.to_owned())) {
+            Some(Value::CompactIndex(i)) => Some(i),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn put_compact_index(&self, ns: u64, key: String, index: Arc<CompactIndex>) {
+        self.inner
+            .insert(Key::CompactIndex(ns, key), Value::CompactIndex(index));
+    }
+
+    pub(crate) fn compact_segment(&self, ns: u64, hash: &[u8; 32]) -> Option<Arc<CompactEntries>> {
+        match self.get(&Key::CompactSegment(ns, *hash)) {
+            Some(Value::CompactSegment(s)) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn put_compact_segment(&self, ns: u64, hash: [u8; 32], seg: Arc<CompactEntries>) {
+        self.inner
+            .insert(Key::CompactSegment(ns, hash), Value::CompactSegment(seg));
+    }
 }
 
 /// Fixed cost per cached value: the key, the map slot and `Arc` header.
@@ -217,6 +250,34 @@ fn commit_weight(c: &Commit) -> usize {
         + c.author.as_ref().map_or(0, String::len)
         + map_weight(&c.metadata)
         + c.signature.as_ref().map_or(0, |_| 160)
+}
+
+fn compact_index_weight(i: &CompactIndex) -> usize {
+    ENTRY_OVERHEAD
+        + size_of::<CompactIndex>()
+        + i.segments
+            .iter()
+            .map(|s| {
+                size_of::<CompactSegmentRef>()
+                    + s.key.len()
+                    + s.first.len()
+                    + s.last.len()
+                    + s.blake3.len()
+            })
+            .sum::<usize>()
+}
+
+fn compact_segment_weight(entries: &CompactEntries) -> usize {
+    ENTRY_OVERHEAD
+        + entries
+            .iter()
+            .map(|(k, e)| {
+                size_of::<String>()
+                    + k.len()
+                    + size_of::<Option<Entry>>()
+                    + e.as_ref().map_or(0, entry_weight)
+            })
+            .sum::<usize>()
 }
 
 #[cfg(test)]

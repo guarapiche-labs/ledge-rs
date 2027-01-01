@@ -104,6 +104,11 @@ mergeQueue:
 # with more than one replica (or the autoscaler).
 routing:
   enabled: true
+# Background staging compaction (design 0026): fold sealed staging tokens into
+# sorted segments after this many staged writes on a replica (0: off). Enable
+# only once every writer (server, CLI, Python) has been upgraded.
+staging:
+  compactAfter: 0         # LEDGE_STAGING_COMPACT_AFTER
 # Audit log (design 0012): stdout (`ledge::audit`) and MAC-chained batches in
 # `_ledge/audit/` (needs `integrity.existingSecret`). By default, events wait up
 # to `flushSeconds` in memory before being written to storage; set `sync: true`

@@ -2,9 +2,10 @@
 
 use super::{
     ApiError, ApiResult, AppState, Arc, BTreeMap, Deserialize, Entry, Extension, Json,
-    MergeOptions, MergeStrategy, Path, Principal, ResetScope, Response, State, ToSchema, Value,
-    commit_json, created, json, need_on_branch, repo_as,
+    MergeOptions, MergeStrategy, Path, Principal, ResetScope, Response, State, StatusCode,
+    ToSchema, Value, commit_json, created, json, need_on_branch, repo_as,
 };
+use crate::compaction::AutoCompactor;
 
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -32,19 +33,42 @@ pub(crate) struct CommitBody {
 pub(crate) async fn commit(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
+    Extension(compactor): Extension<Arc<AutoCompactor>>,
     Path((repo, branch)): Path<(String, String)>,
     Json(b): Json<CommitBody>,
 ) -> ApiResult<Response> {
     need_on_branch(&s, &p, &repo, &branch).await?;
     let r = repo_as(&s, &repo, &p, b.author).await?;
-    let id = match b.changes {
-        Some(changes) => {
-            r.commit_changes(&branch, changes, &b.message, b.metadata)
-                .await?
-        }
-        None => r.commit(&branch, &b.message, b.metadata).await?,
+    let id = if let Some(changes) = b.changes {
+        r.commit_changes(&branch, changes, &b.message, b.metadata)
+            .await?
+    } else {
+        let id = r.commit(&branch, &b.message, b.metadata).await?;
+        compactor.reset_count(&repo, &branch);
+        id
     };
     Ok(created(commit_json(id, &r.commit_info(id).await?)))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/repos/{repo}/branches/{branch}/compact",
+    tag = "branches",
+    operation_id = "compact",
+    summary = "Fold sealed staging tokens into sorted segments (`writer`; `maintainer` if protected)",
+    params(("repo" = String, Path, description = "Repository name"), ("branch" = String, Path, description = "Branch name")),
+    responses((status = 204, description = "Compacted"))
+)]
+pub(crate) async fn compact(
+    State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
+    Extension(compactor): Extension<Arc<AutoCompactor>>,
+    Path((repo, branch)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    need_on_branch(&s, &p, &repo, &branch).await?;
+    repo_as(&s, &repo, &p, None).await?.compact(&branch).await?;
+    compactor.reset_count(&repo, &branch);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -115,6 +139,7 @@ pub(crate) struct ResetBody {
 pub(crate) async fn reset(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
+    Extension(compactor): Extension<Arc<AutoCompactor>>,
     Path((repo, branch)): Path<(String, String)>,
     Json(b): Json<ResetBody>,
 ) -> ApiResult<Json<Value>> {
@@ -123,9 +148,11 @@ pub(crate) async fn reset(
     match (b.hard, b.prefix, b.path) {
         (Some(to), None, None) => {
             let c = r.reset_hard(&branch, &to).await?;
+            compactor.reset_count(&repo, &branch);
             Ok(Json(json!({"commit": c.to_string()})))
         }
         (None, prefix, path) => {
+            let is_all = prefix.is_none() && path.is_none();
             let scope = match (prefix, path) {
                 (None, None) => ResetScope::All,
                 (Some(p), None) => ResetScope::Prefix(p),
@@ -135,6 +162,9 @@ pub(crate) async fn reset(
                 }
             };
             r.reset(&branch, scope).await?;
+            if is_all {
+                compactor.reset_count(&repo, &branch);
+            }
             Ok(Json(json!({})))
         }
         _ => Err(ApiError::invalid(

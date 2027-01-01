@@ -457,6 +457,8 @@ class Repository:
         self, branch: str, message: str, metadata: dict[str, str] | None = None, *, author: str | None = None
     ) -> str:
         """Commit uncommitted changes on `branch`. Returns the commit id."""
+    def compact(self, branch: str) -> None:
+        """Fold sealed staging tokens on `branch` into sorted segments (design 0026)."""
     def commit_files(
         self,
         branch: str,

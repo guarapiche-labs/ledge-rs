@@ -34,6 +34,11 @@ impl Repository {
         .to_string())
     }
 
+    /// Fold sealed staging tokens on `branch` into sorted segments (design 0026).
+    fn compact(&self, py: Python<'_>, branch: &str) -> PyResult<()> {
+        block(py, self.inner.compact(branch))
+    }
+
     /// Upload `files` and commit them to `branch` in one atomic step,
     /// bypassing staging. A value is `bytes`, a table (written like
     /// `write_table` with its defaults, by the path's extension), or `None`

@@ -354,7 +354,57 @@ async fn suite(r: Arc<dyn Repo>) {
 
     streaming(&*r).await;
     ahead_and_behind(&*r).await;
+    compaction(&*r).await;
     ref_store(r).await;
+}
+
+/// Design 0026 (#39): compact sealed staging tokens, keep reads/status/commit
+/// identical, and ensure reset of a path drops the compacted change.
+async fn compaction(r: &dyn Repo) {
+    r.create_branch("compact-test", "main").await.unwrap();
+    r.put(
+        "compact-test",
+        "compact/a.txt",
+        b("one"),
+        &ObjectOptions::default(),
+    )
+    .await
+    .unwrap();
+    r.put(
+        "compact-test",
+        "compact/b.txt",
+        b("two"),
+        &ObjectOptions::default(),
+    )
+    .await
+    .unwrap();
+    r.compact("compact-test").await.unwrap();
+    assert_eq!(
+        r.get("compact-test", "compact/a.txt").await.unwrap(),
+        Some(b("one"))
+    );
+    assert_eq!(r.uncommitted("compact-test").await.unwrap().len(), 2);
+    r.reset("compact-test", ResetScope::Path("compact/a.txt".into()))
+        .await
+        .unwrap();
+    assert_eq!(r.get("compact-test", "compact/a.txt").await.unwrap(), None);
+    let listed: Vec<String> = r
+        .list("compact-test", "compact/")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect();
+    assert_eq!(listed, vec!["compact/b.txt".to_string()]);
+    r.commit("compact-test", "after compact", BTreeMap::new(), None)
+        .await
+        .unwrap();
+    assert_eq!(r.stat("compact-test", "compact/a.txt").await.unwrap(), None);
+    assert_eq!(
+        r.get("compact-test", "compact/b.txt").await.unwrap(),
+        Some(b("two"))
+    );
+    r.delete_branch("compact-test").await.unwrap();
 }
 
 /// Streaming reads and writes (#146): a body above the 8 MiB single-PUT

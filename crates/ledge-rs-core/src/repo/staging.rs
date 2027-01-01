@@ -156,6 +156,12 @@ impl Repository {
         path: &str,
     ) -> Result<Option<Option<Entry>>> {
         for token in state.tokens() {
+            if let Some(run_id) = state.compacted.get(&token) {
+                if let Some(entry) = self.lookup_compacted(&token, run_id, path).await? {
+                    return Ok(Some(entry));
+                }
+                continue;
+            }
             let key = staging_key(&token, path);
             if let Some((b, _)) = self.inner.store.get(&key).await? {
                 let rec: StagedRecord = from_json(&b, &key)?;
@@ -165,8 +171,9 @@ impl Repository {
         Ok(None)
     }
 
-    /// All records under `tokens` (newest first); newer tokens win.
-    pub(super) async fn read_staged(
+    /// All raw records under `tokens` (newest first); newer tokens win.
+    /// Bypasses compaction segments (used by `gc` and `reset` of a prefix).
+    pub(super) async fn read_staged_raw(
         &self,
         tokens: &[String],
     ) -> Result<BTreeMap<String, Option<Entry>>> {
@@ -187,6 +194,30 @@ impl Repository {
                 .await?;
             for r in recs.into_iter().flatten() {
                 out.insert(r.path, r.entry);
+            }
+        }
+        Ok(out)
+    }
+
+    /// All records under `tokens` (newest first); newer tokens win. Uses
+    /// compacted segments (design 0026) when `compacted` has a run id for a
+    /// token, and restricts segment reads when `prefix` is given.
+    pub(super) async fn read_staged(
+        &self,
+        tokens: &[String],
+        compacted: &BTreeMap<String, String>,
+        prefix: Option<&str>,
+    ) -> Result<BTreeMap<String, Option<Entry>>> {
+        let mut out = BTreeMap::new();
+        for token in tokens.iter().rev() {
+            if let Some(run_id) = compacted.get(token) {
+                for (path, entry) in self.read_compacted_token(token, run_id, prefix).await? {
+                    out.insert(path, entry);
+                }
+                continue;
+            }
+            for (path, entry) in self.read_staged_raw(std::slice::from_ref(token)).await? {
+                out.insert(path, entry);
             }
         }
         Ok(out)
@@ -343,7 +374,11 @@ impl Repository {
         let (tree, staged) = match self.resolve_full(reference).await? {
             Resolved::Branch(state) => {
                 let c = self.commit_info(state.commit).await?;
-                (c.tree, self.read_staged(&state.tokens()).await?)
+                (
+                    c.tree,
+                    self.read_staged(&state.tokens(), &state.compacted, Some(prefix))
+                        .await?,
+                )
             }
             Resolved::Commit(id) => (self.commit_info(id).await?.tree, BTreeMap::new()),
         };
@@ -376,7 +411,9 @@ impl Repository {
 
     async fn uncommitted_at(&self, state: &BranchState) -> Result<Vec<Change>> {
         let tree = self.commit_info(state.commit).await?.tree;
-        let staged = self.read_staged(&state.tokens()).await?;
+        let staged = self
+            .read_staged(&state.tokens(), &state.compacted, None)
+            .await?;
         let mut out = Vec::new();
         for (path, right) in staged {
             let left = self.inner.trees.get(tree, &path).await?;

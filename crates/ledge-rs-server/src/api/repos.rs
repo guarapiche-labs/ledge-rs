@@ -109,10 +109,12 @@ pub(crate) async fn get_repo(
 pub(crate) async fn delete_repo(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
+    Extension(compactor): Extension<Arc<crate::compaction::AutoCompactor>>,
     Path(repo): Path<String>,
 ) -> ApiResult<Response> {
     need(&s, &p, &repo, Role::Admin).await?;
     s.catalog.delete(&repo).await?;
+    compactor.reset_repo(&repo);
     Ok(crate::audit::with_admin_notice(
         StatusCode::NO_CONTENT,
         repo,

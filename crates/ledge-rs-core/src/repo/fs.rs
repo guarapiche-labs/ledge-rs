@@ -102,7 +102,7 @@ impl Repository {
                 let c = self.commit_info(state.commit).await?;
                 let from = after.map(resume_key);
                 let staged: BTreeMap<String, Option<Entry>> = self
-                    .read_staged(&state.tokens())
+                    .read_staged(&state.tokens(), &state.compacted, Some(&prefix))
                     .await?
                     .into_iter()
                     .filter(|(k, _)| k.starts_with(&prefix) && from.as_ref().is_none_or(|f| k >= f))

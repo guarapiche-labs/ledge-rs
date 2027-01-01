@@ -215,6 +215,13 @@ async fn responses_match_the_documented_types() {
     let _: PathEntry = s
         .put_bytes("/repos/docs/branches/dev/objects/a/b.csv", b"x,y\n1,2\n")
         .await;
+    let compact_resp = s
+        .http
+        .post(format!("{}/repos/docs/branches/dev/compact", s.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(compact_resp.status(), StatusCode::NO_CONTENT);
     let _: Vec<Change> = s
         .call(M::GET, "/repos/docs/branches/dev/status", None)
         .await;
