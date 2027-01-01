@@ -4,13 +4,14 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use bytes::Bytes;
 
 use crate::error::{Error, Result};
 use crate::store::Store;
 
-use super::format::{BatchSeal, StreamHead, StreamManifest};
+use super::format::{BatchSeal, HeadFile, StreamHead, StreamManifest, head_file_key};
 use super::key::AuditKey;
 use super::time::{format_utc_day, now_ms};
 use super::{AUDIT_PREFIX, AUDIT_SCHEMA, CAS_ATTEMPTS, MANIFEST_KEY, MAX_BATCH_EVENTS};
@@ -22,8 +23,12 @@ pub(super) struct ChainState {
     /// A sealed batch whose put failed: retried as it is, same key and
     /// bytes, because the failed put may have been applied (#362).
     unstored: Option<Sealed>,
-    /// The head of a stored batch that the manifest doesn't show yet.
-    unrecorded: Option<StreamHead>,
+    /// The head of a stored batch whose `_ledge/audit-heads/<replica>.json`
+    /// write failed (W1).
+    unrecorded_head: Option<StreamHead>,
+    /// Whether this replica has been registered in `_ledge/audit/streams.json`
+    /// (W2, once per replica lifetime; #191).
+    registered: bool,
 }
 
 /// A batch, sealed onto the chain: its key, bytes and hash.
@@ -119,8 +124,10 @@ impl AuditWriter {
     /// returning the storage keys written.
     ///
     /// A failed flush loses nothing and writes nothing twice (#362): a batch
-    /// whose put failed is retried first, unchanged, and a stored batch whose
-    /// head the manifest missed is recorded first.
+    /// whose put failed is retried first, unchanged; a stored batch whose
+    /// head file missed its write is written next (W1); and a replica not yet
+    /// registered in `_ledge/audit/streams.json` registers before sealing more
+    /// batches (W2, #191).
     ///
     /// # Errors
     /// Returns an error if storage I/O fails or if `_ledge/audit/streams.json`
@@ -131,8 +138,11 @@ impl AuditWriter {
         if let Some(sealed) = chain.unstored.take() {
             written.push(self.store_batch(&mut chain, sealed).await?);
         }
-        if let Some(head) = chain.unrecorded.take() {
+        if let Some(head) = chain.unrecorded_head.take() {
             self.record_head(&mut chain, head).await?;
+        }
+        if chain.seq > 0 && !chain.registered {
+            self.ensure_registered(&mut chain, now_ms()).await?;
         }
         loop {
             let chunk: Vec<String> = {
@@ -234,18 +244,39 @@ impl AuditWriter {
         }
     }
 
-    /// Record `head` in the manifest; if that fails, the next flush does.
+    /// Write order (design 0012, #191): W0 batch PUT -> W1 head file PUT ->
+    /// W2 (once per replica) registration CAS in `streams.json`.
     async fn record_head(&self, chain: &mut ChainState, head: StreamHead) -> Result<()> {
-        let now = head.updated_ms;
-        if let Err(e) = self.record_stream_head(head.clone(), now).await {
-            chain.unrecorded = Some(head);
+        if let Err(e) = self.put_head_file(&head).await {
+            chain.unrecorded_head = Some(head);
             return Err(e);
+        }
+        if !chain.registered {
+            self.ensure_registered(chain, head.updated_ms).await?;
         }
         Ok(())
     }
 
-    async fn record_stream_head(&self, head: StreamHead, now: i64) -> Result<()> {
-        for _ in 0..CAS_ATTEMPTS {
+    async fn put_head_file(&self, head: &StreamHead) -> Result<()> {
+        let key = head_file_key(&self.replica);
+        let mut hf = HeadFile {
+            head: head.clone(),
+            mac: None,
+        };
+        hf.mac = Some(self.key.seal(&key, &hf.canonical_body()));
+        let encoded = Bytes::from(serde_json::to_vec(&hf).expect("HeadFile is serializable"));
+        self.store.put(&key, encoded).await?;
+        Ok(())
+    }
+
+    async fn ensure_registered(&self, chain: &mut ChainState, now: i64) -> Result<()> {
+        self.register_stream(now).await?;
+        chain.registered = true;
+        Ok(())
+    }
+
+    async fn register_stream(&self, now: i64) -> Result<()> {
+        for attempt in 0..CAS_ATTEMPTS {
             let current = self.store.get(MANIFEST_KEY).await?;
             let (mut manifest, version) = match current {
                 None => (
@@ -275,17 +306,19 @@ impl AuditWriter {
                     (m, Some(ver))
                 }
             };
-            let stale = manifest
-                .streams
-                .get(&self.replica)
-                .is_some_and(|existing| existing.head_seq >= head.head_seq);
-            if stale {
+            if manifest.streams.contains_key(&self.replica) {
                 return Ok(());
             }
             manifest.v = AUDIT_SCHEMA;
-            let mut h = head.clone();
-            h.updated_ms = now;
-            manifest.streams.insert(self.replica.clone(), h);
+            manifest.streams.insert(
+                self.replica.clone(),
+                StreamHead {
+                    head_seq: 0,
+                    head_key: head_file_key(&self.replica),
+                    head_hash: String::new(),
+                    updated_ms: now,
+                },
+            );
             manifest.mac = None;
             manifest.mac = Some(self.key.seal(MANIFEST_KEY, &manifest.canonical_body()));
             let encoded =
@@ -300,6 +333,9 @@ impl AuditWriter {
             };
             if ok {
                 return Ok(());
+            }
+            if attempt + 1 < CAS_ATTEMPTS {
+                tokio::time::sleep(Duration::from_millis((attempt as u64 + 1).min(10))).await;
             }
         }
         Err(Error::ConcurrentUpdate(

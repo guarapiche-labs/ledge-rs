@@ -168,6 +168,9 @@ pub(crate) async fn audit_cmd(
                 for p in &rep.problems {
                     outln!("{:<20} {}  {}", p.kind, p.key, p.detail);
                 }
+                for n in &rep.notices {
+                    outln!("notice: {:<20} {}  {}", n.kind, n.key, n.detail);
+                }
                 if rep.is_clean() {
                     outln!("No problems found.");
                 }

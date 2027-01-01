@@ -45,7 +45,7 @@ impl Latency {
     };
 }
 
-/// `InMemory` with latency, ambiguous puts and paused reads.
+/// `InMemory` with latency, ambiguous puts and paused reads/writes/listings.
 #[derive(Debug)]
 pub(crate) struct SlowStore {
     inner: Arc<InMemory>,
@@ -55,6 +55,10 @@ pub(crate) struct SlowStore {
     ambiguous: Mutex<Option<String>>,
     /// A read to pause: path substring, matching reads to let through first.
     pause: Mutex<Option<(String, usize, Arc<Pause>)>>,
+    /// A put to pause before applying: path substring, matching puts to skip.
+    pause_put: Mutex<Option<(String, usize, Arc<Pause>)>>,
+    /// A list to pause before returning: exact prefix, matching lists to skip.
+    pause_list: Mutex<Option<(String, usize, Arc<Pause>)>>,
 }
 
 /// A paused read (see [`SlowStore::pause_get`]): `reached` fires when the
@@ -80,6 +84,8 @@ impl SlowStore {
             enabled: AtomicBool::new(true),
             ambiguous: Mutex::new(None),
             pause: Mutex::new(None),
+            pause_put: Mutex::new(None),
+            pause_list: Mutex::new(None),
         })
     }
 
@@ -91,10 +97,35 @@ impl SlowStore {
         p
     }
 
-    fn take_pause(&self, location: &Path) -> Option<Arc<Pause>> {
-        let mut armed = self.pause.lock().unwrap();
+    /// Hold a put to a path containing `needle` *before* it reaches the store,
+    /// after letting `skip` such puts through, until the returned pause is released.
+    pub(crate) fn pause_put(&self, needle: &str, skip: usize) -> Arc<Pause> {
+        let p = Arc::new(Pause::default());
+        *self.pause_put.lock().unwrap() = Some((needle.to_owned(), skip, p.clone()));
+        p
+    }
+
+    /// Hold a list with exact `prefix`, after letting `skip` matching lists
+    /// through, until the returned pause is released.
+    pub(crate) fn pause_list_exact(&self, prefix: &str, skip: usize) -> Arc<Pause> {
+        let p = Arc::new(Pause::default());
+        *self.pause_list.lock().unwrap() = Some((prefix.to_owned(), skip, p.clone()));
+        p
+    }
+
+    fn take_pause_from(
+        slot: &Mutex<Option<(String, usize, Arc<Pause>)>>,
+        candidate: &str,
+        exact: bool,
+    ) -> Option<Arc<Pause>> {
+        let mut armed = slot.lock().unwrap();
         let (needle, skip, _) = armed.as_mut()?;
-        if !location.as_ref().contains(needle.as_str()) {
+        let matched = if exact {
+            candidate == needle.as_str()
+        } else {
+            candidate.contains(needle.as_str())
+        };
+        if !matched {
             return None;
         }
         if *skip > 0 {
@@ -102,6 +133,10 @@ impl SlowStore {
             return None;
         }
         armed.take().map(|(_, _, p)| p)
+    }
+
+    fn take_pause(&self, location: &Path) -> Option<Arc<Pause>> {
+        Self::take_pause_from(&self.pause, location.as_ref(), false)
     }
 
     /// Switch the latency on or off (setting up data is faster without it).
@@ -150,6 +185,10 @@ impl ObjectStore for SlowStore {
         opts: PutOptions,
     ) -> object_store::Result<PutResult> {
         self.delay(self.latency.write).await;
+        if let Some(p) = Self::take_pause_from(&self.pause_put, location.as_ref(), false) {
+            p.reached.notify_one();
+            p.release.notified().await;
+        }
         let res = self.inner.put_opts(location, payload, opts).await;
         if res.is_ok() && self.take_ambiguous(location) {
             return Err(object_store::Error::Generic {
@@ -194,11 +233,16 @@ impl ObjectStore for SlowStore {
             .enabled
             .load(Ordering::Relaxed)
             .then_some(self.latency.list);
+        let pause = prefix.and_then(|p| Self::take_pause_from(&self.pause_list, p.as_ref(), true));
         let inner = self.inner.clone();
         let prefix = prefix.cloned();
         futures::stream::once(async move {
             if let Some(d) = d {
                 tokio::time::sleep(d).await;
+            }
+            if let Some(p) = pause {
+                p.reached.notify_one();
+                p.release.notified().await;
             }
             inner.list(prefix.as_ref())
         })

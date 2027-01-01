@@ -277,7 +277,8 @@ pub(crate) enum AuditAction {
         #[arg(short = 'n', long, default_value_t = 200)]
         limit: usize,
     },
-    /// Verify every replica's MAC-chained audit batches and `streams.json` in storage.
+    /// Verify every replica's MAC-chained audit batches, per-replica head files,
+    /// and `streams.json` in storage.
     /// Exit code 7 if tampering, sequence gaps or deleted streams are found.
     Verify {
         /// Storage root (`s3://…`, `az://…` or path; defaults to `--repo` / `LEDGE_STORAGE`).

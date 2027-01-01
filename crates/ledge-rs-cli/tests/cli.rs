@@ -688,7 +688,41 @@ fn cli_audit_log_and_verify() {
     let text = String::from_utf8(out.get_output().stdout.clone()).unwrap();
     assert!(text.contains("repo.create audited"), "{text}");
 
-    // 6. Refused: no key, and a server instead of storage.
+    // 6. An unregistered stream is printed as a notice and still exits 0 (#191).
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let dir_path = dir.path().to_path_buf();
+    let secret_owned = secret.to_owned();
+    rt.block_on(async move {
+        use ledge_rs_core::{AuditKey, AuditWriter, LocalStore, Store};
+        let raw: std::sync::Arc<dyn object_store::ObjectStore> =
+            std::sync::Arc::new(LocalStore::new(&dir_path).unwrap());
+        let root = Store::new(raw, "");
+        let k = AuditKey::new(&secret_owned, None).unwrap();
+        let (orig_manifest, _) = root
+            .get("_ledge/audit/streams.json")
+            .await
+            .unwrap()
+            .unwrap();
+        let w = AuditWriter::new(root.clone(), k, Some("unreg-pod".into()));
+        w.push_line(r#"{"v":1,"kind":"request","time":1,"repo":"audited","status":200}"#.into());
+        w.flush().await.unwrap();
+        // Restore the pre-registration manifest, keeping batch + head file.
+        root.put("_ledge/audit/streams.json", orig_manifest)
+            .await
+            .unwrap();
+    });
+    let out = ledge_dir(&["audit", "verify"]).success();
+    let text = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+    assert!(
+        text.contains("notice: stream-unregistered") && text.contains("No problems found."),
+        "{text}"
+    );
+    let out = ledge_dir(&["--json", "audit", "verify"]).success();
+    let report: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(report["problems"], serde_json::json!([]));
+    assert_eq!(report["notices"][0]["kind"], "stream-unregistered");
+
+    // 7. Refused: no key, and a server instead of storage.
     let err = Command::cargo_bin("ledge")
         .unwrap()
         .env_remove("LEDGE_INTEGRITY_KEY")
