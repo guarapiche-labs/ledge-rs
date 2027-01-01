@@ -46,6 +46,39 @@ pub(crate) fn retired_key(id: &CommitId) -> String {
     format!("{RETIRED_PREFIX}/{}/{hex}", &hex[..2])
 }
 
+/// State stored at `_ledge/gc/retired/<xx>/<commit-id>` (design 0016, #385).
+///
+/// Markers are never deleted. Always encode with [`Self::encode`] (not
+/// `to_json`), because `Retired` must be stored as empty bytes (`b""`) to
+/// match pre-#385 markers and let GC skip them via `list_meta` (`size == 0`)
+/// without issuing `GET`s.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub(super) enum RetiredMarker {
+    /// Claimed by a GC run before re-reading refs.
+    Claiming { run: String },
+    /// Spared when the claiming run's ref re-read found the commit live again.
+    Released,
+    /// Permanently retired.
+    Retired,
+}
+
+impl RetiredMarker {
+    pub(super) fn encode(&self) -> Bytes {
+        match self {
+            Self::Retired => Bytes::new(),
+            Self::Claiming { .. } | Self::Released => to_json(self),
+        }
+    }
+}
+
+pub(super) fn decode_retired_marker(bytes: &[u8], key: &str) -> Result<RetiredMarker> {
+    if bytes.is_empty() {
+        return Ok(RetiredMarker::Retired);
+    }
+    from_json(bytes, key)
+}
+
 /// Minimum length of an abbreviated commit id (as in git).
 pub(super) const MIN_PREFIX: usize = 4;
 
@@ -127,4 +160,46 @@ pub(super) fn validate_path(path: &str) -> Result<()> {
         return Err(Error::invalid("path", path));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retired_marker_encode_and_decode() {
+        assert_eq!(RetiredMarker::Retired.encode(), Bytes::new());
+        assert_eq!(
+            RetiredMarker::Released.encode().as_ref(),
+            br#"{"state":"released"}"#
+        );
+        let claiming = RetiredMarker::Claiming {
+            run: "01abc".to_owned(),
+        };
+        assert_eq!(
+            claiming.encode().as_ref(),
+            br#"{"state":"claiming","run":"01abc"}"#
+        );
+
+        assert_eq!(
+            decode_retired_marker(b"", "k").unwrap(),
+            RetiredMarker::Retired
+        );
+        assert_eq!(
+            decode_retired_marker(br#"{"state":"retired"}"#, "k").unwrap(),
+            RetiredMarker::Retired
+        );
+        assert_eq!(
+            decode_retired_marker(br#"{"state":"released"}"#, "k").unwrap(),
+            RetiredMarker::Released
+        );
+        assert_eq!(
+            decode_retired_marker(br#"{"state":"claiming","run":"01abc"}"#, "k").unwrap(),
+            claiming
+        );
+        assert!(matches!(
+            decode_retired_marker(b"{not json", "k").unwrap_err(),
+            Error::Corrupt { .. }
+        ));
+    }
 }

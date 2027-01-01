@@ -4,8 +4,8 @@
 //! refusing retired commits (design 0016).
 
 use super::{
-    MIN_PREFIX, Repository, Resolved, branch_key, from_json, new_token, parse_ref_expr,
-    retired_key, tag_key, to_json, validate_name,
+    MIN_PREFIX, Repository, Resolved, RetiredMarker, branch_key, decode_retired_marker, from_json,
+    new_token, parse_ref_expr, retired_key, tag_key, to_json, validate_name,
 };
 use crate::error::{Error, Result};
 use crate::id::CommitId;
@@ -251,9 +251,17 @@ impl Repository {
         Ok((id, named))
     }
 
-    /// Whether GC retired `id`: it deleted some of its data (design 0016).
+    /// Whether GC has claimed or permanently retired `id` (design 0016, #385).
+    /// Absent and `Released` markers are usable; `Claiming` and `Retired` are not.
     pub(crate) async fn is_retired(&self, id: CommitId) -> Result<bool> {
-        self.inner.store.exists(&retired_key(&id)).await
+        let key = retired_key(&id);
+        match self.inner.store.get(&key).await? {
+            None => Ok(false),
+            Some((bytes, _)) => Ok(!matches!(
+                decode_retired_marker(&bytes, &key)?,
+                RetiredMarker::Released
+            )),
+        }
     }
 
     /// Refuse a retired commit as the target of a ref (design 0016).

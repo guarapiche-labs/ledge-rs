@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use ledge_rs_core::{
-    CommitId, CopyOptions, Error, GcOptions, GcReport, MergeOptions, RepoOptions, Repository,
-    TreeConfig,
+    CommitId, CopyOptions, Error, FsckOptions, GcOptions, GcReport, LocalStore, MergeOptions,
+    RepoOptions, Repository, Store, TreeConfig,
 };
 use object_store::ObjectStore;
 use object_store::memory::InMemory;
@@ -190,53 +190,107 @@ async fn a_dry_run_reports_but_retires_nothing() {
 
 // ---- races, with controlled interleavings --------------------------------
 
-/// An object store that pauses one write whose key contains `needle`, just
-/// before or just after it reaches the store, until the test releases it.
+/// An object store that pauses writes or deletes whose key contains `needle`,
+/// just before or just after they reach the store, until the test releases them.
 #[derive(Debug)]
 struct Gate {
     inner: Arc<dyn ObjectStore>,
-    armed: Mutex<Option<Armed>>,
+    armed: Arc<Mutex<Vec<Armed>>>,
 }
 
 #[derive(Debug)]
 struct Armed {
     needle: String,
     after: bool,
+    is_delete: bool,
+    update_only: bool,
+    payload_contains: Option<String>,
     reached: oneshot::Sender<()>,
     release: oneshot::Receiver<()>,
 }
 
 impl Gate {
     fn new() -> Arc<Self> {
+        Self::on(Arc::new(InMemory::new()))
+    }
+
+    fn on(inner: Arc<dyn ObjectStore>) -> Arc<Self> {
         Arc::new(Self {
-            inner: Arc::new(InMemory::new()),
-            armed: Mutex::new(None),
+            inner,
+            armed: Arc::new(Mutex::new(Vec::new())),
         })
     }
 
-    /// Arm the gate; returns (reached, release).
+    /// Arm a put gate; returns (reached, release).
     fn arm(&self, needle: &str, after: bool) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        self.arm_put(needle, after, false, None)
+    }
+
+    /// Arm a put gate with optional `PutMode::Update` and body substring filters.
+    fn arm_put(
+        &self,
+        needle: &str,
+        after: bool,
+        update_only: bool,
+        payload_contains: Option<&str>,
+    ) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
         let (reached_tx, reached_rx) = oneshot::channel();
         let (release_tx, release_rx) = oneshot::channel();
-        *self.armed.lock().unwrap() = Some(Armed {
+        self.armed.lock().unwrap().push(Armed {
             needle: needle.to_owned(),
             after,
+            is_delete: false,
+            update_only,
+            payload_contains: payload_contains.map(str::to_owned),
             reached: reached_tx,
             release: release_rx,
         });
         (reached_rx, release_tx)
     }
 
-    fn take(&self, location: &object_store::path::Path) -> Option<Armed> {
+    /// Arm a delete gate; returns (reached, release).
+    fn arm_delete(
+        &self,
+        needle: &str,
+        after: bool,
+    ) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (reached_tx, reached_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        self.armed.lock().unwrap().push(Armed {
+            needle: needle.to_owned(),
+            after,
+            is_delete: true,
+            update_only: false,
+            payload_contains: None,
+            reached: reached_tx,
+            release: release_rx,
+        });
+        (reached_rx, release_tx)
+    }
+
+    fn take_put(
+        &self,
+        location: &object_store::path::Path,
+        payload: &object_store::PutPayload,
+        opts: &object_store::PutOptions,
+    ) -> Option<Armed> {
         let mut armed = self.armed.lock().unwrap();
-        if armed
-            .as_ref()
-            .is_some_and(|a| location.as_ref().contains(&a.needle))
-        {
-            armed.take()
-        } else {
-            None
-        }
+        let is_update = matches!(opts.mode, object_store::PutMode::Update(_));
+        let idx = armed.iter().position(|a| {
+            !a.is_delete
+                && location.as_ref().contains(&a.needle)
+                && (!a.update_only || is_update)
+                && a.payload_contains.as_ref().is_none_or(|sub| {
+                    let body: Bytes = payload.iter().flatten().copied().collect();
+                    let text = String::from_utf8_lossy(&body);
+                    if sub.is_empty() {
+                        body.is_empty()
+                    } else {
+                        text.contains(sub.as_str())
+                    }
+                })
+        })?;
+        Some(armed.remove(idx))
     }
 }
 
@@ -254,7 +308,7 @@ impl ObjectStore for Gate {
         payload: object_store::PutPayload,
         opts: object_store::PutOptions,
     ) -> object_store::Result<object_store::PutResult> {
-        let Some(a) = self.take(location) else {
+        let Some(a) = self.take_put(location, &payload, &opts) else {
             return self.inner.put_opts(location, payload, opts).await;
         };
         if a.after {
@@ -289,7 +343,49 @@ impl ObjectStore for Gate {
             object_store::Result<object_store::path::Path>,
         >,
     ) -> futures::stream::BoxStream<'static, object_store::Result<object_store::path::Path>> {
-        self.inner.delete_stream(locations)
+        use futures::StreamExt;
+        let inner = self.inner.clone();
+        let armed = self.armed.clone();
+        let s = locations.then(move |res| {
+            let inner = inner.clone();
+            let armed = armed.clone();
+            async move {
+                let loc = res?;
+                let matching = {
+                    let mut guard = armed.lock().unwrap();
+                    let idx = guard
+                        .iter()
+                        .position(|a| a.is_delete && loc.as_ref().contains(&a.needle));
+                    idx.map(|i| guard.remove(i))
+                };
+                let Some(a) = matching else {
+                    return inner
+                        .delete_stream(futures::stream::once(async { Ok(loc) }).boxed())
+                        .next()
+                        .await
+                        .unwrap();
+                };
+                if a.after {
+                    let out = inner
+                        .delete_stream(futures::stream::once(async { Ok(loc) }).boxed())
+                        .next()
+                        .await
+                        .unwrap();
+                    let _ = a.reached.send(());
+                    let _ = a.release.await;
+                    out
+                } else {
+                    let _ = a.reached.send(());
+                    let _ = a.release.await;
+                    inner
+                        .delete_stream(futures::stream::once(async { Ok(loc) }).boxed())
+                        .next()
+                        .await
+                        .unwrap()
+                }
+            }
+        });
+        Box::pin(s)
     }
     fn list(
         &self,
@@ -439,4 +535,431 @@ async fn stress_gc_against_revival() {
         }
         all_readable(&r, "main").await;
     }
+}
+
+fn retired_key_for(id: CommitId) -> String {
+    let hex = id.to_string();
+    format!("_ledge/gc/retired/{}/{hex}", &hex[..2])
+}
+
+async fn assert_fsck_clean(r: &Repository) {
+    let rep = r.fsck(&FsckOptions::default()).await.unwrap();
+    assert_eq!(rep.problems, vec![], "fsck problems: {rep:?}");
+}
+
+async fn marker_bytes(store: &Store, id: CommitId) -> Bytes {
+    store
+        .get(&retired_key_for(id))
+        .await
+        .unwrap()
+        .expect("marker must never be deleted")
+        .0
+}
+
+#[tokio::test]
+async fn revived_branch_during_gc_is_released_and_mergeable() {
+    // Exact #385 repro: GC snapshots refs before `revived` exists, then
+    // pauses before writing its Claiming marker. `revived` is created and
+    // finishes its own re-check while no marker exists. When GC resumes, it
+    // claims, re-reads refs, sees `revived`, spares its data, and transitions
+    // the marker to Released (never deleting it).
+    let gate = Gate::new();
+    let store = Store::new(gate.clone(), "");
+    let r = repo_on(gate.clone()).await;
+    let id = orphan(&r, true, true).await;
+
+    let (reached, release) = gate.arm("_ledge/gc/retired/", false);
+    let gc = {
+        let r = r.clone();
+        tokio::spawn(async move { r.gc(NOW).await })
+    };
+    reached.await.unwrap();
+
+    assert_eq!(
+        r.create_branch("revived", &id.to_string()).await.unwrap(),
+        id
+    );
+    release.send(()).unwrap();
+    let rep = gc.await.unwrap().unwrap();
+    assert_eq!((rep.commits_retired, rep.data_deleted), (0, 0), "{rep:?}");
+
+    let marker = marker_bytes(&store, id).await;
+    assert_eq!(marker.as_ref(), br#"{"state":"released"}"#);
+
+    all_readable(&r, "revived").await;
+    r.create_branch("revived2", &id.to_string()).await.unwrap();
+    r.create_tag("t", &id.to_string()).await.unwrap();
+    r.merge("revived", "main", &MergeOptions::default())
+        .await
+        .unwrap();
+    all_readable(&r, "main").await;
+    assert_eq!(
+        r.get("main", "f").await.unwrap().unwrap(),
+        Bytes::from_static(b"precious")
+    );
+    assert_fsck_clean(&r).await;
+}
+
+#[tokio::test]
+async fn released_commit_can_be_retired_if_deleted_again() {
+    let gate = Gate::new();
+    let store = Store::new(gate.clone(), "");
+    let r = repo_on(gate.clone()).await;
+    let id = orphan(&r, true, false).await;
+
+    let (reached, release) = gate.arm("_ledge/gc/retired/", false);
+    let gc = {
+        let r = r.clone();
+        tokio::spawn(async move { r.gc(NOW).await })
+    };
+    reached.await.unwrap();
+    r.create_branch("revived", &id.to_string()).await.unwrap();
+    release.send(()).unwrap();
+    let rep1 = gc.await.unwrap().unwrap();
+    assert_eq!(
+        (rep1.commits_retired, rep1.data_deleted),
+        (0, 0),
+        "{rep1:?}"
+    );
+    assert_eq!(
+        marker_bytes(&store, id).await.as_ref(),
+        br#"{"state":"released"}"#
+    );
+
+    // Delete again and re-run GC: Released -> Claiming -> Retired (0 bytes).
+    r.delete_branch("revived").await.unwrap();
+    let rep2 = r.gc(NOW).await.unwrap();
+    assert_eq!(
+        (rep2.commits_retired, rep2.data_deleted),
+        (1, 1),
+        "{rep2:?}"
+    );
+    assert_eq!(marker_bytes(&store, id).await.as_ref(), b"");
+    collected(
+        r.create_branch("again", &id.to_string()).await.unwrap_err(),
+        id,
+    );
+    assert_fsck_clean(&r).await;
+}
+
+#[tokio::test]
+async fn overlapping_gc_escalates_claim_and_never_violates_f1() {
+    // Subcases 1 & 2: GC A writes Claiming(A) and pauses; writer W passed its
+    // pre-check before A wrote Claiming(A) and pauses before writing its ref;
+    // GC B sees Claiming(A), escalates to permanent Retired (0 bytes), and
+    // pauses before deleting data. Test BOTH orderings of W's ref write vs.
+    // B's delete.
+    for writer_first in [true, false] {
+        let gate = Gate::new();
+        let store = Store::new(gate.clone(), "");
+        let r = repo_on(gate.clone()).await;
+        let id = orphan(&r, true, false).await;
+
+        let (w_reached, w_release) = gate.arm("refs/branches/revived", false);
+        let writer = {
+            let r = r.clone();
+            tokio::spawn(async move { r.create_branch("revived", &id.to_string()).await })
+        };
+        w_reached.await.unwrap();
+
+        let (a_reached, a_release) = gate.arm_put("_ledge/gc/retired/", true, false, None);
+        let gc_a = {
+            let r = r.clone();
+            tokio::spawn(async move { r.gc(NOW).await })
+        };
+        a_reached.await.unwrap();
+
+        let (b_del_reached, b_del_release) = gate.arm_delete("data/", false);
+        let gc_b = {
+            let r = r.clone();
+            tokio::spawn(async move { r.gc(NOW).await })
+        };
+        b_del_reached.await.unwrap();
+        // B already escalated Claiming(A) -> permanent Retired (0 bytes).
+        assert_eq!(marker_bytes(&store, id).await.as_ref(), b"");
+
+        if writer_first {
+            w_release.send(()).unwrap();
+            collected(writer.await.unwrap().unwrap_err(), id);
+            b_del_release.send(()).unwrap();
+        } else {
+            b_del_release.send(()).unwrap();
+            let rep_b = gc_b.await.unwrap().unwrap();
+            assert_eq!(rep_b.data_deleted, 1, "{rep_b:?}");
+            w_release.send(()).unwrap();
+            collected(writer.await.unwrap().unwrap_err(), id);
+            a_release.send(()).unwrap();
+            gc_a.await.unwrap().unwrap();
+            assert!(!r.branches().await.unwrap().contains(&"revived".to_string()));
+            assert_fsck_clean(&r).await;
+            continue;
+        }
+        let rep_b = gc_b.await.unwrap().unwrap();
+        assert_eq!(rep_b.data_deleted, 1, "{rep_b:?}");
+        a_release.send(()).unwrap();
+        gc_a.await.unwrap().unwrap();
+        assert!(!r.branches().await.unwrap().contains(&"revived".to_string()));
+        assert_fsck_clean(&r).await;
+    }
+
+    // Subcase 3 (release wins over stale escalation): both A and B snapshot
+    // before `revived` exists. A writes Claiming(A) and pauses before its
+    // Released CAS; B reads Claiming(A) and pauses before its escalation CAS
+    // (expecting A's Claiming version). A releases to Released; B's stale
+    // escalation fails, B retries Claiming(B), re-reads refs, sees `revived`,
+    // spares its data, and leaves Released.
+    let gate = Gate::new();
+    let store = Store::new(gate.clone(), "");
+    let r = repo_on(gate.clone()).await;
+    let id = orphan(&r, true, true).await;
+
+    let (a_pre, a_pre_rel) = gate.arm_put("_ledge/gc/retired/", false, false, None);
+    let gc_a = {
+        let r = r.clone();
+        tokio::spawn(async move { r.gc(NOW).await })
+    };
+    a_pre.await.unwrap();
+
+    let (b_pre, b_pre_rel) = gate.arm_put("_ledge/gc/retired/", false, false, None);
+    let gc_b = {
+        let r = r.clone();
+        tokio::spawn(async move { r.gc(NOW).await })
+    };
+    b_pre.await.unwrap();
+
+    r.create_branch("revived", &id.to_string()).await.unwrap();
+
+    let (a_rel_gate, a_rel_go) =
+        gate.arm_put("_ledge/gc/retired/", false, true, Some(r#""released""#));
+    a_pre_rel.send(()).unwrap();
+    a_rel_gate.await.unwrap();
+
+    let (b_esc_gate, b_esc_go) = gate.arm_put("_ledge/gc/retired/", false, true, Some(""));
+    b_pre_rel.send(()).unwrap();
+    b_esc_gate.await.unwrap();
+
+    a_rel_go.send(()).unwrap();
+    let rep_a = gc_a.await.unwrap().unwrap();
+    assert_eq!(
+        (rep_a.commits_retired, rep_a.data_deleted),
+        (0, 0),
+        "{rep_a:?}"
+    );
+
+    b_esc_go.send(()).unwrap();
+    let rep_b = gc_b.await.unwrap().unwrap();
+    assert_eq!(
+        (rep_b.commits_retired, rep_b.data_deleted),
+        (0, 0),
+        "{rep_b:?}"
+    );
+
+    assert_eq!(
+        marker_bytes(&store, id).await.as_ref(),
+        br#"{"state":"released"}"#
+    );
+    all_readable(&r, "revived").await;
+    r.merge("revived", "main", &MergeOptions::default())
+        .await
+        .unwrap();
+    all_readable(&r, "main").await;
+    assert_fsck_clean(&r).await;
+}
+
+#[tokio::test]
+async fn local_store_claim_release_and_retire() {
+    let dir = tempfile::tempdir().unwrap();
+    let gate = Gate::on(LocalStore::arc(dir.path()).unwrap());
+    let store = Store::new(gate.clone(), "");
+    let r = repo_on(gate.clone()).await;
+    let id = orphan(&r, true, false).await;
+
+    // Claim (PutMode::Create -> Version) -> revive -> Release (PutMode::Update).
+    let (reached, release) = gate.arm("_ledge/gc/retired/", false);
+    let gc = {
+        let r = r.clone();
+        tokio::spawn(async move { r.gc(NOW).await })
+    };
+    reached.await.unwrap();
+    r.create_branch("revived", &id.to_string()).await.unwrap();
+    release.send(()).unwrap();
+    let rep1 = gc.await.unwrap().unwrap();
+    assert_eq!(
+        (rep1.commits_retired, rep1.data_deleted),
+        (0, 0),
+        "{rep1:?}"
+    );
+    assert_eq!(
+        marker_bytes(&store, id).await.as_ref(),
+        br#"{"state":"released"}"#
+    );
+    r.create_branch("dest", "main").await.unwrap();
+    r.merge("revived", "dest", &MergeOptions::default())
+        .await
+        .unwrap();
+    all_readable(&r, "dest").await;
+
+    // Delete both refs and re-run GC: Released -> Claiming -> Retired (0 bytes).
+    r.delete_branch("dest").await.unwrap();
+    r.delete_branch("revived").await.unwrap();
+    // Both `id` and the merge commit on `dest` reference the doomed file.
+    let rep2 = r.gc(NOW).await.unwrap();
+    assert_eq!(
+        (rep2.commits_retired, rep2.data_deleted),
+        (2, 1),
+        "{rep2:?}"
+    );
+    assert_eq!(marker_bytes(&store, id).await.as_ref(), b"");
+    collected(
+        r.create_branch("again", &id.to_string()).await.unwrap_err(),
+        id,
+    );
+    all_readable(&r, "main").await;
+    assert_fsck_clean(&r).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stress_overlapping_gc_against_revival() {
+    for seed in 0..30u64 {
+        let r = repo().await;
+        let id = orphan(&r, true, true).await;
+        let jitter = |n: u64| Duration::from_micros((seed.wrapping_mul(2_654_435_761) >> n) % 500);
+        let (gc1_delay, gc2_delay, writer_delay) = (jitter(3), jitter(7), jitter(11));
+        let gc1 = {
+            let r = r.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(gc1_delay).await;
+                r.gc(NOW).await
+            })
+        };
+        let gc2 = {
+            let r = r.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(gc2_delay).await;
+                r.gc(NOW).await
+            })
+        };
+        let writer = {
+            let r = r.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(writer_delay).await;
+                r.create_branch("revived", &id.to_string()).await
+            })
+        };
+        let (_, _, w) = (
+            gc1.await.unwrap().unwrap(),
+            gc2.await.unwrap().unwrap(),
+            writer.await.unwrap(),
+        );
+        match w {
+            Ok(_) => all_readable(&r, "revived").await,
+            Err(e) => collected(e, id),
+        }
+        all_readable(&r, "main").await;
+        assert_fsck_clean(&r).await;
+    }
+}
+
+#[tokio::test]
+async fn dry_run_on_released_marker_reports_without_mutating() {
+    let gate = Gate::new();
+    let store = Store::new(gate.clone(), "");
+    let r = repo_on(gate.clone()).await;
+    let id = orphan(&r, true, false).await;
+
+    let (reached, release) = gate.arm("_ledge/gc/retired/", false);
+    let gc = {
+        let r = r.clone();
+        tokio::spawn(async move { r.gc(NOW).await })
+    };
+    reached.await.unwrap();
+    r.create_branch("revived", &id.to_string()).await.unwrap();
+    release.send(()).unwrap();
+    assert_eq!(gc.await.unwrap().unwrap().data_deleted, 0);
+    assert_eq!(
+        marker_bytes(&store, id).await.as_ref(),
+        br#"{"state":"released"}"#
+    );
+
+    r.delete_branch("revived").await.unwrap();
+    let dry = r
+        .gc(GcOptions {
+            grace: Duration::ZERO,
+            dry_run: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!((dry.commits_retired, dry.data_deleted), (1, 1), "{dry:?}");
+    assert_eq!(
+        marker_bytes(&store, id).await.as_ref(),
+        br#"{"state":"released"}"#
+    );
+    r.create_branch("still_usable", &id.to_string())
+        .await
+        .unwrap();
+    all_readable(&r, "still_usable").await;
+    assert_fsck_clean(&r).await;
+}
+
+#[tokio::test]
+async fn reviving_one_of_two_commits_sharing_doomed_data_releases_both() {
+    let gate = Gate::new();
+    let store = Store::new(gate.clone(), "");
+    let r = repo_on(gate.clone()).await;
+
+    // `u` introduces unique file `f`; `v` inherits `f` and adds only a
+    // metadata-only copy of `main`'s `keep.csv`. Both `u` and `v` are doomed
+    // only because of `f`.
+    r.create_branch("tmp", "main").await.unwrap();
+    let e = r
+        .upload(Bytes::from_static(b"shared-doomed"))
+        .await
+        .unwrap();
+    let u = r
+        .commit_changes(
+            "tmp",
+            BTreeMap::from([("f".to_string(), Some(e))]),
+            "add f",
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+    r.copy("tmp", "keep.csv", "copy.csv", &CopyOptions::default())
+        .await
+        .unwrap();
+    let v = r.commit("tmp", "copy keep", BTreeMap::new()).await.unwrap();
+    r.delete_branch("tmp").await.unwrap();
+
+    // Pause both `u` and `v` before writing their Claiming markers.
+    let (r1, go1) = gate.arm("_ledge/gc/retired/", false);
+    let (r2, go2) = gate.arm("_ledge/gc/retired/", false);
+    let gc = {
+        let r = r.clone();
+        tokio::spawn(async move { r.gc(NOW).await })
+    };
+    r1.await.unwrap();
+    r2.await.unwrap();
+
+    // Revive only `u`: this saves `f`, so `v` loses zero data as well.
+    r.create_branch("revived_u", &u.to_string()).await.unwrap();
+    go1.send(()).unwrap();
+    go2.send(()).unwrap();
+
+    let rep = gc.await.unwrap().unwrap();
+    assert_eq!((rep.commits_retired, rep.data_deleted), (0, 0), "{rep:?}");
+    assert_eq!(
+        marker_bytes(&store, u).await.as_ref(),
+        br#"{"state":"released"}"#
+    );
+    assert_eq!(
+        marker_bytes(&store, v).await.as_ref(),
+        br#"{"state":"released"}"#
+    );
+    r.create_branch("from_v", &v.to_string()).await.unwrap();
+    all_readable(&r, "from_v").await;
+    r.merge("from_v", "main", &MergeOptions::default())
+        .await
+        .unwrap();
+    all_readable(&r, "main").await;
+    assert_fsck_clean(&r).await;
 }

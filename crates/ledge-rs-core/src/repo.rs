@@ -49,8 +49,9 @@ pub use fsck::{DataCheck, FsckOptions, FsckProblem, FsckReport, ProblemKind};
 pub use gc::{GcOptions, GcReport};
 pub use history::HistoryPage;
 use keys::{
-    MIN_PREFIX, branch_key, commit_key, from_json, new_token, parse_ref_expr, staging_key,
-    staging_prefix, tag_key, to_json, validate_entry, validate_name, validate_path,
+    MIN_PREFIX, RetiredMarker, branch_key, commit_key, decode_retired_marker, from_json, new_token,
+    parse_ref_expr, staging_key, staging_prefix, tag_key, to_json, validate_entry, validate_name,
+    validate_path,
 };
 pub(crate) use keys::{RETIRED_PREFIX, retired_key};
 pub use options::{MergeOptions, MergeStrategy, ObjectOptions, RepoOptions, ResetScope};
