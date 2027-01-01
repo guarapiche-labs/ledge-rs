@@ -98,12 +98,15 @@ def _(io, pl):
 def _(csv_bytes, customers, silver):
     # `main` is protected: it only accepts merges. The initial load goes
     # through a branch too, as one atomic commit.
+    # `expected_head` is the commit the files are based on: if someone
+    # changes the same files first, the commit fails instead of overwriting.
     silver.create_branch("initial-load")
     silver.commit_files(
         "initial-load",
         {"customers.csv": csv_bytes(customers)},
         "Load customers",
         {"source": "crm-export"},
+        expected_head=silver.resolve("initial-load"),
     )
     silver.merge("initial-load", "main", message="Initial load")
     silver.delete_branch("initial-load")

@@ -177,9 +177,15 @@ async fn caller_supplied_entries_cannot_point_at_metadata() {
         let changes = BTreeMap::from([("p".to_string(), Some(e.clone()))]);
         assert!(
             matches!(
-                r.commit_changes("main", changes, "m", BTreeMap::new())
-                    .await
-                    .unwrap_err(),
+                r.commit_changes(
+                    "main",
+                    changes,
+                    ledge_rs_core::ExpectedHead::Any,
+                    "m",
+                    BTreeMap::new()
+                )
+                .await
+                .unwrap_err(),
                 Error::Invalid { .. }
             ),
             "{bad} accepted by commit_changes"
@@ -193,9 +199,15 @@ async fn caller_supplied_entries_cannot_point_at_metadata() {
         );
     }
     let changes = BTreeMap::from([("p".to_string(), Some(good))]);
-    r.commit_changes("main", changes, "m", BTreeMap::new())
-        .await
-        .unwrap();
+    r.commit_changes(
+        "main",
+        changes,
+        ledge_rs_core::ExpectedHead::Any,
+        "m",
+        BTreeMap::new(),
+    )
+    .await
+    .unwrap();
 }
 
 /// Ranged reads (#118): only the requested bytes are fetched, on the local

@@ -140,9 +140,15 @@ pub(crate) async fn run_branch_flow(r: Repository) {
             Some(r.upload(Bytes::from(vec![1u8; 512])).await.unwrap()),
         );
     }
-    r.commit_changes("run-ok", changes, "outputs", BTreeMap::new())
-        .await
-        .unwrap();
+    r.commit_changes(
+        "run-ok",
+        changes,
+        ledge_rs_core::ExpectedHead::Any,
+        "outputs",
+        BTreeMap::new(),
+    )
+    .await
+    .unwrap();
     let before = r.log("main", 100).await.unwrap().len();
     r.merge("run-ok", "main", &MergeOptions::default())
         .await

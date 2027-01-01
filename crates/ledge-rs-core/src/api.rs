@@ -16,8 +16,8 @@ use crate::error::{Error, Result};
 use crate::id::CommitId;
 use crate::model::Commit;
 use crate::repo::{
-    AheadBehind, CopyOptions, FsckOptions, FsckReport, GcOptions, GcReport, Listing, MergeOptions,
-    ObjectOptions, Page, Repository, ResetScope, SignatureReport,
+    AheadBehind, CopyOptions, ExpectedHead, FsckOptions, FsckReport, GcOptions, GcReport, Listing,
+    MergeOptions, ObjectOptions, Page, Repository, ResetScope, SignatureReport,
 };
 use crate::tree::Change;
 
@@ -238,11 +238,13 @@ pub trait Repo: Send + Sync + std::fmt::Debug {
     async fn upload(&self, bytes: Bytes, opts: &ObjectOptions) -> Result<Entry>;
     /// Like [`Repo::upload`], from a byte stream (constant memory for any size).
     async fn upload_stream(&self, body: UploadStream, opts: &ObjectOptions) -> Result<Entry>;
-    /// Commit entries directly, bypassing staging.
+    /// Commit entries directly, bypassing staging, if the branch still
+    /// matches the head they are based on (`expected`, design 0017).
     async fn commit_changes(
         &self,
         branch: &str,
         changes: BTreeMap<String, Option<Entry>>,
+        expected: ExpectedHead,
         message: &str,
         metadata: BTreeMap<String, String>,
         author: Option<String>,
@@ -453,12 +455,13 @@ impl Repo for Repository {
         &self,
         branch: &str,
         changes: BTreeMap<String, Option<Entry>>,
+        expected: ExpectedHead,
         message: &str,
         metadata: BTreeMap<String, String>,
         author: Option<String>,
     ) -> Result<CommitId> {
         self.as_author(author)
-            .commit_changes(branch, changes, message, metadata)
+            .commit_changes(branch, changes, expected, message, metadata)
             .await
     }
     async fn merge(

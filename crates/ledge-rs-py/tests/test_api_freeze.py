@@ -96,8 +96,8 @@ def test_to_pylist_returns_native_python_values() -> None:
     )
     repo = ledgers.Repository.in_memory()
     repo.create_branch("dev")
-    repo.commit_files("dev", {"t.parquet": _parquet(df.head(0))}, "empty")
-    repo.commit_files("dev", {"t.parquet": _parquet(df)}, "rows")
+    repo.commit_files("dev", {"t.parquet": _parquet(df.head(0))}, "empty", expected_head="any")
+    repo.commit_files("dev", {"t.parquet": _parquet(df)}, "rows", expected_head="any")
     added = sorted(repo.diff_rows("dev~1", "dev", "t.parquet").added.to_pylist(), key=lambda r: r["id"])
 
     expected = df.to_dicts()
@@ -132,8 +132,8 @@ def test_to_pylist_is_linear_on_dictionary_columns() -> None:
     )
     repo = ledgers.Repository.in_memory()
     repo.create_branch("dev")
-    repo.commit_files("dev", {"t.parquet": _parquet(df.head(0))}, "empty")
-    repo.commit_files("dev", {"t.parquet": _parquet(df)}, "rows")
+    repo.commit_files("dev", {"t.parquet": _parquet(df.head(0))}, "empty", expected_head="any")
+    repo.commit_files("dev", {"t.parquet": _parquet(df)}, "rows", expected_head="any")
     added = repo.diff_rows("dev~1", "dev", "t.parquet").added
     started = time.perf_counter()
     rows = added.to_pylist()
@@ -149,8 +149,8 @@ def test_to_pylist_is_linear_on_dictionary_columns() -> None:
 def test_rows_and_catalog_follow_container_protocols(tmp_path) -> None:  # noqa: ANN001
     repo = ledgers.Repository.in_memory()
     repo.create_branch("dev")
-    repo.commit_files("dev", {"p.csv": b"id,name\n1,Ada\n"}, "v1")
-    repo.commit_files("dev", {"p.csv": b"id,name\n1,Ada\n2,Grace\n"}, "v2")
+    repo.commit_files("dev", {"p.csv": b"id,name\n1,Ada\n"}, "v1", expected_head="any")
+    repo.commit_files("dev", {"p.csv": b"id,name\n1,Ada\n2,Grace\n"}, "v2", expected_head="any")
     d = repo.diff_rows("dev~1", "dev", "p.csv")
     assert list(d.added) == d.added.to_pylist() == [{"id": 2, "name": "Grace"}]
     assert bool(d.added) and not bool(d.removed)
@@ -172,8 +172,8 @@ def test_commit_files_uploads_every_file() -> None:
     repo.create_branch("dev")
     files = {f"part/{i:04}.bin": f"payload-{i}".encode() * (i % 7 + 1) for i in range(300)}
     files["gone"] = None  # deleting a path that doesn't exist is a no-op change
-    repo.commit_files("dev", {"gone": b"x"}, "seed")
-    repo.commit_files("dev", files, "batch")
+    repo.commit_files("dev", {"gone": b"x"}, "seed", expected_head="any")
+    repo.commit_files("dev", files, "batch", expected_head="any")
     assert repo.get("dev", "gone") is None
     for path, data in files.items():
         if data is not None:

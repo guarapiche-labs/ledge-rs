@@ -9,10 +9,16 @@ use super::{
     FORMAT, MERGE_ATTEMPTS, Repository, backoff, commit_key, from_json, new_token, now_ms, to_json,
     validate_entry, validate_path,
 };
+use futures::{StreamExt, TryStreamExt};
+
+use super::ExpectedHead;
 use crate::entry::Entry;
 use crate::error::{Error, Result};
-use crate::id::CommitId;
+use crate::id::{CommitId, TreeId};
 use crate::model::Commit;
+
+/// Paths looked up at once by the expected-head check (design 0017).
+const CHECK_CONCURRENCY: usize = 32;
 
 impl Repository {
     pub(super) async fn write_commit(&self, c: Commit) -> Result<CommitId> {
@@ -83,10 +89,18 @@ impl Repository {
     /// Cost is independent of how the entries were produced: one tree apply
     /// plus one CAS, retried with backoff if the branch moves. Uncommitted
     /// changes already on the branch stay uncommitted, on top of the new head.
+    ///
+    /// `expected` is the head the changes are based on (design 0017). It is
+    /// checked on every attempt, against the head that attempt publishes on,
+    /// and fails with [`Error::HeadMoved`] if it doesn't hold:
+    /// [`ExpectedHead::Paths`] if one of `changes`' paths differs between the
+    /// expected commit and the head, [`ExpectedHead::Exact`] if the head is
+    /// any other commit. [`ExpectedHead::Any`] doesn't check.
     pub async fn commit_changes(
         &self,
         branch: &str,
         changes: BTreeMap<String, Option<Entry>>,
+        expected: ExpectedHead,
         message: &str,
         metadata: BTreeMap<String, String>,
     ) -> Result<CommitId> {
@@ -103,6 +117,8 @@ impl Repository {
             }
             let (state, version) = self.branch(branch).await?;
             let head = self.commit_info(state.commit).await?;
+            self.check_expected(branch, expected, state.commit, head.tree, &changes)
+                .await?;
             let tree = self.inner.trees.apply(head.tree, changes.clone()).await?;
             if tree == head.tree {
                 return Err(Error::NoChanges(branch.into()));
@@ -127,17 +143,75 @@ impl Repository {
             next.seq += 1;
             if self.cas_branch(branch, &next, &version).await?.is_some() {
                 let paths = self.observed().then(|| changes.keys().cloned().collect());
-                self.emit(
+                self.emit_checked(
                     format!("branch:{branch}"),
                     "commit",
                     Some(before),
                     Some(id),
                     paths,
+                    Some(expected),
                 );
                 return Ok(id);
             }
         }
         Err(Error::ConcurrentUpdate(branch.into()))
+    }
+
+    /// Design 0017: whether `changes` may be applied to the branch's `head`
+    /// (with tree `head_tree`), given the head the caller `expected`. Reads
+    /// only trees: one lookup per changed path in each of the two trees.
+    async fn check_expected(
+        &self,
+        branch: &str,
+        expected: ExpectedHead,
+        head: CommitId,
+        head_tree: TreeId,
+        changes: &BTreeMap<String, Option<Entry>>,
+    ) -> Result<()> {
+        let (base, per_path) = match expected {
+            ExpectedHead::Any => return Ok(()),
+            ExpectedHead::Exact(e) => (e, false),
+            ExpectedHead::Paths(e) => (e, true),
+        };
+        if base == head {
+            return Ok(());
+        }
+        let moved = |paths| Error::HeadMoved {
+            branch: branch.into(),
+            expected: base,
+            head,
+            paths,
+        };
+        if !per_path {
+            return Err(moved(Vec::new()));
+        }
+        // An unknown commit is `not-found`, like any ref.
+        let base_tree = self.commit_info(base).await?.tree;
+        if base_tree == head_tree {
+            return Ok(());
+        }
+        let trees = &self.inner.trees;
+        let paths: Vec<String> = changes.keys().cloned().collect();
+        let looked_up: Vec<Option<String>> = futures::stream::iter(paths)
+            .map(|path| async move {
+                let (then, now) =
+                    futures::try_join!(trees.get(base_tree, &path), trees.get(head_tree, &path))?;
+                let same = match (&then, &now) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => a.same_as(b),
+                    _ => false,
+                };
+                Ok::<_, Error>((!same).then_some(path))
+            })
+            .buffered(CHECK_CONCURRENCY)
+            .try_collect()
+            .await?;
+        let moved_paths: Vec<String> = looked_up.into_iter().flatten().collect();
+        if moved_paths.is_empty() {
+            Ok(())
+        } else {
+            Err(moved(moved_paths)) // sorted: `changes` is a sorted map
+        }
     }
 
     // ---- commit ----------------------------------------------------------

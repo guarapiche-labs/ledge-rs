@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
 use futures::{StreamExt, TryStreamExt, future, stream};
-use ledge_rs_core::{GcOptions, RefStore, RepoOptions, Repository, TreeConfig};
+use ledge_rs_core::{ExpectedHead, GcOptions, RefStore, RepoOptions, Repository, TreeConfig};
 use object_store::memory::InMemory;
 use object_store::path::Path;
 use object_store::{
@@ -464,7 +464,7 @@ async fn a_listing_longer_than_a_page_is_complete() {
         .map(|i| (format!("d/{i:04}"), Some(e.clone())))
         .collect();
     let id = repo
-        .commit_changes("many", files, "many", BTreeMap::new())
+        .commit_changes("many", files, ExpectedHead::Any, "many", BTreeMap::new())
         .await
         .unwrap();
     repo.put("many", "d/0999x", Bytes::from_static(b"y"))

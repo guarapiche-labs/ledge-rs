@@ -56,7 +56,7 @@ async fn publish(repo: &dyn Repo, run: &str) -> Result<()> {
 
 ## Several writers at once
 
-Give each pipeline run its own branch and merge it: a merge detects when both sides changed the same path. `commit_changes` on a shared branch is last-writer-wins per path, and retrying a write after a timeout can apply it twice. [Consistency guarantees and limits](https://github.com/guarapiche-labs/ledge-rs/blob/main/docs/consistency.md) lists what holds and what doesn't yet.
+Give each pipeline run its own branch and merge it: a merge detects when both sides changed the same path. On a shared branch, `commit_changes` takes the head its changes are based on, `ExpectedHead::Paths(repo.resolve(branch).await?)`, and fails with `Error::HeadMoved` if one of its paths changed since ([design 0017](https://github.com/guarapiche-labs/ledge-rs/blob/main/docs/design/0017-expected-head.md)). Retrying a write after a timeout can still apply it twice. [Consistency guarantees and limits](https://github.com/guarapiche-labs/ledge-rs/blob/main/docs/consistency.md) lists what holds and what doesn't yet.
 
 ## Errors
 

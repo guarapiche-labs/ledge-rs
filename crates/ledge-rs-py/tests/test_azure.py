@@ -22,7 +22,7 @@ def test_repository_round_trip() -> None:
     prefix = f"py/{uuid.uuid4().hex}"
     repo = ledgers.Repository.azure(CONTAINER, prefix, create=True, use_emulator=True)
     repo.create_branch("load")
-    repo.commit_files("load", {"a.csv": b"x\n1\n"}, "load")
+    repo.commit_files("load", {"a.csv": b"x\n1\n"}, "load", expected_head="any")
     repo.merge("load", "main")
     again = ledgers.Repository.azure(CONTAINER, prefix, use_emulator=True)
     assert again.get("main", "a.csv") == b"x\n1\n"
