@@ -4,6 +4,7 @@ use super::{
     ApiResult, AppState, Arc, Deserialize, Extension, Json, Path, Principal, Response, Role, State,
     StatusCode, ToSchema, Value, created, json, need, need_on_branch, repo_as,
 };
+use crate::compaction::AutoCompactor;
 
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -96,6 +97,7 @@ pub(crate) async fn get_branch(
 pub(crate) async fn delete_branch(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
+    Extension(compactor): Extension<Arc<AutoCompactor>>,
     Path((repo, branch)): Path<(String, String)>,
 ) -> ApiResult<StatusCode> {
     need_on_branch(&s, &p, &repo, &branch).await?;
@@ -103,6 +105,7 @@ pub(crate) async fn delete_branch(
         .await?
         .delete_branch(&branch)
         .await?;
+    compactor.reset_count(&repo, &branch);
     Ok(StatusCode::NO_CONTENT)
 }
 

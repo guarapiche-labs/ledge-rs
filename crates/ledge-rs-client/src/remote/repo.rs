@@ -510,6 +510,12 @@ impl Repo for RemoteRepository {
             .map(|_| ())
     }
 
+    async fn compact(&self, branch: &str) -> Result<()> {
+        self.call(Method::POST, &["branches", branch, "compact"], None)
+            .await
+            .map(|_| ())
+    }
+
     async fn reset_hard(&self, branch: &str, to: &str) -> Result<CommitId> {
         let v = self
             .call(

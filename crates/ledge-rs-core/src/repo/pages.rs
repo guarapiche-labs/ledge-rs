@@ -56,7 +56,9 @@ impl Repository {
         let (tree, staged) = match self.resolve_full(reference).await? {
             Resolved::Branch(state) => {
                 let tree = self.commit_info(state.commit).await?.tree;
-                let mut staged = self.read_staged(&state.tokens()).await?;
+                let mut staged = self
+                    .read_staged(&state.tokens(), &state.compacted, Some(prefix))
+                    .await?;
                 staged.retain(|p, _| p.starts_with(prefix) && after.is_none_or(|a| p.as_str() > a));
                 (tree, staged)
             }

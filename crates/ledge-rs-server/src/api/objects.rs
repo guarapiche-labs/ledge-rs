@@ -8,6 +8,7 @@ use super::{
     created, header, json, need, need_on_branch, object_body, object_not_found, object_options,
     repo_as, upload_result,
 };
+use crate::compaction::AutoCompactor;
 
 #[utoipa::path(
     put,
@@ -24,6 +25,7 @@ pub(crate) async fn put_object(
     Extension(p): Extension<Principal>,
     Path((repo, branch, path)): Path<(String, String, String)>,
     Extension(limits): Extension<BodyLimits>,
+    Extension(compactor): Extension<Arc<AutoCompactor>>,
     headers: HeaderMap,
     body: Body,
 ) -> ApiResult<Response> {
@@ -34,6 +36,7 @@ pub(crate) async fn put_object(
         .put_stream(&branch, &path, stream, &object_options(&headers))
         .await;
     let e = upload_result(res, &over, limits)?;
+    compactor.record_writes(&s, &repo, &branch, 1);
     Ok(created(json!({"path": path, "entry": e})))
 }
 
@@ -49,6 +52,7 @@ pub(crate) async fn put_object(
 pub(crate) async fn delete_object(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
+    Extension(compactor): Extension<Arc<AutoCompactor>>,
     Path((repo, branch, path)): Path<(String, String, String)>,
 ) -> ApiResult<StatusCode> {
     need_on_branch(&s, &p, &repo, &branch).await?;
@@ -56,6 +60,7 @@ pub(crate) async fn delete_object(
         .await?
         .delete(&branch, &path)
         .await?;
+    compactor.record_writes(&s, &repo, &branch, 1);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -78,6 +83,7 @@ pub(crate) struct PrefixQuery {
 pub(crate) async fn delete_prefix(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
+    Extension(compactor): Extension<Arc<AutoCompactor>>,
     Path((repo, branch)): Path<(String, String)>,
     Query(q): Query<PrefixQuery>,
 ) -> ApiResult<Json<Value>> {
@@ -86,6 +92,7 @@ pub(crate) async fn delete_prefix(
         .await?
         .delete_prefix(&branch, &q.prefix)
         .await?;
+    compactor.record_writes(&s, &repo, &branch, n);
     Ok(Json(json!({"count": n})))
 }
 
@@ -116,6 +123,7 @@ pub(crate) struct CopyBody {
 pub(crate) async fn copy(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
+    Extension(compactor): Extension<Arc<AutoCompactor>>,
     Path((repo, branch)): Path<(String, String)>,
     Json(b): Json<CopyBody>,
 ) -> ApiResult<Json<Value>> {
@@ -128,6 +136,7 @@ pub(crate) async fn copy(
         .await?
         .copy(&branch, &b.from, &b.to, &opts)
         .await?;
+    compactor.record_writes(&s, &repo, &branch, n);
     Ok(Json(json!({"count": n})))
 }
 
@@ -156,6 +165,7 @@ pub(crate) struct MoveBody {
 pub(crate) async fn move_paths(
     State(s): State<Arc<AppState>>,
     Extension(p): Extension<Principal>,
+    Extension(compactor): Extension<Arc<AutoCompactor>>,
     Path((repo, branch)): Path<(String, String)>,
     Json(b): Json<MoveBody>,
 ) -> ApiResult<Json<Value>> {
@@ -164,6 +174,7 @@ pub(crate) async fn move_paths(
         .await?
         .rename(&branch, &b.from, &b.to, b.recursive)
         .await?;
+    compactor.record_writes(&s, &repo, &branch, n);
     Ok(Json(json!({"count": n})))
 }
 

@@ -38,6 +38,7 @@ Until the first release, install from a checkout: `helm install ledge deploy/hel
 | `fsck.enabled`, `fsck.repositories`, `fsck.schedule`, `fsck.sample` | off | Nightly integrity check per repository (below) |
 | `mergeQueue.*` | 256 merges and 1,000,000 paths waiting per branch, 30 s, batches of 32 merges or 100,000 paths | [Merge queue](#merge-throughput) limits |
 | `routing.enabled` | on (with more than one replica) | Route each branch's merges to one replica ([routing](#merge-throughput)) |
+| `staging.compactAfter` | `0` (off) | Fold sealed staging tokens into sorted segments after this many staged writes on a replica ([staging compaction](#staging-compaction)) |
 
 ### Workload identity
 Storage credentials should belong to **ledge-server's ServiceAccount only**: storage then only ever sees ledge's identity ([securing the storage](securing-storage.md)). The chart sets this up from `workloadIdentity.*`. It annotates the ServiceAccount it creates (named after the release: `ledge` for a release called `ledge`; `serviceAccount.name` overrides it) and, for Azure, labels ledge-server's pods for the webhook.
@@ -167,6 +168,15 @@ The UI is served at `/ui` (design note [0003](design/0003-web-ui.md)). It is rea
 | `LEDGE_UI_SECURE_COOKIES` | `true` | `Secure` cookies (HTTPS only). Set `false` only for plain-HTTP port-forwards from hosts other than localhost. |
 
 Locally, without a server: `ledge --repo ./lake ui` (one repository or a catalog directory). A step-by-step walkthrough, including the demo notebook and sign-in with roles, is in [quickstart.md](quickstart.md).
+
+### Staging compaction
+
+Staging compaction folds a branch's sealed staging tokens into sorted segment files under `_ledge/staging-compact/`, so commits, listings, and diffs on branches with many staged files do not pay one `GET` per staged record ([design 0026](design/0026-staging-compaction.md)).
+
+- **Manual:** run `ledge compact <branch>` (also `POST /api/v1/repos/{repo}/branches/{branch}/compact` for writers, `Repository::compact`, and Python `repo.compact(branch)`).
+- **Automatic (background):** set `--staging-compact-after` / `LEDGE_STAGING_COMPACT_AFTER` (chart: `staging.compactAfter`, default `0` = off; intended value once measured on S3 is `10000`). Each replica counts the staged writes it accepts per branch since the last seal and compacts in the background when the count reaches the threshold.
+
+> **Upgrade warning:** **Upgrade every writer (`ledge-server`, CLI, and Python clients) before enabling `staging.compactAfter` or running `ledge compact` by hand.** An older writer's path or prefix `reset` deletes raw staging records without clearing `compacted` via compare-and-swap, leaving the reset change visible through compacted segments to upgraded readers.
 
 ### Integrity checks (`ledge fsck`)
 `ledge fsck` re-reads everything reachable from the refs (commits, tree nodes, uncommitted records) and checks it against its content hash and structure. It also checks that every referenced data object exists with the right size; `--sample 0.01` or `--verify-data` additionally re-hashes data. Design: [0007](design/0007-fsck.md). It is read-only, needs `admin`, and exits with code **7** when it finds problems.

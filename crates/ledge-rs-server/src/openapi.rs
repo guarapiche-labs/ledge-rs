@@ -318,7 +318,8 @@ pub struct Count {
 pub struct FsckProblem {
     /// `ref-corrupt`, `ref-dangling`, `commit-missing`, `commit-corrupt`,
     /// `commit-invalid`, `node-missing`, `node-corrupt`, `node-invalid`,
-    /// `staged-corrupt`, `data-missing`, `data-size` or `data-checksum`.
+    /// `staged-corrupt`, `staging-compaction-mismatch`, `data-missing`,
+    /// `data-size` or `data-checksum`.
     pub kind: String,
     /// Storage key of the damaged or missing object.
     pub key: String,
@@ -438,7 +439,7 @@ pub struct AuditLogPage {
         crate::api::refs::list_branches, crate::api::refs::create_branch, crate::api::refs::get_branch, crate::api::refs::delete_branch,
         crate::api::objects::put_object, crate::api::objects::delete_object, crate::api::objects::delete_prefix,
         crate::api::objects::copy, crate::api::objects::move_paths, crate::api::history::status,
-        crate::api::commits::commit, crate::api::commits::merge, crate::api::commits::reset, crate::api::commits::revert,
+        crate::api::commits::commit, crate::api::commits::compact, crate::api::commits::merge, crate::api::commits::reset, crate::api::commits::revert,
         crate::api::refs::list_tags, crate::api::refs::create_tag, crate::api::refs::delete_tag,
         crate::api::history::rev_parse, crate::api::history::log, crate::api::history::tree, crate::api::objects::locations, crate::api::objects::get_object, crate::api::objects::stat,
         crate::api::history::show_commit, crate::api::history::compare, crate::api::history::compare_counts, crate::api::objects::upload, crate::api::maintenance::gc, crate::api::maintenance::fsck,

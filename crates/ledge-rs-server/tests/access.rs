@@ -99,6 +99,8 @@ fn table() -> Vec<(Method, &'static str, String, Option<Value>, Need)> {
         (Method::GET, "/repos/{repo}/branches/{branch}/status", r("/branches/dev/status"), None, R(Reader)),
         (Method::POST, "/repos/{repo}/branches/{branch}/commits", r("/branches/dev/commits"), Some(json!({"message": "m"})), R(Writer)),
         (Method::POST, "/repos/{repo}/branches/{branch}/commits", r("/branches/main/commits"), Some(json!({"message": "m"})), R(Maintainer)),
+        (Method::POST, "/repos/{repo}/branches/{branch}/compact", r("/branches/dev/compact"), None, R(Writer)),
+        (Method::POST, "/repos/{repo}/branches/{branch}/compact", r("/branches/main/compact"), None, R(Maintainer)),
         (Method::POST, "/repos/{repo}/branches/{branch}/merge", r("/branches/main/merge"), Some(json!({"source": "dev"})), R(Maintainer)),
         (Method::POST, "/repos/{repo}/branches/{branch}/merge", r("/branches/dev/merge"), Some(json!({"source": "main"})), R(Writer)),
         (Method::POST, "/repos/{repo}/branches/{branch}/reset", r("/branches/dev/reset"), Some(json!({})), R(Writer)),

@@ -1,6 +1,6 @@
 # Staging compaction: commit cost that doesn't grow with staged records
 
-- **Status:** Accepted (PR #381). Not implemented yet
+- **Status:** Implemented (#39)
 - **Date:** 2026-12-25
 - **Crates:** `ledge-rs-core` (staging, commit, a `compact` operation); `ledge-rs-server` (a background trigger, a route); `ledge-rs-client`, `ledge-rs-cli`, `ledge-rs-py` (`compact`)
 - **Issue:** [#39](https://github.com/guarapiche-labs/ledge-rs/issues/39); design 0001, "Known limitations" 1
@@ -14,7 +14,7 @@ Uncommitted writes are one record per path, `_ledge/staging/<token>/<h(path)>` (
 
 E7 measured it: committing 20,000 staged files took 3.27 s and 20,061 requests, against 0.05 s and 40 requests for `commit_changes` (direct). On S3 that projects to about 5 s per staged commit of 20k files. `commit_changes` avoids it for pipelines that know their outputs, but tools that write through staging (fsspec, `ledge put`, an S3 gateway later, #53) can't use it.
 
-Target: v0.2. Not breaking: no change to the durable format. Older versions can read a compacted branch (see "Mixed versions" for the one limit).
+Target: v0.2. The durable storage format (`FORMAT = 1`) is unchanged (additive `compacted` field on `BranchState`); older versions can read a compacted branch (see "Mixed versions" for the one limit). The Rust API change (`BranchState.compacted` and `ProblemKind::StagingCompactionMismatch`) is breaking and targets `0.2.0` (#360).
 
 ## Design
 

@@ -49,6 +49,10 @@ pub struct BranchState {
     /// Older tokens whose writes are not yet committed, newest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sealed: Vec<String>,
+    /// Sealed tokens that have been compacted into sorted segments (design 0026):
+    /// token -> compaction run `<ulid>`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub compacted: BTreeMap<String, String>,
     /// Incremented on every update, so no two states are byte-identical (no ABA).
     pub seq: u64,
 }

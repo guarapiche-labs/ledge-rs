@@ -28,6 +28,7 @@ impl Repository {
                         commit: s.commit,
                         staging: new_token(),
                         sealed: vec![],
+                        compacted: BTreeMap::new(),
                         seq: s.seq + 1,
                     };
                     if self.cas_branch(branch, &next, &v).await?.is_some() {
@@ -42,18 +43,62 @@ impl Repository {
                 validate_path(&path)?;
                 let (s, _) = self.branch(branch).await?;
                 let mut dropped = BTreeSet::new();
-                let done = self.drop_staged_path(&s, &path, &mut dropped).await;
-                self.emit_partial_reset(branch, s.commit, dropped);
-                done
+                if let Err(err) = self.drop_staged_path(&s, &path, &mut dropped).await {
+                    self.emit_partial_reset(branch, s.commit, dropped);
+                    return Err(err);
+                }
+                // Always CAS to bump `seq` and drop compacted tokens, even when
+                // none are currently marked, so any racing compaction retries and
+                // sees the deleted raw record (design 0026).
+                match self.invalidate_compacted(branch).await {
+                    Ok(head) => {
+                        self.emit_partial_reset(branch, head, dropped);
+                        Ok(())
+                    }
+                    Err(err) => {
+                        self.emit_partial_reset(branch, s.commit, dropped);
+                        Err(err)
+                    }
+                }
             }
             ResetScope::Prefix(prefix) => {
                 let (s, _) = self.branch(branch).await?;
                 let mut dropped = BTreeSet::new();
-                let done = self.drop_staged_prefix(&s, &prefix, &mut dropped).await;
-                self.emit_partial_reset(branch, s.commit, dropped);
-                done
+                if let Err(err) = self.drop_staged_prefix(&s, &prefix, &mut dropped).await {
+                    self.emit_partial_reset(branch, s.commit, dropped);
+                    return Err(err);
+                }
+                match self.invalidate_compacted(branch).await {
+                    Ok(head) => {
+                        self.emit_partial_reset(branch, head, dropped);
+                        Ok(())
+                    }
+                    Err(err) => {
+                        self.emit_partial_reset(branch, s.commit, dropped);
+                        Err(err)
+                    }
+                }
             }
         }
+    }
+
+    /// Bump `branch`'s `seq` and clear `compacted` via CAS so readers fall
+    /// back to raw records and any in-flight compaction loses its CAS.
+    async fn invalidate_compacted(&self, branch: &str) -> Result<CommitId> {
+        for attempt in 0..MERGE_ATTEMPTS {
+            if attempt > 0 {
+                backoff(attempt).await;
+            }
+            let (s, v) = self.branch(branch).await?;
+            let head = s.commit;
+            let mut next = s;
+            next.compacted.clear();
+            next.seq += 1;
+            if self.cas_branch(branch, &next, &v).await?.is_some() {
+                return Ok(head);
+            }
+        }
+        Err(Error::ConcurrentUpdate(branch.into()))
     }
 
     /// Delete the staged records of `path`, noting it in `dropped` if there
@@ -84,7 +129,7 @@ impl Repository {
         dropped: &mut BTreeSet<String>,
     ) -> Result<()> {
         for token in state.tokens() {
-            let staged = self.read_staged(std::slice::from_ref(&token)).await?;
+            let staged = self.read_staged_raw(std::slice::from_ref(&token)).await?;
             for path in staged.into_keys().filter(|p| p.starts_with(prefix)) {
                 self.inner.store.delete(&staging_key(&token, &path)).await?;
                 dropped.insert(path);
@@ -123,6 +168,7 @@ impl Repository {
                 commit: target,
                 staging: new_token(),
                 sealed: vec![],
+                compacted: BTreeMap::new(),
                 seq: s.seq + 1,
             };
             if self.cas_branch(branch, &next, &v).await?.is_some() {
@@ -134,6 +180,7 @@ impl Repository {
                         commit: s.commit,
                         staging: new_token(),
                         sealed: vec![],
+                        compacted: BTreeMap::new(),
                         seq: 0,
                     };
                     self.undo_branch_move(branch, &next, back).await?;

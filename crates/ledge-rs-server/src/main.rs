@@ -10,6 +10,7 @@ use axum::routing::get;
 use axum::serve::ListenerExt as _;
 use clap::{Parser, ValueEnum};
 use ledge_rs_server::audit::{Audit, AuditConfig, IpNet, StorageConfig};
+use ledge_rs_server::compaction::AutoCompactor;
 use ledge_rs_server::direct_reads::{
     DEFAULT_TTL_MINUTES, DirectReads, MAX_TTL_MINUTES, MIN_TTL_MINUTES,
 };
@@ -18,7 +19,7 @@ use ledge_rs_server::integrity::Integrity;
 use ledge_rs_server::limits::{BodyLimits, Limits, LimitsConfig};
 use ledge_rs_server::oidc::{Oidc, OidcConfig};
 use ledge_rs_server::principals::PrincipalStore;
-use ledge_rs_server::{AppState, Catalog, observability, router_with_direct_reads, ui};
+use ledge_rs_server::{AppState, Catalog, observability, router_with_compaction, ui};
 
 /// Git-style version control for data lakes: the HTTP service.
 #[derive(Debug, Parser)]
@@ -206,6 +207,11 @@ struct Args {
     /// credentials, bypassing ledge authorization and audit logging.
     #[arg(long, env = "LEDGE_DIRECT_READS_ALLOW_PLAIN", default_value_t = false, action = clap::ArgAction::Set)]
     direct_reads_allow_plain: bool,
+    /// Compact a branch's staging area in the background after this many staged
+    /// writes on a replica (0: off; design 0026). Enable only once every writer
+    /// is upgraded.
+    #[arg(long, env = "LEDGE_STAGING_COMPACT_AFTER", default_value_t = 0)]
+    staging_compact_after: usize,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -547,12 +553,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         (Some(_), None) => return Err("--peers needs --pod-ip (LEDGE_POD_IP)".into()),
         (None, _) => None,
     };
-    let mut app = router_with_direct_reads(
+    let compactor = Arc::new(AutoCompactor::new(args.staging_compact_after));
+    let mut app = router_with_compaction(
         state.clone(),
         audit.clone(),
         body_limits,
         routing,
         direct_reads,
+        compactor,
     );
     if args.ui {
         if args.session_key.is_none() && matches!(state.auth, AuthMode::Enforced(_)) {

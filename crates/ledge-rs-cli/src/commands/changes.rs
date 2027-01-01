@@ -33,6 +33,12 @@ pub(crate) async fn run(
                 }
             );
         }
+        Cmd::Compact { branch } => {
+            r.compact(&branch).await?;
+            if json_out {
+                outln!("{}", json!({"branch": branch}));
+            }
+        }
         Cmd::Merge {
             source,
             dest,

@@ -127,6 +127,8 @@ pub(crate) enum Cmd {
         #[arg(long = "meta", value_parser = parse_kv)]
         metadata: Vec<(String, String)>,
     },
+    /// Fold sealed staging tokens on a branch into sorted segments (design 0026).
+    Compact { branch: String },
     /// First-parent history.
     Log {
         #[arg(default_value = "main")]

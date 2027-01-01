@@ -88,6 +88,26 @@ pub fn router_with_direct_reads(
     routing: Option<Arc<crate::routing::Routing>>,
     direct_reads: Arc<crate::direct_reads::DirectReads>,
 ) -> Router {
+    router_with_compaction(
+        state,
+        audit,
+        body,
+        routing,
+        direct_reads,
+        Arc::new(crate::compaction::AutoCompactor::disabled()),
+    )
+}
+
+/// Like [`router_with_direct_reads`], with automatic background staging
+/// compaction (design 0026).
+pub fn router_with_compaction(
+    state: Arc<AppState>,
+    audit: Arc<crate::audit::Audit>,
+    body: BodyLimits,
+    routing: Option<Arc<crate::routing::Routing>>,
+    direct_reads: Arc<crate::direct_reads::DirectReads>,
+    compactor: Arc<crate::compaction::AutoCompactor>,
+) -> Router {
     let api = Router::new()
         .route("/whoami", get(whoami))
         .route("/signing-keys", get(signing_keys))
@@ -127,6 +147,7 @@ pub fn router_with_direct_reads(
         .route("/repos/{repo}/branches/{branch}/move", post(move_paths))
         .route("/repos/{repo}/branches/{branch}/status", get(status))
         .route("/repos/{repo}/branches/{branch}/commits", post(commit))
+        .route("/repos/{repo}/branches/{branch}/compact", post(compact))
         .route("/repos/{repo}/branches/{branch}/merge", post(merge))
         .route("/repos/{repo}/branches/{branch}/reset", post(reset))
         .route("/repos/{repo}/branches/{branch}/revert", post(revert))
@@ -154,6 +175,7 @@ pub fn router_with_direct_reads(
         .layer(DefaultBodyLimit::max(body.json))
         .layer(Extension(body))
         .layer(Extension(direct_reads))
+        .layer(Extension(compactor))
         .layer(middleware::from_fn_with_state(body, problem_for_too_large));
 
     let mut app = Router::new()
@@ -401,7 +423,7 @@ pub(crate) mod repos;
 
 // The handlers, for the router above.
 use bindings::{grant_access, list_access, revoke_access};
-use commits::{commit, merge, reset, revert};
+use commits::{commit, compact, merge, reset, revert};
 use history::{compare, compare_counts, log, rev_parse, show_commit, status, tree, verify};
 use maintenance::{fsck, gc};
 use objects::{

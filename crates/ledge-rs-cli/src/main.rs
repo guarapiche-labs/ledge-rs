@@ -155,9 +155,11 @@ async fn run(cli: Cli) -> Result<(), Failure> {
         | Cmd::Verify { .. }
         | Cmd::Show { .. }
         | Cmd::Diff { .. }) => commands::history::run(cmd, &*r, json_out).await,
-        cmd @ (Cmd::Commit { .. } | Cmd::Merge { .. } | Cmd::Reset { .. } | Cmd::Revert { .. }) => {
-            commands::changes::run(cmd, &*r, author, json_out).await
-        }
+        cmd @ (Cmd::Commit { .. }
+        | Cmd::Compact { .. }
+        | Cmd::Merge { .. }
+        | Cmd::Reset { .. }
+        | Cmd::Revert { .. }) => commands::changes::run(cmd, &*r, author, json_out).await,
         cmd @ (Cmd::Fsck { .. } | Cmd::Gc { .. }) => {
             commands::maintenance::run(cmd, &*r, json_out).await
         }
