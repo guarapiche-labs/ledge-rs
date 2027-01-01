@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.1.4](https://github.com/guarapiche-labs/ledge-rs/compare/v0.1.3...v0.1.4) (2027-01-01)
+
+
+### Features
+
+* **core,server,client:** direct reads via presigned and plain bucket URLs ([#42](https://github.com/guarapiche-labs/ledge-rs/issues/42)) ([#419](https://github.com/guarapiche-labs/ledge-rs/issues/419)) ([e235e9b](https://github.com/guarapiche-labs/ledge-rs/commit/e235e9b4f151a663889c4f5ff078ba0e0023e89c))
+* **py:** add streaming uploads, detailed diffs, typed records, and run_branch ([#397](https://github.com/guarapiche-labs/ledge-rs/issues/397)) ([da7ac4c](https://github.com/guarapiche-labs/ledge-rs/commit/da7ac4c985c1a9048c9e6b1658b6d027646aeca3))
+* **py:** typed ListEntry records, list_iter/diff_iter, and api.md parity ([#415](https://github.com/guarapiche-labs/ledge-rs/issues/415)) ([#418](https://github.com/guarapiche-labs/ledge-rs/issues/418)) ([26c2a0d](https://github.com/guarapiche-labs/ledge-rs/commit/26c2a0d23ebe0d01c40d554c1cd7b5820539e404))
+* **ui:** read Parquet via RefStore ranged reads in SQL queries ([#392](https://github.com/guarapiche-labs/ledge-rs/issues/392)) ([b7fa18a](https://github.com/guarapiche-labs/ledge-rs/commit/b7fa18ad39a2fd1c29e3fd82f69b82b7a00ff7ec))
+
+
+### Bug fixes
+
+* **core:** release GC retired marker when a revived branch spares a commit ([#421](https://github.com/guarapiche-labs/ledge-rs/issues/421)) ([da51bf0](https://github.com/guarapiche-labs/ledge-rs/commit/da51bf02e1d42b1d181b9bdab6e313d4d56748aa))
+
+
+### Performance
+
+* **core:** gc reads the listed commits in parallel and enters no subtree twice (design 0027, part 1; [#269](https://github.com/guarapiche-labs/ledge-rs/issues/269)) ([#408](https://github.com/guarapiche-labs/ledge-rs/issues/408)) ([92bf052](https://github.com/guarapiche-labs/ledge-rs/commit/92bf0524b58726e64c69f5e4892c278c9657419d))
+
+
+### Documentation
+
+* **design:** 0028 direct reads: clients of the server fetch data from the bucket with signed URLs ([#42](https://github.com/guarapiche-labs/ledge-rs/issues/42)) ([#403](https://github.com/guarapiche-labs/ledge-rs/issues/403)) ([6dd072e](https://github.com/guarapiche-labs/ledge-rs/commit/6dd072ea209b973ae1b627c0251ee16ad47697fd))
+* **design:** 0028 direct reads: Gian's decisions ([#42](https://github.com/guarapiche-labs/ledge-rs/issues/42)) ([#411](https://github.com/guarapiche-labs/ledge-rs/issues/411)) ([24da6ea](https://github.com/guarapiche-labs/ledge-rs/commit/24da6ea604f08e932ab8c73d39faf458fb348e05))
+* status after 0.1.3: what is done, in review and waiting for 0.2.0 ([#409](https://github.com/guarapiche-labs/ledge-rs/issues/409)) ([84d7f8f](https://github.com/guarapiche-labs/ledge-rs/commit/84d7f8ff67046497b5498ca9cabf162fbcf282bc))
+* update v0.2–v0.5+ roadmap and ecosystem adoption strategy ([#416](https://github.com/guarapiche-labs/ledge-rs/issues/416)) ([e6b4d7e](https://github.com/guarapiche-labs/ledge-rs/commit/e6b4d7e809b9d4227d73d8cca8b92178ab6b4b90))
+
 ## [0.1.3](https://github.com/guarapiche-labs/ledge-rs/compare/v0.1.2...v0.1.3) (2026-12-27)
 
 
