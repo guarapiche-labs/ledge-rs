@@ -72,6 +72,7 @@ fn table() -> Vec<(Method, &'static str, String, Option<Value>, Need)> {
         (Method::DELETE, "/principals/{name}", a("/principals/nobody-here"), None, GlobalAdmin),
         (Method::POST, "/principals/{name}/keys", a("/principals/nobody-here/keys"), None, GlobalAdmin),
         (Method::DELETE, "/principals/{name}/keys/{id}", a("/principals/nobody-here/keys/LKNOSUCHKEY000000001"), None, GlobalAdmin),
+        (Method::GET, "/keys", a("/keys"), None, GlobalAdmin),
         (Method::GET, "/access", a("/access"), None, GlobalAdmin),
         (Method::POST, "/access", a("/access"), Some(json!({"subject": {"kind": "user", "name": "x@y"}, "role": "reader", "scope": "*"})), GlobalAdmin),
         (Method::DELETE, "/access/{id}", a("/access/0000000000000000"), None, GlobalAdmin),

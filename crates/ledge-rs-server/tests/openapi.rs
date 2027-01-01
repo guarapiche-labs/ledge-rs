@@ -13,9 +13,9 @@ use ledge_rs_server::access::Binding;
 use ledge_rs_server::identity::{AuthMode, Authenticator};
 use ledge_rs_server::openapi::{
     AuditLogPage, BranchInfo, Change, ChangePage, Commit, CompareCounts, Count, FsckReport,
-    GcReport, LocationsResponse, LogPage, NamedRef, NewKey, PathEntry, PrincipalInfo, Problem,
-    RepoInfo, ResetResult, ResolvedRef, Settings, SignatureReport, SigningKeys, TreePage, Uploaded,
-    Whoami,
+    GcReport, LocationsResponse, LogPage, NamedRef, NewKey, PathEntry, PrincipalInfo,
+    PrincipalKeyInfo, Problem, RepoInfo, ResetResult, ResolvedRef, Settings, SignatureReport,
+    SigningKeys, TreePage, Uploaded, Whoami,
 };
 use ledge_rs_server::principals::PrincipalStore;
 use ledge_rs_server::{AppState, Catalog, router};
@@ -376,8 +376,18 @@ async fn admin_responses_match_and_the_document_is_public() {
         .call(M::POST, "/principals", Some(json!({"name": "ci"})))
         .await;
     let _: NewKey = s.call(M::POST, "/principals/ci/keys", None).await;
+    let expiring: NewKey = s
+        .call(
+            M::POST,
+            "/principals/ci/keys",
+            Some(json!({"expires_in_seconds": 3600})),
+        )
+        .await;
+    assert!(expiring.expires_ms.is_some());
     let _: Vec<PrincipalInfo> = s.call(M::GET, "/principals", None).await;
     let _: PrincipalInfo = s.call(M::GET, "/principals/ci", None).await;
+    let all_keys: Vec<PrincipalKeyInfo> = s.call(M::GET, "/keys", None).await;
+    assert!(all_keys.len() >= 2);
     let _: Binding = s
         .call(
             M::POST,

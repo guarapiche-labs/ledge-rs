@@ -206,6 +206,9 @@ impl<'a> Page<'a> {
                         } }
                     }
                     main.page.read[self.width == Width::Read].wide[self.width == Width::Wide] {
+                        @if let Some(warn) = self.viewer().and_then(|v| v.warning.as_deref()) {
+                            div.notice.warn role="status" { (warn) }
+                        }
                         @if !self.crumbs.is_empty() { (crumbs_html(&self.crumbs)) }
                         (body)
                     }

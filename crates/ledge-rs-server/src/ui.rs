@@ -137,12 +137,13 @@ impl Sessions {
 
     fn issue(&self, p: &Principal) -> String {
         let payload = format!(
-            "{}.{}.{}.{}.{}",
+            "{}.{}.{}.{}.{}.{}",
             b64(p.name.as_bytes()),
             u8::from(p.admin),
             p.kind,
             now_ms() + SESSION_TTL.as_millis(),
             b64(p.groups.join("\n").as_bytes()),
+            b64(p.key_id.as_deref().unwrap_or_default().as_bytes()),
         );
         format!("{payload}.{}", self.mac(&payload))
     }
@@ -218,27 +219,75 @@ impl Sessions {
             .filter(|g| !g.is_empty())
             .map(str::to_owned)
             .collect();
+        // Accept both legacy 5-field cookies (no key id) and 6-field cookies.
+        let key_id = match parts.next() {
+            Some(raw) => {
+                let s = decode(raw)?;
+                (!s.is_empty()).then_some(s)
+            }
+            None => None,
+        };
+        if parts.next().is_some() {
+            return None;
+        }
         Some(Principal {
             name: decode(name)?,
             admin,
             kind,
             groups,
             request_id: None,
+            key_id,
+            key_expires_ms: None,
         })
     }
 
     /// Re-check a session's principal against the source of truth: deleted
-    /// service principals lose access at once, and the admin flag is current.
-    async fn refresh(&self, mut p: Principal) -> Option<Principal> {
+    /// service principals and revoked or expired keys lose access at once,
+    /// the admin flag is current, and an expiring key produces a warning.
+    async fn refresh(&self, mut p: Principal) -> Option<(Principal, Option<String>)> {
         let AuthMode::Enforced(a) = &self.state.auth else {
-            return Some(p);
+            return Some((p, None));
         };
         if p.kind == "service" {
-            p.admin = a.principals.get(&p.name).await.ok()?.admin;
+            let sp = a.principals.get(&p.name).await.ok()?;
+            p.admin = sp.admin;
+            if let Some(kid) = p.key_id.as_deref() {
+                let key = sp.keys.iter().find(|k| k.id == kid)?;
+                let now = crate::principals::now_ms();
+                if key.is_expired_at(now) {
+                    return None;
+                }
+                p.key_expires_ms = key.expires_ms;
+                if let Some(exp) = key.expires_ms
+                    && key.expires_within(now, crate::principals::EXPIRY_WARN_WINDOW_MS)
+                {
+                    let remaining_ms = exp.saturating_sub(now);
+                    let day_ms = 86_400_000_i64;
+                    let when = if remaining_ms < day_ms {
+                        "in less than 1 day".to_owned()
+                    } else {
+                        let days = remaining_ms.saturating_add(day_ms - 1) / day_ms;
+                        if days == 1 {
+                            "in 1 day".to_owned()
+                        } else {
+                            format!("in {days} days")
+                        }
+                    };
+                    let date = ledge_rs_core::format_utc_day(exp);
+                    let action = if p.admin {
+                        "Create a new key and revoke this one."
+                    } else {
+                        "Ask an admin to replace this key."
+                    };
+                    let msg =
+                        format!("Your access key {kid} expires {when} ({date} UTC). {action}");
+                    return Some((p, Some(msg)));
+                }
+            }
         } else {
             p.admin = a.admins.contains(&p.name);
         }
-        Some(p)
+        Some((p, None))
     }
 
     fn cookie(&self, value: &str, max_age: u64) -> String {
@@ -296,6 +345,7 @@ async fn anonymous(mut req: Request, next: Next) -> Response {
         name: "anonymous (auth off)".into(),
         logout: None,
         source: None,
+        warning: None,
     });
     let mut resp = next.run(req).await;
     resp.extensions_mut().insert(Principal::anonymous());
@@ -307,11 +357,11 @@ async fn require_session(State(s): State<Sessions>, mut req: Request, next: Next
     if matches!(req.uri().path(), "/style.css" | "/isotype.svg") {
         return next.run(req).await;
     }
-    let principal = match s.verify(req.headers()) {
+    let refreshed = match s.verify(req.headers()) {
         Some(p) => s.refresh(p).await,
         None => None,
     };
-    if let Some(principal) = principal {
+    if let Some((principal, warning)) = refreshed {
         // A session counts toward its principal's rate limit (design 0014).
         if let AuthMode::Enforced(a) = &s.state.auth
             && let Some(l) = a.limits()
@@ -327,6 +377,7 @@ async fn require_session(State(s): State<Sessions>, mut req: Request, next: Next
                 state: s.state.clone(),
                 principal,
             })),
+            warning,
         });
         let mut resp = next.run(req).await;
         resp.extensions_mut().insert(who); // for the audit log (design 0012)
@@ -473,4 +524,61 @@ async fn logout(State(s): State<Sessions>) -> Response {
         ],
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    fn sessions() -> Sessions {
+        let store: Arc<dyn object_store::ObjectStore> =
+            Arc::new(object_store::memory::InMemory::new());
+        let state = Arc::new(AppState {
+            catalog: ledge_rs_core::Catalog::new(store, "lake"),
+            auth: AuthMode::None,
+        });
+        Sessions {
+            state,
+            cfg: UiConfig::new(Some("unit-test-secret"), false),
+        }
+    }
+
+    fn headers_with_cookie(value: &str) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        h.insert(
+            header::COOKIE,
+            HeaderValue::from_str(&format!("{COOKIE}={value}")).unwrap(),
+        );
+        h
+    }
+
+    #[test]
+    fn session_cookie_accepts_legacy_5_field_and_6_field_formats() {
+        let s = sessions();
+        let exp = now_ms() + 60_000;
+        let legacy_payload = format!("{}.1.service.{exp}.{}", b64(b"alice"), b64(b""));
+        let legacy_cookie = format!("{legacy_payload}.{}", s.mac(&legacy_payload));
+        let p = s.verify(&headers_with_cookie(&legacy_cookie)).unwrap();
+        assert_eq!(p.name, "alice");
+        assert!(p.admin);
+        assert_eq!(p.key_id, None);
+
+        let issued = s.issue(&Principal {
+            name: "bob".into(),
+            admin: false,
+            kind: "service",
+            groups: Vec::new(),
+            request_id: None,
+            key_id: Some("LKTESTKEY00000000001".into()),
+            key_expires_ms: None,
+        });
+        let p2 = s.verify(&headers_with_cookie(&issued)).unwrap();
+        assert_eq!(p2.name, "bob");
+        assert_eq!(p2.key_id.as_deref(), Some("LKTESTKEY00000000001"));
+
+        let bad_payload = format!("{legacy_payload}.{}.{}", b64(b"k"), b64(b"extra"));
+        let bad_cookie = format!("{bad_payload}.{}", s.mac(&bad_payload));
+        assert!(s.verify(&headers_with_cookie(&bad_cookie)).is_none());
+    }
 }

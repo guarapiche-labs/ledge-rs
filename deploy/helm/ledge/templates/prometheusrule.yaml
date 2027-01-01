@@ -47,6 +47,15 @@ spec:
           annotations:
             summary: 'Merges into {{ "{{" }} $labels.repo {{ "}}" }} were refused ({{ "{{" }} $labels.reason {{ "}}" }})'
             description: 'The merge queue refused merges in the last 10 minutes (design 0019): full or paths means more merges at once than mergeQueue allows; deadline means a branch publishes slower than merges arrive. Callers got 503 concurrent-update and nothing changed; ledge-rs-client retries it.'
+        - alert: LedgeKeyExpiringSoon
+          expr: >-
+            sum by (principal, key) (increase(ledge_auth_expiring_key_uses_total{ {{- $sel }}}[1h])) > 0
+            or
+            sum by (principal, key) (ledge_auth_expiring_key_uses_total{ {{- $sel }}} > 0 unless ledge_auth_expiring_key_uses_total{ {{- $sel }}} offset 1h)
+          labels: {severity: warning}
+          annotations:
+            summary: 'Access key {{ "{{" }} $labels.key {{ "}}" }} of {{ "{{" }} $labels.principal {{ "}}" }} expires soon'
+            description: 'Service principal {{ "{{" }} $labels.principal {{ "}}" }} authenticated with access key {{ "{{" }} $labels.key {{ "}}" }}, which expires within 14 days. Create a replacement key and revoke the old one.'
         - alert: LedgeFsckProblems
           expr: max by (repo) (ledge_fsck_problems{ {{- $sel }}}) > 0
           labels: {severity: critical}

@@ -263,6 +263,130 @@ async fn ui_shows_only_readable_repositories() {
     assert_eq!(get("/ui/r/silver").await.0, StatusCode::SEE_OTHER);
 }
 
+fn unix_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn ui_warns_on_expiring_key_and_ends_session_on_revoke_or_expiry() {
+    let (base, state) = start(true).await;
+    let AuthMode::Enforced(auth) = &state.auth else {
+        unreachable!()
+    };
+    auth.principals.create("person", true).await.unwrap();
+    let permanent = auth.principals.create_key("person").await.unwrap();
+    let far = auth
+        .principals
+        .create_key_expiring("person", Some(unix_ms() + 30 * 86_400_000))
+        .await
+        .unwrap();
+    let soon = auth
+        .principals
+        .create_key_expiring("person", Some(unix_ms() + 5 * 86_400_000))
+        .await
+        .unwrap();
+    let c = http();
+
+    // Non-expiring key: no warning banner.
+    let perm_sess = sign_in(&c, &base, &permanent.access_key_id, &permanent.secret).await;
+    let body = c
+        .get(format!("{base}/ui/r/silver"))
+        .header("cookie", &perm_sess)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(!body.contains("notice warn"), "unexpected warning: {body}");
+
+    // Key expiring in 30 days (> 14d): no warning banner.
+    let far_sess = sign_in(&c, &base, &far.access_key_id, &far.secret).await;
+    let body = c
+        .get(format!("{base}/ui/r/silver"))
+        .header("cookie", &far_sess)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(!body.contains("notice warn"), "unexpected warning: {body}");
+
+    // Key expiring in 5 days (<= 14d): warning banner naming the key ID.
+    let soon_sess = sign_in(&c, &base, &soon.access_key_id, &soon.secret).await;
+    let body = c
+        .get(format!("{base}/ui/r/silver"))
+        .header("cookie", &soon_sess)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(body.contains("notice warn"), "missing warning: {body}");
+    assert!(body.contains(&soon.access_key_id), "missing key id: {body}");
+
+    // Revoking the key ends the UI session immediately (other keys keep working).
+    auth.principals
+        .delete_key("person", &soon.access_key_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        c.get(format!("{base}/ui/r/silver"))
+            .header("cookie", &soon_sess)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::SEE_OTHER
+    );
+    assert_eq!(
+        c.get(format!("{base}/ui/r/silver"))
+            .header("cookie", &perm_sess)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+
+    // Expiring key ends the UI session immediately after expiry.
+    let short_exp = unix_ms() + 1_500;
+    let short = auth
+        .principals
+        .create_key_expiring("person", Some(short_exp))
+        .await
+        .unwrap();
+    let short_sess = sign_in(&c, &base, &short.access_key_id, &short.secret).await;
+    assert_eq!(
+        c.get(format!("{base}/ui/r/silver"))
+            .header("cookie", &short_sess)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    let remaining = (short_exp - unix_ms() + 50).max(0);
+    tokio::time::sleep(std::time::Duration::from_millis(
+        u64::try_from(remaining).unwrap_or(0),
+    ))
+    .await;
+    assert_eq!(
+        c.get(format!("{base}/ui/r/silver"))
+            .header("cookie", &short_sess)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::SEE_OTHER
+    );
+}
+
 /// #190: an object store whose data-object reads fail (like an S3 `503
 /// SlowDown`) once `fail` is set. Metadata reads keep working, so pages load
 /// up to the point where they read file contents.

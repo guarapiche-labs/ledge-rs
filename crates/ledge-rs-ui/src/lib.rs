@@ -54,6 +54,8 @@ pub struct Viewer {
     /// Repositories as this user may see them (authorization applied by the
     /// host). `None`: the router's own source.
     pub source: Option<Arc<dyn RepoSource>>,
+    /// Optional warning banner shown at the top of pages (e.g. expiring key).
+    pub warning: Option<String>,
 }
 
 impl std::fmt::Debug for Viewer {
@@ -62,6 +64,7 @@ impl std::fmt::Debug for Viewer {
             .field("name", &self.name)
             .field("logout", &self.logout)
             .field("scoped", &self.source.is_some())
+            .field("warning", &self.warning)
             .finish()
     }
 }

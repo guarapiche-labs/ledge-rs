@@ -254,3 +254,85 @@ async fn concurrent_bootstrap_over_an_unsealed_admin() {
             .admin
     );
 }
+
+#[tokio::test]
+async fn legacy_records_keep_mac_and_expiry_tampering_is_rejected() {
+    #[derive(serde::Serialize)]
+    struct LegacyKey {
+        id: &'static str,
+        secret_hash: String,
+        created_ms: i64,
+    }
+    #[derive(serde::Serialize)]
+    struct LegacyPrincipal {
+        name: &'static str,
+        admin: bool,
+        created_ms: i64,
+        keys: Vec<LegacyKey>,
+    }
+
+    let store: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
+    let i = Integrity::new(KEY, None).unwrap();
+
+    // 1. A legacy MAC'd principal record written WITHOUT the `expires_ms` field
+    //    must still verify after deserialization and re-serialization.
+    let hash = argon2::Argon2::default()
+        .hash_password(b"legacy-secret-0123456789")
+        .unwrap()
+        .to_string();
+    let legacy_id = "LKLEGACYKEY000000001";
+    let legacy_struct = LegacyPrincipal {
+        name: "legacy",
+        admin: false,
+        created_ms: 1000,
+        keys: vec![LegacyKey {
+            id: legacy_id,
+            secret_hash: hash,
+            created_ms: 1000,
+        }],
+    };
+    let loc = "principals/legacy.json";
+    let body = serde_json::to_vec(&legacy_struct).unwrap();
+    let mut legacy: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    legacy["mac"] = serde_json::Value::String(i.seal(loc, &body));
+    raw_put(&store, "lake/_ledge-server/principals/legacy.json", &legacy).await;
+    raw_put(
+        &store,
+        &format!("lake/_ledge-server/keys/{legacy_id}"),
+        &serde_json::json!({"principal": "legacy"}),
+    )
+    .await;
+
+    let a = auth(&store, integrity(KEY, None)).await;
+    let p = a
+        .authenticate(Some(&basic(legacy_id, "legacy-secret-0123456789")))
+        .await
+        .unwrap();
+    assert_eq!(p.name, "legacy");
+    assert_eq!(p.key_expires_ms, None);
+
+    // 2. Tampering with `expires_ms` on a sealed expiring key invalidates the MAC.
+    a.principals.create("svc", false).await.unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    let exp = now + 86_400_000;
+    let k = a
+        .principals
+        .create_key_expiring("svc", Some(exp))
+        .await
+        .unwrap();
+    let svc_auth = basic(&k.access_key_id, &k.secret);
+    assert!(a.authenticate(Some(&svc_auth)).await.is_ok());
+
+    let mut rec = raw_get(&store, "lake/_ledge-server/principals/svc.json").await;
+    rec["keys"][0]["expires_ms"] = serde_json::json!(exp + 10 * 86_400_000);
+    raw_put(&store, "lake/_ledge-server/principals/svc.json", &rec).await;
+
+    let fresh = Authenticator::new(
+        PrincipalStore::new(store.clone(), "lake").with_integrity(integrity(KEY, None)),
+        None,
+        HashSet::new(),
+    );
+    assert!(fresh.authenticate(Some(&svc_auth)).await.is_err());
+}

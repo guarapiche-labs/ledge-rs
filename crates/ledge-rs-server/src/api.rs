@@ -99,6 +99,7 @@ pub fn router_with_direct_reads(
         )
         .route("/principals/{name}/keys", post(create_key))
         .route("/principals/{name}/keys/{id}", delete(delete_key))
+        .route("/keys", get(list_keys))
         .route("/access", get(list_access).post(grant_access))
         .route("/access/{id}", delete(revoke_access))
         .route("/repos", get(list_repos).post(create_repo))
@@ -408,7 +409,8 @@ use objects::{
     copy, delete_object, delete_prefix, get_object, locations, move_paths, put_object, stat, upload,
 };
 use principals::{
-    create_key, create_principal, delete_key, delete_principal, get_principal, list_principals,
+    create_key, create_principal, delete_key, delete_principal, get_principal, list_keys,
+    list_principals,
 };
 use probes::{get_audit, readyz, signing_keys, whoami};
 use refs::{
