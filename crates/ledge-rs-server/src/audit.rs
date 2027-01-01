@@ -343,6 +343,40 @@ pub fn with_admin_notice<R: IntoResponse>(
     resp
 }
 
+/// Metadata attached by `POST .../locations` so the `request` audit event
+/// records what could be read (never the signed URLs or signatures themselves;
+/// design 0028).
+#[derive(Clone, Debug)]
+pub struct DirectReadNotice {
+    /// Requested ref expression.
+    pub reference: String,
+    /// Resolved commit id.
+    pub commit: String,
+    /// Number of located files returned.
+    pub files: usize,
+    /// First paths located, capped to `audit.maxPaths`.
+    pub paths: Vec<String>,
+    /// Whether plain bucket URIs were requested instead of presigned URLs.
+    pub plain: bool,
+}
+
+/// Attach a [`DirectReadNotice`] to an HTTP response for the audit middleware.
+pub fn with_direct_read_notice<R: IntoResponse>(resp: R, notice: DirectReadNotice) -> Response {
+    let mut resp = resp.into_response();
+    resp.extensions_mut().insert(notice);
+    resp
+}
+
+fn insert_direct_read_notice(fields: &mut Value, notice: Option<&DirectReadNotice>) {
+    if let (Some(dr), Value::Object(m)) = (notice, fields) {
+        m.insert("ref".into(), dr.reference.clone().into());
+        m.insert("commit".into(), dr.commit.clone().into());
+        m.insert("files".into(), dr.files.into());
+        m.insert("paths".into(), json!(dr.paths));
+        m.insert("plain".into(), dr.plain.into());
+    }
+}
+
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -515,6 +549,7 @@ pub async fn requests(req: Request, next: Next) -> Response {
         if let (Some(c), Value::Object(m)) = (client, &mut fields) {
             m.insert("client".into(), c.into());
         }
+        insert_direct_read_notice(&mut fields, resp.extensions().get::<DirectReadNotice>());
         audit.record("request", fields);
 
         if status.is_success()

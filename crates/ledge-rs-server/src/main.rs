@@ -10,12 +10,15 @@ use axum::routing::get;
 use axum::serve::ListenerExt as _;
 use clap::{Parser, ValueEnum};
 use ledge_rs_server::audit::{Audit, AuditConfig, IpNet, StorageConfig};
+use ledge_rs_server::direct_reads::{
+    DEFAULT_TTL_MINUTES, DirectReads, MAX_TTL_MINUTES, MIN_TTL_MINUTES,
+};
 use ledge_rs_server::identity::{AuthMode, Authenticator};
 use ledge_rs_server::integrity::Integrity;
 use ledge_rs_server::limits::{BodyLimits, Limits, LimitsConfig};
 use ledge_rs_server::oidc::{Oidc, OidcConfig};
 use ledge_rs_server::principals::PrincipalStore;
-use ledge_rs_server::{AppState, Catalog, observability, router_with_routing, ui};
+use ledge_rs_server::{AppState, Catalog, observability, router_with_direct_reads, ui};
 
 /// Git-style version control for data lakes: the HTTP service.
 #[derive(Debug, Parser)]
@@ -192,6 +195,17 @@ struct Args {
     /// Largest uploaded object, in MiB (0: unlimited).
     #[arg(long, env = "LEDGE_MAX_OBJECT_MIB", default_value_t = 0)]
     max_object_mib: u64,
+    /// Issue presigned `GET` URLs for direct reads (`POST .../locations`; design 0028).
+    #[arg(long, env = "LEDGE_DIRECT_READS", default_value_t = true, action = clap::ArgAction::Set)]
+    direct_reads: bool,
+    /// Lifetime of presigned direct-read URLs, in minutes (1..=60).
+    #[arg(long, env = "LEDGE_DIRECT_READS_TTL", default_value_t = DEFAULT_TTL_MINUTES)]
+    direct_reads_ttl: u64,
+    /// Allow callers to opt in to plain bucket URIs (`s3://` / `az://`).
+    /// Relaxes design 0004: clients read directly with their own bucket
+    /// credentials, bypassing ledge authorization and audit logging.
+    #[arg(long, env = "LEDGE_DIRECT_READS_ALLOW_PLAIN", default_value_t = false, action = clap::ArgAction::Set)]
+    direct_reads_allow_plain: bool,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -350,10 +364,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.audit_flush_seconds == 0 {
         return Err("LEDGE_AUDIT_FLUSH_SECONDS must be at least 1".into());
     }
+    if !(MIN_TTL_MINUTES..=MAX_TTL_MINUTES).contains(&args.direct_reads_ttl) {
+        return Err(format!(
+            "LEDGE_DIRECT_READS_TTL must be between {MIN_TTL_MINUTES} and {MAX_TTL_MINUTES} minutes"
+        )
+        .into());
+    }
     observability::init_logging(&args.log_format);
     let metrics = observability::init_metrics();
 
-    let (store, prefix) = ledge_rs_core::location::parse(&args.storage)?;
+    let parsed_location = ledge_rs_core::location::parse_full(&args.storage)?;
+    let (store, prefix) = (parsed_location.store, parsed_location.prefix);
+    let direct_reads = Arc::new(DirectReads {
+        enabled: args.direct_reads,
+        ttl: std::time::Duration::from_secs(args.direct_reads_ttl * 60),
+        allow_plain: args.direct_reads_allow_plain,
+        signer: parsed_location.signer,
+        plain_base: parsed_location.plain_base,
+    });
+    if args.direct_reads_allow_plain {
+        tracing::warn!(
+            "LEDGE_DIRECT_READS_ALLOW_PLAIN=true: clients that pass plain=true receive raw bucket URIs and read directly with their own storage credentials, bypassing ledge authorization and audit logging"
+        );
+    }
     let root_store = ledge_rs_core::Store::new(store.clone(), &prefix);
     let audit_storage = match (args.audit_storage, args.integrity_key.as_deref()) {
         (true, Some(secret)) => {
@@ -514,7 +547,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         (Some(_), None) => return Err("--peers needs --pod-ip (LEDGE_POD_IP)".into()),
         (None, _) => None,
     };
-    let mut app = router_with_routing(state.clone(), audit.clone(), body_limits, routing);
+    let mut app = router_with_direct_reads(
+        state.clone(),
+        audit.clone(),
+        body_limits,
+        routing,
+        direct_reads,
+    );
     if args.ui {
         if args.session_key.is_none() && matches!(state.auth, AuthMode::Enforced(_)) {
             tracing::warn!(

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use ledge_rs_client::{Client, Credentials};
+use ledge_rs_client::{Client, Credentials, DirectReadMode};
 use object_store::ObjectStore;
 use object_store::aws::AmazonS3Builder;
 use object_store::azure::MicrosoftAzureBuilder;
@@ -18,6 +18,7 @@ pub(crate) fn client(
     token_file: Option<std::path::PathBuf>,
     access_key_id: Option<String>,
     secret: Option<String>,
+    direct: Option<&str>,
 ) -> PyResult<Client> {
     let creds = match (token, token_file, access_key_id, secret) {
         (Some(t), None, None, None) => Credentials::Bearer(t),
@@ -33,7 +34,13 @@ pub(crate) fn client(
             ));
         }
     };
-    Client::new(url, creds).map_err(to_py)
+    let mode = match direct {
+        Some(s) => s.parse::<DirectReadMode>().map_err(to_py)?,
+        None => DirectReadMode::from_env().map_err(to_py)?,
+    };
+    Ok(Client::new(url, creds)
+        .map_err(to_py)?
+        .with_direct_reads(mode))
 }
 
 /// An S3 object store; unset arguments fall back to the `AWS_*` environment variables.

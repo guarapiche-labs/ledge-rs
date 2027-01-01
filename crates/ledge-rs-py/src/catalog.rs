@@ -135,19 +135,27 @@ impl Catalog {
         ))
     }
 
-    /// The repositories on the ledge-server at `url` (credentials as in
-    /// `Repository.connect`).
+    /// The repositories on the ledge-server at `url` (credentials and `direct`
+    /// as in `Repository.connect`).
     #[staticmethod]
-    #[pyo3(signature = (url, *, token = None, token_file = None, access_key_id = None, secret = None))]
+    #[pyo3(signature = (url, *, token = None, token_file = None, access_key_id = None, secret = None, direct = None))]
     fn connect(
         url: &str,
         token: Option<String>,
         token_file: Option<std::path::PathBuf>,
         access_key_id: Option<String>,
         secret: Option<String>,
+        direct: Option<&str>,
     ) -> PyResult<Self> {
         Ok(Self {
-            inner: CatalogInner::Remote(client(url, token, token_file, access_key_id, secret)?),
+            inner: CatalogInner::Remote(client(
+                url,
+                token,
+                token_file,
+                access_key_id,
+                secret,
+                direct,
+            )?),
             location: url.to_owned(),
         })
     }

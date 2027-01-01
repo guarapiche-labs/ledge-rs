@@ -112,6 +112,7 @@ fn table() -> Vec<(Method, &'static str, String, Option<Value>, Need)> {
         (Method::GET, "/repos/{repo}/refs/{reference}/tree", r("/refs/dev/tree"), None, R(Reader)),
         (Method::GET, "/repos/{repo}/refs/{reference}/tree", r("/refs/dev/tree?delimiter=/"), None, R(Reader)),
         (Method::GET, "/repos/{repo}/refs/{reference}/verify", r("/refs/dev/verify"), None, R(Reader)),
+        (Method::POST, "/repos/{repo}/refs/{reference}/locations", r("/refs/dev/locations"), Some(json!({"paths": ["x"]})), R(Reader)),
         (Method::GET, "/repos/{repo}/refs/{reference}/objects/{*path}", r("/refs/dev/objects/x"), None, R(Reader)),
         (Method::GET, "/repos/{repo}/refs/{reference}/stat/{*path}", r("/refs/dev/stat/x"), None, R(Reader)),
         (Method::GET, "/repos/{repo}/commits/{id}", r("/commits/main"), None, R(Reader)),

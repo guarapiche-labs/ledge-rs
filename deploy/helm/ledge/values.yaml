@@ -130,6 +130,18 @@ limits:
   authFailuresPerMinute: 30 # LEDGE_AUTH_FAILURES_PER_MINUTE: per client IP; refused before checking credentials
   maxJsonBodyMiB: 2         # LEDGE_MAX_JSON_BODY_MIB: largest JSON or form body
   maxObjectMiB: 0           # LEDGE_MAX_OBJECT_MIB: largest uploaded object (0: unlimited)
+
+# Direct reads (design 0028): clients fetch data straight from the bucket
+# using short-lived presigned GET URLs issued by POST .../locations.
+# On Azure, grant ledge's managed identity "Storage Blob Delegator" on the
+# storage account so it can request user delegation keys.
+directReads:
+  enabled: true             # LEDGE_DIRECT_READS: issue presigned GET URLs
+  ttlMinutes: 15            # LEDGE_DIRECT_READS_TTL: URL lifetime (1..=60 minutes)
+  # WARNING: enables clients passing plain=true to receive raw bucket URIs
+  # (s3:// / az://) and read with their own bucket credentials, relaxing
+  # design 0004 (bypasses ledge authorization and audit logging for those reads).
+  allowPlain: false         # LEDGE_DIRECT_READS_ALLOW_PLAIN
 extraEnv: []
 
 service:

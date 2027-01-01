@@ -85,6 +85,12 @@ impl Catalog {
         &self.nodes
     }
 
+    /// Maximum number of paths recorded per audit event (`LEDGE_AUDIT_MAX_PATHS`).
+    #[must_use]
+    pub fn audit_max_paths(&self) -> usize {
+        self.audit_max_paths
+    }
+
     /// A [`Store`] scoped to this catalog's storage root (`<root>`).
     #[must_use]
     pub fn root_store(&self) -> Store {

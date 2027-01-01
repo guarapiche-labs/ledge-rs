@@ -228,10 +228,13 @@ impl Repository {
     /// come from `LEDGE_TOKEN`, `LEDGE_TOKEN_FILE` or
     /// `LEDGE_ACCESS_KEY_ID` + `LEDGE_SECRET_ACCESS_KEY`. The committer is the
     /// authenticated identity.
+    ///
+    /// `direct` controls direct bucket reads (design 0028): `"auto"` (default,
+    /// or `LEDGE_DIRECT_READ_MODE`), `"always"`, or `"never"`.
     #[staticmethod]
     #[pyo3(signature = (
         url, repo, *, token = None, token_file = None, access_key_id = None, secret = None,
-        create = false, default_branch = "main"
+        create = false, default_branch = "main", direct = None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn connect(
@@ -244,8 +247,9 @@ impl Repository {
         secret: Option<String>,
         create: bool,
         default_branch: &str,
+        direct: Option<&str>,
     ) -> PyResult<Self> {
-        let client = client(url, token, token_file, access_key_id, secret)?;
+        let client = client(url, token, token_file, access_key_id, secret, direct)?;
         let remote = if create {
             block(py, client.create_repo(repo, default_branch))?
         } else {

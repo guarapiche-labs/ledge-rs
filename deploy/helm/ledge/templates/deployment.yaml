@@ -80,6 +80,9 @@ spec:
             - {name: LEDGE_AUTH_FAILURES_PER_MINUTE, value: {{ .Values.limits.authFailuresPerMinute | quote }}}
             - {name: LEDGE_MAX_JSON_BODY_MIB, value: {{ .Values.limits.maxJsonBodyMiB | quote }}}
             - {name: LEDGE_MAX_OBJECT_MIB, value: {{ .Values.limits.maxObjectMiB | quote }}}
+            - {name: LEDGE_DIRECT_READS, value: {{ .Values.directReads.enabled | quote }}}
+            - {name: LEDGE_DIRECT_READS_TTL, value: {{ .Values.directReads.ttlMinutes | quote }}}
+            - {name: LEDGE_DIRECT_READS_ALLOW_PLAIN, value: {{ .Values.directReads.allowPlain | quote }}}
             {{- with .Values.auth.oidc.issuers }}
             - {name: LEDGE_OIDC_ISSUERS, value: {{ join "," . | quote }}}
             - {name: LEDGE_OIDC_AUDIENCE, value: {{ required "auth.oidc.audience is required with OIDC issuers" $.Values.auth.oidc.audience | quote }}}

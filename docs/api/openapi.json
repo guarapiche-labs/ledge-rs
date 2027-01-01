@@ -2406,6 +2406,90 @@
         }
       }
     },
+    "/api/v1/repos/{repo}/refs/{reference}/locations": {
+      "post": {
+        "tags": [
+          "history"
+        ],
+        "summary": "Direct-read URLs for up to 1,000 data objects (`reader`; design 0028)",
+        "operationId": "locations",
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "Repository name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "reference",
+            "in": "path",
+            "description": "Ref expression: branch, tag, commit id or unique prefix, `main~2`, `main^2`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LocationsBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Presigned GET URLs (or opt-in plain bucket URIs) for the resolved objects; `Cache-Control: no-store`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocationsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidArgument"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "502": {
+            "$ref": "#/components/responses/StorageError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ConcurrentUpdate"
+          }
+        }
+      }
+    },
     "/api/v1/repos/{repo}/refs/{reference}/log": {
       "get": {
         "tags": [
@@ -3907,6 +3991,7 @@
           "range-not-satisfiable",
           "payload-too-large",
           "rate-limited",
+          "direct-reads-unavailable",
           "storage-error"
         ]
       },
@@ -4135,6 +4220,92 @@
           },
           "id": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "LocatedFile": {
+        "type": "object",
+        "description": "One object located for direct reading (design 0028).",
+        "required": [
+          "path",
+          "size",
+          "checksum",
+          "url"
+        ],
+        "properties": {
+          "checksum": {
+            "type": "string",
+            "description": "Hex BLAKE3 of the content."
+          },
+          "path": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "url": {
+            "type": "string",
+            "description": "Presigned `GET` URL (or opt-in plain bucket URI). Treat as a secret."
+          }
+        },
+        "additionalProperties": false
+      },
+      "LocationsBody": {
+        "type": "object",
+        "required": [
+          "paths"
+        ],
+        "properties": {
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Repository-relative paths to locate (1 to 1,000 per request)."
+          },
+          "plain": {
+            "type": "boolean",
+            "description": "Return plain bucket URIs (`s3://…` / `az://…`) instead of presigned\nURLs. Refused with `409 direct-reads-unavailable` unless enabled on\nthe server (`LEDGE_DIRECT_READS_ALLOW_PLAIN=true`)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "LocationsResponse": {
+        "type": "object",
+        "description": "Response of `POST /api/v1/repos/{repo}/refs/{reference}/locations` (design 0028).",
+        "required": [
+          "commit",
+          "files",
+          "missing"
+        ],
+        "properties": {
+          "commit": {
+            "type": "string",
+            "description": "Commit id the ref resolved to."
+          },
+          "expires_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Expiration time (Unix ms) for presigned URLs; null for plain bucket URIs."
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LocatedFile"
+            }
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Requested paths that did not exist at the resolved ref."
           }
         },
         "additionalProperties": false
@@ -4736,7 +4907,7 @@
         }
       },
       "Conflict": {
-        "description": "`already-exists`, `merge-conflict` (with `paths`), `dirty-branch`, `no-changes` or `nothing-to-merge`",
+        "description": "`already-exists`, `merge-conflict` (with `paths`), `dirty-branch`, `no-changes`, `nothing-to-merge` or `direct-reads-unavailable`",
         "content": {
           "application/problem+json": {
             "schema": {

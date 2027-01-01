@@ -1,6 +1,6 @@
 # Direct reads: clients fetch data from the bucket, not through the server
 
-- **Status:** Accepted (questions answered 2026-12-29, see [Decisions](#decisions-gian-2026-12-29-42)); not implemented yet
+- **Status:** Implemented (#42)
 - **Date:** 2026-12-26
 - **Crates:** `ledge-rs-core` (`Store`, `location`), `ledge-rs-server` (a route, a setting, metrics), `ledge-rs-client` (transparent use), `ledge-rs-cli`, `ledge-rs-py` (options), `deploy/helm/ledge`
 - **Issue:** [#42](https://github.com/guarapiche-labs/ledge-rs/issues/42). Milestone decided in [#26](https://github.com/guarapiche-labs/ledge-rs/issues/26). Builds on design [0002](0002-service.md) ("Large objects"), [0004](0004-storage-protection.md) and [0020](0020-object-store-adapter.md)

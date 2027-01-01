@@ -39,6 +39,7 @@ pub enum ErrorKind {
     RangeNotSatisfiable,
     PayloadTooLarge,
     RateLimited,
+    DirectReadsUnavailable,
     StorageError,
 }
 
@@ -262,6 +263,31 @@ pub struct PathEntry {
     pub entry: Entry,
 }
 
+/// One object located for direct reading (design 0028).
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LocatedFile {
+    pub path: String,
+    pub size: u64,
+    /// Hex BLAKE3 of the content.
+    pub checksum: String,
+    /// Presigned `GET` URL (or opt-in plain bucket URI). Treat as a secret.
+    pub url: String,
+}
+
+/// Response of `POST /api/v1/repos/{repo}/refs/{reference}/locations` (design 0028).
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LocationsResponse {
+    /// Commit id the ref resolved to.
+    pub commit: String,
+    /// Expiration time (Unix ms) for presigned URLs; null for plain bucket URIs.
+    pub expires_at: Option<i64>,
+    pub files: Vec<LocatedFile>,
+    /// Requested paths that did not exist at the resolved ref.
+    pub missing: Vec<String>,
+}
+
 /// A page of entries, sorted by path.
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -414,12 +440,12 @@ pub struct AuditLogPage {
         crate::api::objects::copy, crate::api::objects::move_paths, crate::api::history::status,
         crate::api::commits::commit, crate::api::commits::merge, crate::api::commits::reset, crate::api::commits::revert,
         crate::api::refs::list_tags, crate::api::refs::create_tag, crate::api::refs::delete_tag,
-        crate::api::history::rev_parse, crate::api::history::log, crate::api::history::tree, crate::api::objects::get_object, crate::api::objects::stat,
+        crate::api::history::rev_parse, crate::api::history::log, crate::api::history::tree, crate::api::objects::locations, crate::api::objects::get_object, crate::api::objects::stat,
         crate::api::history::show_commit, crate::api::history::compare, crate::api::history::compare_counts, crate::api::objects::upload, crate::api::maintenance::gc, crate::api::maintenance::fsck,
     ),
     components(schemas(
         Problem, ErrorKind, Entry, Commit, Change, ChangeKind, RepoInfo, Settings, NamedRef, BranchInfo,
-        CommitSignature, Count, FsckProblem, FsckReport, GcReport, LogPage, PathEntry, ResetResult, ResolvedRef, ScopedRole, SignatureProblem, SignatureReport, SigningKeys, TreePage, TrustedKey, Uploaded, Whoami,
+        CommitSignature, Count, FsckProblem, FsckReport, GcReport, LocatedFile, LocationsResponse, LogPage, PathEntry, ResetResult, ResolvedRef, ScopedRole, SignatureProblem, SignatureReport, SigningKeys, TreePage, TrustedKey, Uploaded, Whoami,
         KeyInfo, PrincipalInfo, NewKey, AuditLogPage, Binding, Subject, SubjectKind, Role,
     )),
     modifiers(&Security, &ErrorResponses),
@@ -518,7 +544,7 @@ impl Modify for ErrorResponses {
             (
                 "409",
                 "Conflict",
-                "`already-exists`, `merge-conflict` (with `paths`), `dirty-branch`, `no-changes` or `nothing-to-merge`",
+                "`already-exists`, `merge-conflict` (with `paths`), `dirty-branch`, `no-changes`, `nothing-to-merge` or `direct-reads-unavailable`",
             ),
             (
                 "410",

@@ -703,6 +703,27 @@
           "description": "Largest uploaded object in MiB, 0 for unlimited (LEDGE_MAX_OBJECT_MIB)"
         }
       }
+    },
+    "directReads": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Direct reads via presigned GET URLs or opt-in plain bucket URIs (design 0028)",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Issue presigned GET URLs from POST .../locations (LEDGE_DIRECT_READS)"
+        },
+        "ttlMinutes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60,
+          "description": "Presigned URL lifetime in minutes (LEDGE_DIRECT_READS_TTL)"
+        },
+        "allowPlain": {
+          "type": "boolean",
+          "description": "Allow plain=true requests to return raw s3:// / az:// URIs (LEDGE_DIRECT_READS_ALLOW_PLAIN); relaxes design 0004"
+        }
+      }
     }
   }
 }

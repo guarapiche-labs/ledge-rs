@@ -301,6 +301,20 @@ ledge's access control only covers requests that go through ledge. **Lock the bu
 
 **Backups:** all state is objects in the bucket; [backup-restore.md](backup-restore.md) has the copy order and the restore runbooks.
 
+## Direct reads
+
+By default, `ledge-server` issues short-lived presigned `GET` URLs from `POST /api/v1/repos/{repo}/refs/{ref}/locations` ([design 0028](design/0028-direct-reads.md)) so clients read objects of 1 MiB or more directly from object storage:
+
+| Helm value / Env var | Default | What it does |
+| --- | --- | --- |
+| `directReads.enabled` / `LEDGE_DIRECT_READS` | `true` | Enable presigned `GET` URLs (local disk and in-memory backends return `409 direct-reads-unavailable`). |
+| `directReads.ttlMinutes` / `LEDGE_DIRECT_READS_TTL` | `15` | Signed URL lifetime, from `1` to `60` minutes. |
+| `directReads.allowPlain` / `LEDGE_DIRECT_READS_ALLOW_PLAIN` | `false` | Allow callers passing `plain: true` to receive raw `s3://` / `az://` URIs. **Security warning:** this relaxes [design 0004](design/0004-storage-protection.md); clients with bucket credentials read directly without expiry, authorization, or audit logging by ledge. |
+
+- **Azure:** signing uses a user delegation SAS key scoped to the storage **account**. In addition to *Storage Blob Data Contributor* on the container, grant ledge's managed identity ***Storage Blob Delegator*** on the storage account.
+- **Clients:** Rust (`Client::with_direct_reads`), CLI (`--direct-reads` / `LEDGE_DIRECT_READ_MODE`), and Python (`connect(..., direct=...)`) default to `auto` (direct for `>= 1 MiB`, automatic 10-minute fallback to the server if the bucket is unreachable or rejects a fresh URL with `403`).
+- **Metrics:** `ledge_direct_read_urls_total{repo}` and `ledge_direct_reads_unavailable_total{reason}`.
+
 ## Request limits
 
 `ledge-server` limits requests per replica, in memory ([design 0014](design/0014-request-limits.md)). The limits apply only with authentication on, and `0` turns any of them off:

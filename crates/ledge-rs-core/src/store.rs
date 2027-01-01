@@ -171,6 +171,12 @@ impl Store {
         }
     }
 
+    /// Full object-store [`Path`] for a repository-relative `key`.
+    #[must_use]
+    pub fn object_path(&self, key: &str) -> Path {
+        self.path(key)
+    }
+
     async fn delay(&self) {
         if let Some((min, max)) = self.latency {
             // Cheap deterministic-enough jitter without pulling in an RNG.

@@ -13,6 +13,7 @@ use super::{
 };
 use crate::entry::Entry;
 use crate::error::{Error, Result};
+use crate::id::CommitId;
 use crate::model::{BranchState, StagedRecord};
 use crate::tree::Change;
 
@@ -207,6 +208,60 @@ impl Repository {
                 self.inner.trees.get(c.tree, path).await
             }
         }
+    }
+
+    /// Resolve `paths` against `reference` once (branch: including uncommitted
+    /// changes), preserving input order in `found` and `missing`.
+    pub async fn resolve_entries(
+        &self,
+        reference: &str,
+        paths: &[String],
+    ) -> Result<(CommitId, Vec<(String, Entry)>, Vec<String>)> {
+        for p in paths {
+            validate_path(p)?;
+        }
+        let (commit, tree, staged_state) = match self.resolve_full(reference).await? {
+            Resolved::Branch(state) => {
+                let commit = state.commit;
+                let tree = self.commit_info(commit).await?.tree;
+                (commit, tree, Some(state))
+            }
+            Resolved::Commit(id) => {
+                let tree = self.commit_info(id).await?.tree;
+                (id, tree, None)
+            }
+        };
+        let state_ref = staged_state.as_ref();
+        let resolved: Vec<(String, Option<Entry>)> =
+            futures::stream::iter(paths.iter().cloned().map(|path| async move {
+                let entry = if let Some(state) = state_ref
+                    && let Some(staged) = self.staged_lookup(state, &path).await?
+                {
+                    staged
+                } else {
+                    self.inner.trees.get(tree, &path).await?
+                };
+                Ok::<_, Error>((path, entry))
+            }))
+            .buffered(STAGING_CONCURRENCY)
+            .try_collect()
+            .await?;
+        let mut found = Vec::new();
+        let mut missing = Vec::new();
+        for (path, entry) in resolved {
+            match entry {
+                Some(e) => found.push((path, e)),
+                None => missing.push(path),
+            }
+        }
+        Ok((commit, found, missing))
+    }
+
+    /// Validate that `entry.address` points strictly inside this repository's
+    /// `data/<xx>/<id>` area and return its full object-store [`object_store::path::Path`].
+    pub fn data_object_path(&self, entry: &Entry) -> Result<object_store::path::Path> {
+        validate_entry(entry)?;
+        Ok(self.inner.store.object_path(&entry.address))
     }
 
     /// Bytes at `path` on `reference`, or `None` if absent.

@@ -348,3 +348,96 @@ pub(crate) async fn upload(
     let e = upload_result(res, &over, limits)?;
     Ok(created(json!({"entry": e})))
 }
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LocationsBody {
+    /// Repository-relative paths to locate (1 to 1,000 per request).
+    paths: Vec<String>,
+    /// Return plain bucket URIs (`s3://…` / `az://…`) instead of presigned
+    /// URLs. Refused with `409 direct-reads-unavailable` unless enabled on
+    /// the server (`LEDGE_DIRECT_READS_ALLOW_PLAIN=true`).
+    #[serde(default)]
+    plain: bool,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/repos/{repo}/refs/{reference}/locations",
+    tag = "history",
+    operation_id = "locations",
+    summary = "Direct-read URLs for up to 1,000 data objects (`reader`; design 0028)",
+    params(
+        ("repo" = String, Path, description = "Repository name"),
+        ("reference" = String, Path, description = "Ref expression: branch, tag, commit id or unique prefix, `main~2`, `main^2`"),
+    ),
+    request_body = LocationsBody,
+    responses(
+        (status = 200, description = "Presigned GET URLs (or opt-in plain bucket URIs) for the resolved objects; `Cache-Control: no-store`", body = crate::openapi::LocationsResponse),
+    )
+)]
+pub(crate) async fn locations(
+    State(s): State<Arc<AppState>>,
+    Extension(p): Extension<Principal>,
+    Extension(direct): Extension<Arc<crate::direct_reads::DirectReads>>,
+    Path((repo, reference)): Path<(String, String)>,
+    Json(b): Json<LocationsBody>,
+) -> ApiResult<Response> {
+    need(&s, &p, &repo, Role::Reader).await?;
+    let max = crate::direct_reads::MAX_PATHS_PER_REQUEST;
+    if b.paths.is_empty() || b.paths.len() > max {
+        return Err(ApiError::invalid(format!(
+            "paths must contain between 1 and {max} entries"
+        )));
+    }
+    direct.check_mode(b.plain)?;
+    let r = s.catalog.get(&repo).await?;
+    let (commit, entries, missing) = r.resolve_entries(&reference, &b.paths).await?;
+    let mut store_paths = Vec::with_capacity(entries.len());
+    for (_, entry) in &entries {
+        store_paths.push(r.data_object_path(entry)?);
+    }
+    let (expires_at, urls) = direct.locate(&store_paths, b.plain).await?;
+    let mut files = Vec::with_capacity(entries.len());
+    for ((path, entry), url) in entries.into_iter().zip(urls) {
+        files.push(json!({
+            "path": path,
+            "size": entry.size,
+            "checksum": entry.checksum,
+            "url": url,
+        }));
+    }
+    if !files.is_empty() {
+        metrics::counter!("ledge_direct_read_urls_total", "repo" => repo.clone())
+            .increment(files.len() as u64);
+    }
+    let max_paths = s.catalog.audit_max_paths();
+    let audit_paths: Vec<String> = files
+        .iter()
+        .take(max_paths)
+        .filter_map(|f| f["path"].as_str().map(str::to_owned))
+        .collect();
+    let file_count = files.len();
+    let mut resp = (
+        StatusCode::OK,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({
+            "commit": commit.to_string(),
+            "expires_at": expires_at,
+            "files": files,
+            "missing": missing,
+        })),
+    )
+        .into_response();
+    resp = crate::audit::with_direct_read_notice(
+        resp,
+        crate::audit::DirectReadNotice {
+            reference,
+            commit: commit.to_string(),
+            files: file_count,
+            paths: audit_paths,
+            plain: b.plain,
+        },
+    );
+    Ok(resp)
+}
