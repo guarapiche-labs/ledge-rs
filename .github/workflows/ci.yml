@@ -167,6 +167,16 @@ jobs:
           cargo clippy -p ledge-rs-cli --no-default-features --all-targets --locked
           cargo test -p ledge-rs-cli --no-default-features --locked --test cli
       # the test suite checks docs/api/openapi.json is current; this checks it is valid
+      # Everything else here builds the whole workspace with every feature, so
+      # one crate can use what only another one turns on. Users, and the
+      # release's `cargo publish`, build each crate alone: 0.1.4 failed there.
+      - name: Each published crate compiles on its own, default features
+        run: |
+          for c in core tables client ui server cli; do
+            echo "::group::ledge-rs-$c"
+            cargo check -p "ledge-rs-$c" --locked
+            echo "::endgroup::"
+          done
       - name: OpenAPI document is valid
         run: pipx run --spec openapi-spec-validator openapi-spec-validator docs/api/openapi.json
       - name: Verify conditional writes (ADR 0004)
