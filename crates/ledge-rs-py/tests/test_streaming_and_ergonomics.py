@@ -8,9 +8,11 @@ import copy
 import datetime as dt
 import gc as py_gc
 import io
+import itertools
 import json
 import pickle
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import ledgers
@@ -573,3 +575,231 @@ def test_run_branch_edge_cases(repo: ledgers.Repository) -> None:
         repo.run_branch("bad", strategy="bogus")  # type: ignore[arg-type]
     with pytest.raises(ledgers.InvalidArgumentError), run_empty:
         pass
+
+
+# ---- #415: ListEntry records & paginated list_iter / diff_iter -------------
+
+
+def test_list_detail_returns_typed_list_entries(repo: ledgers.Repository) -> None:
+    repo.put(
+        "main",
+        "dir/a.txt",
+        b"alpha",
+        content_type="text/plain",
+        metadata={"k": "v"},
+    )
+    repo.put("main", "root.bin", b"0123")
+    repo.commit("main", "seed")
+
+    files = repo.list("main", recursive=True, detail=True)
+    assert [e.path for e in files] == ["dir/a.txt", "root.bin"]
+    first = files[0]
+    assert isinstance(first, ledgers.ListEntry) and isinstance(first, dict)
+    assert first.path == "dir/a.txt"
+    assert first.type == "file"
+    assert first.size == 5
+    assert first.content_type == "text/plain"
+    assert first.metadata == {"k": "v"}
+    assert isinstance(first.checksum, str) and len(first.checksum) > 0
+    assert isinstance(first.address, str) and len(first.address) > 0
+    assert isinstance(first.mtime_ms, int)
+    assert (
+        isinstance(first.mtime, dt.datetime) and first.mtime.tzinfo == dt.timezone.utc
+    )
+    assert first.mtime == dt.datetime(
+        1970, 1, 1, tzinfo=dt.timezone.utc
+    ) + dt.timedelta(milliseconds=first.mtime_ms)
+    assert first["size"] == 5 and first["address"] == first.address
+    assert "mtime" not in first
+    assert "ListEntry(" in repr(first) and "type='file'" in repr(first)
+    assert first == first.to_dict()
+    assert json.loads(json.dumps(files)) == files
+    for proto in range(pickle.HIGHEST_PROTOCOL + 1):
+        roundtripped = pickle.loads(pickle.dumps(first, protocol=proto))
+        assert type(roundtripped) is ledgers.ListEntry and roundtripped == first
+    assert type(copy.copy(first)) is ledgers.ListEntry and copy.copy(first) == first
+    assert (
+        type(copy.deepcopy(first)) is ledgers.ListEntry
+        and copy.deepcopy(first) == first
+    )
+    for mutate in (
+        lambda: first.__setitem__("size", 99),
+        lambda: first.update({"size": 99}),
+        lambda: ledgers.ListEntry(),
+    ):
+        with pytest.raises(TypeError):
+            mutate()
+    with pytest.raises(AttributeError):
+        first.size = 99  # type: ignore[misc]
+
+    # Non-recursive listing returns both directory and file ListEntry records
+    top = repo.list("main", recursive=False, detail=True)
+    assert [e.path for e in top] == ["dir/", "root.bin"]
+    dir_entry = top[0]
+    assert isinstance(dir_entry, ledgers.ListEntry) and isinstance(dir_entry, dict)
+    assert dir_entry.path == "dir/"
+    assert dir_entry.type == "directory"
+    assert set(dir_entry.keys()) == {"path", "type"}
+    assert dir_entry.size is None
+    assert dir_entry.checksum is None
+    assert dir_entry.content_type is None
+    assert dir_entry.mtime_ms is None
+    assert dir_entry.mtime is None
+    assert dir_entry.metadata is None
+    assert dir_entry.address is None
+    assert repr(dir_entry) == "ListEntry(path='dir/', type='directory')"
+    assert json.loads(json.dumps(dir_entry)) == dir_entry
+    assert type(pickle.loads(pickle.dumps(dir_entry))) is ledgers.ListEntry
+
+    # DataFrame compatibility (kept last so importorskip never hides directory checks)
+    expected_cols = [
+        "path",
+        "type",
+        "size",
+        "checksum",
+        "content_type",
+        "mtime_ms",
+        "metadata",
+        "address",
+    ]
+    pl = pytest.importorskip("polars")
+    df_pl = pl.DataFrame(files)
+    assert df_pl.columns == expected_cols
+    assert df_pl["path"].to_list() == ["dir/a.txt", "root.bin"]
+    try:
+        import pandas as pd  # type: ignore[import-not-found]
+    except ImportError:
+        pass
+    else:
+        df_pd = pd.DataFrame(files)
+        assert list(df_pd.columns) == expected_cols
+        assert df_pd["path"].tolist() == ["dir/a.txt", "root.bin"]
+
+
+def test_list_iter_pagination_and_edge_cases(repo: ledgers.Repository) -> None:
+    committed = {f"data/sub-{i % 3}/f{i:02d}.txt": f"v-{i}".encode() for i in range(12)}
+    committed["top-a.txt"] = b"a"
+    committed["top-b.txt"] = b"b"
+    repo.commit_files("main", committed, "seed")
+    # Mix in uncommitted add, modify, and delete on the branch.
+    repo.put("main", "data/sub-0/f00.txt", b"modified")
+    repo.put("main", "data/sub-3/staged.txt", b"new")
+    repo.delete("main", "data/sub-1/f01.txt")
+
+    for recursive in (True, False):
+        for prefix in ("", "data/"):
+            want_paths = repo.list("main", prefix, recursive=recursive, detail=False)
+            want_detail = repo.list("main", prefix, recursive=recursive, detail=True)
+            for page_size in (1, 2, 4, 1000):
+                got_paths = list(
+                    repo.list_iter(
+                        "main",
+                        prefix,
+                        recursive=recursive,
+                        detail=False,
+                        page_size=page_size,
+                    )
+                )
+                assert got_paths == want_paths
+                got_detail = list(
+                    repo.list_iter(
+                        "main",
+                        prefix,
+                        recursive=recursive,
+                        detail=True,
+                        page_size=page_size,
+                    )
+                )
+                assert got_detail == want_detail
+                assert all(isinstance(e, ledgers.ListEntry) for e in got_detail)
+
+    assert list(repo.list_iter("main", "no-such-prefix/")) == []
+    it = repo.list_iter("main", page_size=2)
+    assert iter(it) is it
+    head = list(itertools.islice(it, 3))
+    assert head == repo.list("main")[:3]
+
+    for bad in (0, -1):
+        with pytest.raises(ledgers.InvalidArgumentError):
+            repo.list_iter("main", page_size=bad)
+
+    missing = repo.list_iter("no-such-ref")
+    with pytest.raises(ledgers.NotFoundError):
+        next(missing)
+    with pytest.raises(StopIteration):
+        next(missing)
+
+
+def test_diff_iter_pagination_pinning_and_edge_cases(repo: ledgers.Repository) -> None:
+    base_files = {f"f{i:02d}.txt": f"old-{i}".encode() for i in range(8)}
+    base = repo.commit_files("main", base_files, "base")
+
+    repo.create_branch("dev", base)
+    updates: dict[str, bytes | None] = {
+        "f00.txt": b"new-0",
+        "f01.txt": None,
+        "f02.txt": b"new-2",
+        "f03.txt": None,
+    }
+    for i in range(8, 16):
+        updates[f"f{i:02d}.txt"] = f"added-{i}".encode()
+    head = repo.commit_files("dev", updates, "changes")
+
+    want_pairs = repo.diff(base, head, detail=False)
+    want_detail = repo.diff(base, head, detail=True)
+    assert len(want_pairs) == 12
+    for page_size in (1, 2, 5, 1000):
+        assert (
+            list(repo.diff_iter(base, head, detail=False, page_size=page_size))
+            == want_pairs
+        )
+        got_detail = list(repo.diff_iter(base, head, detail=True, page_size=page_size))
+        assert got_detail == want_detail
+        assert all(isinstance(c, ledgers.Change) for c in got_detail)
+
+    assert list(repo.diff_iter(head, head)) == []
+
+    # Refs are resolved once on the first page fetch, so moving "dev" mid-iteration
+    # never mixes commits across pages.
+    pinned = repo.diff_iter("main", "dev", page_size=2)
+    assert iter(pinned) is pinned
+    first_two = [next(pinned), next(pinned)]
+    repo.commit_files("dev", {"z_later.txt": b"after"}, "later commit")
+    rest = list(pinned)
+    assert first_two + rest == want_pairs
+    assert all(p != "z_later.txt" for p, _ in first_two + rest)
+
+    for bad in (0, -1):
+        with pytest.raises(ledgers.InvalidArgumentError):
+            repo.diff_iter(base, head, page_size=bad)
+
+    missing = repo.diff_iter("no-such-left", head)
+    with pytest.raises(ledgers.NotFoundError):
+        next(missing)
+    with pytest.raises(StopIteration):
+        next(missing)
+
+
+def test_iterators_safe_under_concurrent_next(repo: ledgers.Repository) -> None:
+    base_files = {f"f{i:03d}.txt": f"v-{i}".encode() for i in range(40)}
+    base = repo.commit_files("main", base_files, "base")
+    repo.create_branch("dev", base)
+    head = repo.commit_files(
+        "dev", {f"f{i:03d}.txt": f"new-{i}".encode() for i in range(40)}, "update"
+    )
+
+    def drain(it: object) -> list[object]:
+        def pull(_: int) -> list[object]:
+            return list(it)  # type: ignore[call-overload]
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            chunks = list(pool.map(pull, range(4)))
+        return [item for chunk in chunks for item in chunk]
+
+    got_list = drain(repo.list_iter("main", page_size=2))
+    assert sorted(got_list) == repo.list("main")
+    assert len(got_list) == 40
+
+    got_diff = drain(repo.diff_iter(base, head, page_size=2))
+    assert sorted(got_diff) == repo.diff(base, head)
+    assert len(got_diff) == 40

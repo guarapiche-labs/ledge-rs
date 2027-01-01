@@ -14,6 +14,7 @@ import datetime as dt
 from typing import Any, Literal, TypeVar
 
 ChangeKind = Literal["added", "removed", "changed"]
+EntryKind = Literal["file", "directory"]
 SignatureProblemKind = Literal["signature-invalid", "commit-unsigned"]
 
 _R = TypeVar("_R", bound="_Record")
@@ -121,6 +122,62 @@ class ObjectStat(_Record):
 
     def __repr__(self) -> str:
         return f"ObjectStat(path={self.path!r}, size={self.size}, checksum={self.checksum!r})"
+
+
+class ListEntry(_Record):
+    """One item returned by `list(..., detail=True)` and `list_iter(..., detail=True)`.
+
+    Directories have only `path` and `type` (`"directory"`); file-only
+    properties (`size`, `checksum`, `content_type`, `mtime_ms`, `mtime`,
+    `metadata`, `address`) return `None` for directories. For files, `mtime`
+    is a UTC-aware `datetime` (with `mtime_ms` kept as Unix milliseconds in
+    the underlying dict).
+    """
+
+    __slots__ = ()
+
+    @property
+    def path(self) -> str:
+        return self["path"]
+
+    @property
+    def type(self) -> EntryKind:
+        return self["type"]
+
+    @property
+    def size(self) -> int | None:
+        return self.get("size")
+
+    @property
+    def checksum(self) -> str | None:
+        return self.get("checksum")
+
+    @property
+    def content_type(self) -> str | None:
+        return self.get("content_type")
+
+    @property
+    def mtime_ms(self) -> int | None:
+        return self.get("mtime_ms")
+
+    @property
+    def mtime(self) -> dt.datetime | None:
+        """When the bytes were written, as a UTC-aware `datetime`, or `None` for directories."""
+        ms = self.get("mtime_ms")
+        return None if ms is None else _utc_from_millis(ms)
+
+    @property
+    def metadata(self) -> dict[str, str] | None:
+        return self.get("metadata")
+
+    @property
+    def address(self) -> str | None:
+        return self.get("address")
+
+    def __repr__(self) -> str:
+        if self.type == "directory":
+            return f"ListEntry(path={self.path!r}, type='directory')"
+        return f"ListEntry(path={self.path!r}, type='file', size={self.size}, checksum={self.checksum!r})"
 
 
 class Change(_Record):
