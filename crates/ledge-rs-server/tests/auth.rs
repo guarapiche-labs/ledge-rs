@@ -898,3 +898,399 @@ async fn oidc_validate_cached_never_fetches() {
     assert!(oidc.validate_cached(&wrong_aud).await.is_err());
     assert_eq!(jwks.load(Ordering::SeqCst), 1, "still one fetch");
 }
+
+fn unix_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+#[derive(Debug)]
+struct CountingStore {
+    inner: Arc<dyn ObjectStore>,
+    usage_puts: AtomicUsize,
+}
+
+impl std::fmt::Display for CountingStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "CountingStore({})", self.inner)
+    }
+}
+
+#[async_trait::async_trait]
+impl ObjectStore for CountingStore {
+    async fn put_opts(
+        &self,
+        location: &object_store::path::Path,
+        payload: object_store::PutPayload,
+        opts: object_store::PutOptions,
+    ) -> object_store::Result<object_store::PutResult> {
+        if location.as_ref().contains("/key-usage/") {
+            self.usage_puts.fetch_add(1, Ordering::SeqCst);
+        }
+        self.inner.put_opts(location, payload, opts).await
+    }
+    async fn put_multipart_opts(
+        &self,
+        location: &object_store::path::Path,
+        opts: object_store::PutMultipartOptions,
+    ) -> object_store::Result<Box<dyn object_store::MultipartUpload>> {
+        self.inner.put_multipart_opts(location, opts).await
+    }
+    async fn get_opts(
+        &self,
+        location: &object_store::path::Path,
+        options: object_store::GetOptions,
+    ) -> object_store::Result<object_store::GetResult> {
+        self.inner.get_opts(location, options).await
+    }
+    fn delete_stream(
+        &self,
+        locations: futures::stream::BoxStream<
+            'static,
+            object_store::Result<object_store::path::Path>,
+        >,
+    ) -> futures::stream::BoxStream<'static, object_store::Result<object_store::path::Path>> {
+        self.inner.delete_stream(locations)
+    }
+    fn list(
+        &self,
+        prefix: Option<&object_store::path::Path>,
+    ) -> futures::stream::BoxStream<'static, object_store::Result<object_store::ObjectMeta>> {
+        self.inner.list(prefix)
+    }
+    async fn list_with_delimiter(
+        &self,
+        prefix: Option<&object_store::path::Path>,
+    ) -> object_store::Result<object_store::ListResult> {
+        self.inner.list_with_delimiter(prefix).await
+    }
+    async fn copy_opts(
+        &self,
+        from: &object_store::path::Path,
+        to: &object_store::path::Path,
+        options: object_store::CopyOptions,
+    ) -> object_store::Result<()> {
+        self.inner.copy_opts(from, to, options).await
+    }
+}
+
+#[tokio::test]
+async fn key_expiry_validation_and_immediate_cutoff() {
+    use reqwest::Method as M;
+    let e = Env::new().await;
+    let admin = basic(ADMIN_ID, ADMIN_SECRET);
+
+    // Bootstrap admin key never expires.
+    let (st, adm_info) = e
+        .call(M::GET, "/api/v1/principals/admin", Some(&admin), None)
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(adm_info["keys"][0]["expires_ms"].is_null());
+
+    // Create a non-admin principal.
+    assert_eq!(
+        e.call(
+            M::POST,
+            "/api/v1/principals",
+            Some(&admin),
+            Some(json!({"name": "rotator"})),
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+
+    // Empty body and literal JSON `null` both create a non-expiring key.
+    let (st, no_exp) = e
+        .call(
+            M::POST,
+            "/api/v1/principals/rotator/keys",
+            Some(&admin),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert!(no_exp["expires_ms"].is_null());
+    let (st, null_exp) = e
+        .call(
+            M::POST,
+            "/api/v1/principals/rotator/keys",
+            Some(&admin),
+            Some(Value::Null),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert!(null_exp["expires_ms"].is_null());
+
+    // Invalid expiry payloads are rejected with 422.
+    let past = unix_ms() - 60_000;
+    for bad in [
+        json!({"expires_ms": past}),
+        json!({"expires_in_seconds": 0}),
+        json!({"expires_ms": unix_ms() + 60_000, "expires_in_seconds": 60}),
+        json!({"unknown_field": 1}),
+    ] {
+        let (st, _) = e
+            .call(
+                M::POST,
+                "/api/v1/principals/rotator/keys",
+                Some(&admin),
+                Some(bad.clone()),
+            )
+            .await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+    }
+
+    // Key with absolute expires_ms works, then stops IMMEDIATELY at expiry
+    // even while cached in KeyCache (well within the 60s cache TTL).
+    let target_exp = unix_ms() + 1_500;
+    let (st, short) = e
+        .call(
+            M::POST,
+            "/api/v1/principals/rotator/keys",
+            Some(&admin),
+            Some(json!({"expires_ms": target_exp})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(short["expires_ms"].as_i64(), Some(target_exp));
+    let short_auth = basic(
+        short["access_key_id"].as_str().unwrap(),
+        short["secret"].as_str().unwrap(),
+    );
+    assert_eq!(
+        e.call(M::GET, "/api/v1/whoami", Some(&short_auth), None)
+            .await
+            .0,
+        StatusCode::OK
+    );
+
+    // Wait past expiry (far less than KEY_CACHE_TTL = 60s).
+    let remaining = (target_exp - unix_ms() + 50).max(0);
+    tokio::time::sleep(std::time::Duration::from_millis(
+        u64::try_from(remaining).unwrap_or(0),
+    ))
+    .await;
+    let (st, problem) = e
+        .call(M::GET, "/api/v1/whoami", Some(&short_auth), None)
+        .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    assert_eq!(problem["detail"], "invalid access key");
+
+    // Also test expires_in_seconds.
+    let (st, rel) = e
+        .call(
+            M::POST,
+            "/api/v1/principals/rotator/keys",
+            Some(&admin),
+            Some(json!({"expires_in_seconds": 3600})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert!(rel["expires_ms"].as_i64().unwrap() > unix_ms() + 3_500_000);
+}
+
+#[tokio::test]
+async fn last_used_is_throttled_degrades_on_corrupt_and_cleans_up() {
+    use object_store::ObjectStoreExt;
+    let raw: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
+    let store = Arc::new(CountingStore {
+        inner: raw.clone(),
+        usage_puts: AtomicUsize::new(0),
+    });
+    let principals = PrincipalStore::new(store.clone(), "lake");
+    principals.create("svc", false).await.unwrap();
+    let k = principals.create_key("svc").await.unwrap();
+    assert_eq!(principals.last_used(&k.access_key_id).await.unwrap(), None);
+
+    let auth = Authenticator::new(principals.clone(), None, HashSet::new())
+        .with_last_used_interval(std::time::Duration::from_millis(500));
+    let hdr = basic(&k.access_key_id, &k.secret);
+
+    // Multiple requests within the interval write usage only once.
+    for _ in 0..5 {
+        auth.authenticate(Some(&hdr)).await.unwrap();
+    }
+    assert_eq!(store.usage_puts.load(Ordering::SeqCst), 1);
+    let first = principals
+        .last_used(&k.access_key_id)
+        .await
+        .unwrap()
+        .expect("usage recorded");
+
+    // After the interval elapses, usage is written again.
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    auth.authenticate(Some(&hdr)).await.unwrap();
+    assert_eq!(store.usage_puts.load(Ordering::SeqCst), 2);
+    let second = principals
+        .last_used(&k.access_key_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(second >= first);
+
+    // Corrupt usage record degrades cleanly to None without breaking auth.
+    let usage_path =
+        object_store::path::Path::from(format!("lake/_ledge-server/key-usage/{}", k.access_key_id));
+    raw.put(&usage_path, object_store::PutPayload::from("not json"))
+        .await
+        .unwrap();
+    assert_eq!(principals.last_used(&k.access_key_id).await.unwrap(), None);
+    assert!(principals.last_used_map().await.unwrap().is_empty());
+    assert!(auth.authenticate(Some(&hdr)).await.is_ok());
+
+    // Revoking the key deletes its usage object.
+    raw.put(
+        &usage_path,
+        object_store::PutPayload::from(r#"{"last_used_ms":123}"#),
+    )
+    .await
+    .unwrap();
+    principals
+        .delete_key("svc", &k.access_key_id)
+        .await
+        .unwrap();
+    assert!(raw.get(&usage_path).await.is_err());
+
+    // Deleting a principal deletes usage objects of its keys too.
+    let k2 = principals.create_key("svc").await.unwrap();
+    principals
+        .record_last_used(&k2.access_key_id, 456)
+        .await
+        .unwrap();
+    let usage_path2 = object_store::path::Path::from(format!(
+        "lake/_ledge-server/key-usage/{}",
+        k2.access_key_id
+    ));
+    principals.delete("svc").await.unwrap();
+    assert!(raw.get(&usage_path2).await.is_err());
+}
+
+#[tokio::test]
+async fn list_keys_filters_stale_expiring_and_expired() {
+    use object_store::ObjectStoreExt;
+    use reqwest::Method as M;
+    let e = Env::new().await;
+    let admin = basic(ADMIN_ID, ADMIN_SECRET);
+    let principals = PrincipalStore::new(e.store.clone(), "lake");
+    principals.create("svc", false).await.unwrap();
+
+    // Key 1: never used, old creation time -> stale for unused_for=30d
+    let old_unused = principals.create_key("svc").await.unwrap();
+    // Key 2: recently used -> not stale
+    let recent_used = principals.create_key("svc").await.unwrap();
+    // Key 3: expiring in 5 days -> matched by expiring_within=14d, not expired
+    let soon_exp = unix_ms() + 5 * 86_400_000;
+    let soon = principals
+        .create_key_expiring("svc", Some(soon_exp))
+        .await
+        .unwrap();
+    // Key 4: already expired -> matched by expired=true, NOT expiring_within=14d
+    let expired_key = principals
+        .create_key_expiring("svc", Some(unix_ms() + 60_000))
+        .await
+        .unwrap();
+
+    // Age old_unused's created_ms to 40 days ago and expire expired_key in storage
+    // (avoids sleeping for expiry in tests).
+    let svc_path = object_store::path::Path::from("lake/_ledge-server/principals/svc.json");
+    let raw_bytes = e.store.get(&svc_path).await.unwrap().bytes().await.unwrap();
+    let mut svc_json: Value = serde_json::from_slice(&raw_bytes).unwrap();
+    let forty_days_ago = unix_ms() - 40 * 86_400_000;
+    let one_hour_ago = unix_ms() - 3_600_000;
+    for k in svc_json["keys"].as_array_mut().unwrap() {
+        if k["id"] == old_unused.access_key_id {
+            k["created_ms"] = json!(forty_days_ago);
+        }
+        if k["id"] == expired_key.access_key_id {
+            k["expires_ms"] = json!(one_hour_ago);
+        }
+    }
+    e.store
+        .put(
+            &svc_path,
+            object_store::PutPayload::from(serde_json::to_vec(&svc_json).unwrap()),
+        )
+        .await
+        .unwrap();
+
+    // Record recent usage for recent_used, soon, and expired_key.
+    principals
+        .record_last_used(&recent_used.access_key_id, unix_ms() - 3_600_000)
+        .await
+        .unwrap();
+    principals
+        .record_last_used(&soon.access_key_id, unix_ms() - 3_600_000)
+        .await
+        .unwrap();
+    principals
+        .record_last_used(&expired_key.access_key_id, unix_ms() - 3_600_000)
+        .await
+        .unwrap();
+
+    let ids = |v: &Value| -> HashSet<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    let (st, all) = e.call(M::GET, "/api/v1/keys", Some(&admin), None).await;
+    assert_eq!(st, StatusCode::OK);
+    let all_ids = ids(&all);
+    assert!(all_ids.contains(ADMIN_ID));
+    assert!(all_ids.contains(&old_unused.access_key_id));
+    assert!(all_ids.contains(&recent_used.access_key_id));
+    assert!(all_ids.contains(&soon.access_key_id));
+    assert!(all_ids.contains(&expired_key.access_key_id));
+
+    let (st, stale) = e
+        .call(M::GET, "/api/v1/keys?unused_for=30d", Some(&admin), None)
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        ids(&stale),
+        HashSet::from([old_unused.access_key_id.clone()])
+    );
+
+    let (st, expiring) = e
+        .call(
+            M::GET,
+            "/api/v1/keys?expiring_within=14d",
+            Some(&admin),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ids(&expiring), HashSet::from([soon.access_key_id.clone()]));
+    let soon_item = &expiring.as_array().unwrap()[0];
+    assert_eq!(soon_item["principal"], "svc");
+    assert_eq!(soon_item["expires_ms"].as_i64(), Some(soon_exp));
+    assert!(soon_item["last_used_ms"].as_i64().is_some());
+
+    let (st, exp_only) = e
+        .call(M::GET, "/api/v1/keys?expired=true", Some(&admin), None)
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        ids(&exp_only),
+        HashSet::from([expired_key.access_key_id.clone()])
+    );
+
+    let (st, active) = e
+        .call(M::GET, "/api/v1/keys?expired=false", Some(&admin), None)
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(!ids(&active).contains(&expired_key.access_key_id));
+    assert!(ids(&active).contains(&soon.access_key_id));
+
+    // Invalid duration query parameters return 422.
+    for q in ["unused_for=0d", "unused_for=abc", "expiring_within=10y"] {
+        let (st, _) = e
+            .call(M::GET, &format!("/api/v1/keys?{q}"), Some(&admin), None)
+            .await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{q}");
+    }
+}

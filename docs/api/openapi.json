@@ -277,6 +277,92 @@
         }
       }
     },
+    "/api/v1/keys": {
+      "get": {
+        "tags": [
+          "principals"
+        ],
+        "summary": "List access keys across service principals, with stale/expiry filters (global admins)",
+        "operationId": "list_keys",
+        "parameters": [
+          {
+            "name": "unused_for",
+            "in": "query",
+            "description": "Only keys unused for at least this duration (`24h`, `30d`, `90d`).\nNever-used keys are measured from their creation time.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "expiring_within",
+            "in": "query",
+            "description": "Only unexpired keys expiring within this duration (`14d`, `24h`).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "expired",
+            "in": "query",
+            "description": "If `true`, only already-expired keys; if `false`, only unexpired keys.",
+            "required": false,
+            "schema": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Access keys (secrets are never listed)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PrincipalKeyInfo"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "410": {
+            "$ref": "#/components/responses/CommitCollected"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidArgument"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "502": {
+            "$ref": "#/components/responses/StorageError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ConcurrentUpdate"
+          }
+        }
+      }
+    },
     "/api/v1/principals": {
       "get": {
         "tags": [
@@ -517,6 +603,23 @@
             }
           }
         ],
+        "requestBody": {
+          "description": "Optional expiry settings; omit for a non-expiring key",
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/CreateKey"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
         "responses": {
           "201": {
             "description": "The new key",
@@ -3879,6 +3982,29 @@
         },
         "additionalProperties": false
       },
+      "CreateKey": {
+        "type": "object",
+        "properties": {
+          "expires_in_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Optional relative lifetime in seconds (mutually exclusive with `expires_ms`).",
+            "minimum": 1
+          },
+          "expires_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Optional absolute expiry time, Unix ms (mutually exclusive with `expires_in_seconds`)."
+          }
+        },
+        "additionalProperties": false
+      },
       "CreatePrincipal": {
         "type": "object",
         "required": [
@@ -4218,8 +4344,24 @@
             "type": "integer",
             "format": "int64"
           },
+          "expires_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Optional expiry time, Unix ms (`null` = never expires)."
+          },
           "id": {
             "type": "string"
+          },
+          "last_used_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Approximate last use time, Unix ms (informational, accurate to ~1 hour)."
           }
         },
         "additionalProperties": false
@@ -4419,6 +4561,14 @@
           "access_key_id": {
             "type": "string"
           },
+          "expires_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Optional expiry time, Unix ms (`null` = never expires)."
+          },
           "secret": {
             "type": "string"
           }
@@ -4464,6 +4614,44 @@
             }
           },
           "name": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PrincipalKeyInfo": {
+        "type": "object",
+        "description": "An access key returned by `GET /api/v1/keys`.",
+        "required": [
+          "principal",
+          "id",
+          "created_ms"
+        ],
+        "properties": {
+          "created_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "expires_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Optional expiry time, Unix ms (`null` = never expires)."
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_used_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Approximate last use time, Unix ms (informational, accurate to ~1 hour)."
+          },
+          "principal": {
             "type": "string"
           }
         },

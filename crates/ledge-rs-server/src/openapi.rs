@@ -391,6 +391,23 @@ pub struct Whoami {
 pub struct KeyInfo {
     pub id: String,
     pub created_ms: i64,
+    /// Optional expiry time, Unix ms (`null` = never expires).
+    pub expires_ms: Option<i64>,
+    /// Approximate last use time, Unix ms (informational, accurate to ~1 hour).
+    pub last_used_ms: Option<i64>,
+}
+
+/// An access key returned by `GET /api/v1/keys`.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PrincipalKeyInfo {
+    pub principal: String,
+    pub id: String,
+    pub created_ms: i64,
+    /// Optional expiry time, Unix ms (`null` = never expires).
+    pub expires_ms: Option<i64>,
+    /// Approximate last use time, Unix ms (informational, accurate to ~1 hour).
+    pub last_used_ms: Option<i64>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -408,6 +425,8 @@ pub struct PrincipalInfo {
 pub struct NewKey {
     pub access_key_id: String,
     pub secret: String,
+    /// Optional expiry time, Unix ms (`null` = never expires).
+    pub expires_ms: Option<i64>,
 }
 
 /// Response of `GET /api/v1/audit` (design 0012, #153).
@@ -432,6 +451,7 @@ pub struct AuditLogPage {
         crate::api::probes::whoami, crate::api::probes::signing_keys, crate::api::probes::get_audit, crate::api::history::verify,
         crate::api::principals::list_principals, crate::api::principals::create_principal, crate::api::principals::get_principal,
         crate::api::principals::delete_principal, crate::api::principals::create_key, crate::api::principals::delete_key,
+        crate::api::principals::list_keys,
         crate::api::bindings::list_access, crate::api::bindings::grant_access, crate::api::bindings::revoke_access,
         crate::api::repos::list_repos, crate::api::repos::create_repo, crate::api::repos::get_repo, crate::api::repos::delete_repo,
         crate::api::repos::get_settings, crate::api::repos::put_settings,
@@ -446,7 +466,7 @@ pub struct AuditLogPage {
     components(schemas(
         Problem, ErrorKind, Entry, Commit, Change, ChangeKind, RepoInfo, Settings, NamedRef, BranchInfo,
         CommitSignature, Count, FsckProblem, FsckReport, GcReport, LocatedFile, LocationsResponse, LogPage, PathEntry, ResetResult, ResolvedRef, ScopedRole, SignatureProblem, SignatureReport, SigningKeys, TreePage, TrustedKey, Uploaded, Whoami,
-        KeyInfo, PrincipalInfo, NewKey, AuditLogPage, Binding, Subject, SubjectKind, Role,
+        KeyInfo, PrincipalKeyInfo, PrincipalInfo, NewKey, crate::api::principals::CreateKey, AuditLogPage, Binding, Subject, SubjectKind, Role,
     )),
     modifiers(&Security, &ErrorResponses),
     tags(

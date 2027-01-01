@@ -112,6 +112,32 @@ LEDGE_REPO=http://localhost:8080/sales ledge init
 
 The API is described by an OpenAPI 3.1 document at `GET /api/v1/openapi.json` (no credentials needed; snapshot: [docs/api/openapi.json](api/openapi.json)). Use it to generate clients or browse the API in any OpenAPI viewer.
 
+### Service-principal keys and rotation
+
+Access keys have no expiry by default, and the bootstrap admin key never expires ([design 0029](design/0029-key-rotation.md)). To create a key with an optional expiry, pass either `expires_in_seconds` or `expires_ms` (Unix milliseconds; mutually exclusive and strictly in the future):
+
+```sh
+curl -u "$LEDGE_ACCESS_KEY_ID:$LEDGE_SECRET_ACCESS_KEY" \
+  -XPOST localhost:8080/api/v1/principals/ci/keys \
+  -H 'content-type: application/json' -d '{"expires_in_seconds":2592000}'
+```
+
+An expiry date cannot be changed after creation: rotate by creating a new key and revoking the old one.
+
+Global admins can inspect stale, expiring, or expired keys across all principals with `GET /api/v1/keys`:
+
+```sh
+curl -u "$LEDGE_ACCESS_KEY_ID:$LEDGE_SECRET_ACCESS_KEY" 'localhost:8080/api/v1/keys?unused_for=90d'
+curl -u "$LEDGE_ACCESS_KEY_ID:$LEDGE_SECRET_ACCESS_KEY" 'localhost:8080/api/v1/keys?expiring_within=14d'
+curl -u "$LEDGE_ACCESS_KEY_ID:$LEDGE_SECRET_ACCESS_KEY" 'localhost:8080/api/v1/keys?expired=true'
+```
+
+`last_used_ms` is recorded separately under `_ledge-server/key-usage/`, throttled to about once per hour per key per pod, and is informational only. Expired keys are rejected with the same `401 invalid access key` error as a wrong secret.
+
+When a key expiring within **14 days** is used, ledge emits a throttled warning log, increments `ledge_auth_expiring_key_uses_total{principal, key}`, triggers the `LedgeKeyExpiringSoon` alert (when `monitoring.prometheusRule.enabled` is true), and shows a warning banner in the Web UI to users signed in with that key. Browser sessions created with an access key after upgrading end immediately when the key expires or is revoked.
+
+> **Upgrade and rollback warning:** Older servers do not know the `expires_ms` field on `AccessKey`. With record integrity enabled (`LEDGE_INTEGRITY_KEY`), an older server **rejects the entire principal record, including its other (non-expiring) keys** because the MAC does not match. With record integrity disabled, an older server **keeps accepting keys after they expire**. Upgrade every server replica before creating any expiring key, and revoke all expiring keys before rolling back to an older version.
+
 ### Access control (RBAC)
 Roles are granted per repository ([ADR 0008](adr/0008-rbac-roles-and-scopes.md)). A principal with no binding can authenticate, but sees no repositories.
 
@@ -200,6 +226,7 @@ ledge-server exports Prometheus metrics on the `metrics` port (9090, `/metrics`)
 | `ledge_http_requests_total` | `method`, `route` (template), `status` | Every API and UI request |
 | `ledge_http_request_duration_seconds` | same | Histogram |
 | `ledge_authz_denied_total` | `needed` (the role that was missing) | Requests refused by RBAC |
+| `ledge_auth_expiring_key_uses_total` | `principal`, `key` | Authentications with a key expiring within 14 days ([key rotation](#service-principal-keys-and-rotation)) |
 | `ledge_fsck_problems`, `ledge_fsck_last_run_timestamp_seconds` | `repo` | From the fsck CronJob (above) |
 | `ledge_audit_storage_enabled`, `ledge_audit_flush_window_seconds` | | `1` when `_ledge/audit/` MAC-chained batches are active (`0` without `LEDGE_INTEGRITY_KEY`), and the configured crash window (`0` with `sync=true`) |
 | `ledge_audit_batches_written_total`, `ledge_audit_flush_errors_total` | | Storage audit sink writes and errors |
@@ -247,6 +274,7 @@ helm upgrade ledge … \
   | `LedgeDown` | critical | No pod has been scraped successfully for 5 min |
   | `LedgeHighErrorRate` | warning | More than `errorRatio` (5%) of requests got a 5xx over 10 min |
   | `LedgeSlowRequests` | warning | The p99 of a route has stayed above `p99Seconds` (5 s) for 15 min |
+  | `LedgeKeyExpiringSoon` | warning | A service principal authenticated with an access key expiring within 14 days |
   | `LedgeFsckProblems` | critical | The last integrity check found problems |
   | `LedgeFsckStale` | warning | No check for `fsckMaxAgeHours` (48 h); only with `fsck.enabled` |
 

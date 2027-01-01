@@ -5,23 +5,32 @@
 //! ```text
 //! <root>/_ledge-server/principals/<name>.json   ServicePrincipal (CAS updates)
 //! <root>/_ledge-server/keys/<access_key_id>     KeyIndex -> principal (create-only)
+//! <root>/_ledge-server/key-usage/<access_key_id> KeyUsage (last_used_ms, unsealed)
 //! ```
 //!
 //! Secrets are shown once at creation and stored only as Argon2id PHC hashes.
 //! With an integrity key, principal records carry a MAC and records without
 //! a valid one are ignored ([`crate::integrity`]). The key index needs none:
 //! a key only authenticates if the (MAC'd) principal record lists it.
+//! Key usage is stored separately and unsealed: it is informational only and
+//! never trusted for authentication or expiry.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use base64::Engine;
 use bytes::Bytes;
+use futures::StreamExt;
 use ledge_rs_core::{Error, Store};
 use object_store::ObjectStore;
 use serde::{Deserialize, Serialize};
 
 const MAX_ATTEMPTS: usize = 16;
+const USAGE_LIST_CONCURRENCY: usize = 16;
+
+/// Warn when a key in use expires within this window (14 days, in Unix ms).
+pub const EXPIRY_WARN_WINDOW_MS: i64 = 14 * 86_400 * 1_000;
 
 /// A ledge-managed identity.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,11 +64,46 @@ pub struct AccessKey {
     pub secret_hash: String,
     /// Creation time, Unix ms.
     pub created_ms: i64,
+    /// Optional expiry time, Unix ms (`None` = never expires).
+    /// Omitted when `None` so existing MAC'd records keep their exact bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_ms: Option<i64>,
+}
+
+impl AccessKey {
+    /// Whether this key has expired at `now_ms`.
+    #[must_use]
+    pub fn is_expired_at(&self, now_ms: i64) -> bool {
+        self.expires_ms.is_some_and(|exp| now_ms >= exp)
+    }
+
+    /// Whether this key is still valid at `now_ms` and expires within `window_ms`.
+    #[must_use]
+    pub fn expires_within(&self, now_ms: i64, window_ms: i64) -> bool {
+        self.expires_ms
+            .is_some_and(|exp| now_ms < exp && exp.saturating_sub(now_ms) <= window_ms)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
 struct KeyIndex {
     principal: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct KeyUsage {
+    last_used_ms: i64,
+}
+
+/// A verified access key and the principal that owns it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifiedKey {
+    /// The owning principal.
+    pub principal: ServicePrincipal,
+    /// Public identifier of the key that authenticated.
+    pub key_id: String,
+    /// Optional expiry time of that key, Unix ms.
+    pub expires_ms: Option<i64>,
 }
 
 /// A newly created key; the only time the secret is visible.
@@ -69,9 +113,11 @@ pub struct NewKey {
     pub access_key_id: String,
     /// Secret (store it now; it cannot be recovered).
     pub secret: String,
+    /// Optional expiry time, Unix ms.
+    pub expires_ms: Option<i64>,
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
@@ -305,6 +351,63 @@ impl PrincipalStore {
         format!("keys/{id}")
     }
 
+    fn key_usage(id: &str) -> String {
+        format!("key-usage/{id}")
+    }
+
+    /// Record when `id` was last used (unsealed, informational only).
+    pub async fn record_last_used(&self, id: &str, at_ms: i64) -> Result<(), Error> {
+        validate_key_id(id)?;
+        let usage = KeyUsage {
+            last_used_ms: at_ms,
+        };
+        self.store.put(&Self::key_usage(id), to_json(&usage)).await
+    }
+
+    /// Last recorded use of `id` in Unix ms, if any. Missing or corrupt
+    /// records are treated as unknown (`Ok(None)`).
+    pub async fn last_used(&self, id: &str) -> Result<Option<i64>, Error> {
+        validate_key_id(id)?;
+        self.read_usage(&Self::key_usage(id)).await
+    }
+
+    async fn read_usage(&self, key: &str) -> Result<Option<i64>, Error> {
+        let Some((b, _)) = self.store.get(key).await? else {
+            return Ok(None);
+        };
+        match serde_json::from_slice::<KeyUsage>(&b) {
+            Ok(u) => Ok(Some(u.last_used_ms)),
+            Err(e) => {
+                tracing::warn!(key, "ignoring corrupt access key usage record: {e}");
+                Ok(None)
+            }
+        }
+    }
+
+    /// Last recorded use times for all keys with usage records. Missing or
+    /// corrupt records are ignored.
+    pub async fn last_used_map(&self) -> Result<HashMap<String, i64>, Error> {
+        let keys = self.store.list("key-usage").await?;
+        let entries: Vec<(String, Option<i64>)> =
+            futures::stream::iter(keys.into_iter().filter_map(|key| {
+                let id = key.strip_prefix("key-usage/")?.to_owned();
+                Some((id, key))
+            }))
+            .map(|(id, key)| async move {
+                let at = self.read_usage(&key).await?;
+                Ok::<_, Error>((id, at))
+            })
+            .buffer_unordered(USAGE_LIST_CONCURRENCY)
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .collect::<Result<_, _>>()?;
+        Ok(entries
+            .into_iter()
+            .filter_map(|(id, at)| at.map(|ms| (id, ms)))
+            .collect())
+    }
+
     async fn read(
         &self,
         name: &str,
@@ -391,6 +494,13 @@ impl PrincipalStore {
         let ids: Vec<String> = p.keys.into_iter().map(|k| k.id).collect();
         for id in &ids {
             self.store.delete(&Self::key_index(id)).await?;
+            if let Err(e) = self.store.delete(&Self::key_usage(id)).await {
+                tracing::warn!(
+                    principal = name,
+                    key = id,
+                    "failed to delete key usage: {e}"
+                );
+            }
         }
         Ok(ids)
     }
@@ -418,8 +528,22 @@ impl PrincipalStore {
         Err(Error::ConcurrentUpdate(format!("principal {name}")))
     }
 
-    async fn add_key(&self, name: &str, id: &str, secret: &str) -> Result<(), Error> {
+    async fn add_key(
+        &self,
+        name: &str,
+        id: &str,
+        secret: &str,
+        expires_ms: Option<i64>,
+    ) -> Result<(), Error> {
         validate_key_id(id)?;
+        if let Some(exp) = expires_ms
+            && exp <= now_ms()
+        {
+            return Err(Error::Invalid {
+                what: "expires_ms (must be in the future)".into(),
+                value: exp.to_string(),
+            });
+        }
         self.get(name).await?;
         let secret_hash = argon2({
             let s = secret.to_owned();
@@ -441,6 +565,7 @@ impl PrincipalStore {
             id: id.to_owned(),
             secret_hash,
             created_ms: now_ms(),
+            expires_ms,
         };
         let res = self
             .update(name, |p| {
@@ -454,13 +579,25 @@ impl PrincipalStore {
         res
     }
 
-    /// Create an access key for `name`; the secret is returned once.
+    /// Create an access key for `name` with no expiry; the secret is returned once.
     pub async fn create_key(&self, name: &str) -> Result<NewKey, Error> {
+        self.create_key_expiring(name, None).await
+    }
+
+    /// Create an access key for `name` with an optional expiry time (Unix ms);
+    /// the secret is returned once.
+    pub async fn create_key_expiring(
+        &self,
+        name: &str,
+        expires_ms: Option<i64>,
+    ) -> Result<NewKey, Error> {
         let k = NewKey {
             access_key_id: new_key_id(),
             secret: new_secret(),
+            expires_ms,
         };
-        self.add_key(name, &k.access_key_id, &k.secret).await?;
+        self.add_key(name, &k.access_key_id, &k.secret, expires_ms)
+            .await?;
         Ok(k)
     }
 
@@ -476,12 +613,36 @@ impl PrincipalStore {
             Ok(())
         })
         .await?;
-        self.store.delete(&Self::key_index(id)).await
+        self.store.delete(&Self::key_index(id)).await?;
+        if let Err(e) = self.store.delete(&Self::key_usage(id)).await {
+            tracing::warn!(
+                principal = name,
+                key = id,
+                "failed to delete key usage: {e}"
+            );
+        }
+        Ok(())
     }
 
-    /// The principal owning `id` if `secret` matches. Argon2 runs on a
-    /// blocking thread, a few at a time (at most one per CPU).
+    /// The principal owning `id` if `secret` matches and the key has not
+    /// expired. Argon2 runs on a blocking thread, a few at a time (at most one
+    /// per CPU).
     pub async fn verify(&self, id: &str, secret: &str) -> Result<Option<ServicePrincipal>, Error> {
+        Ok(self.verify_key(id, secret).await?.map(|v| v.principal))
+    }
+
+    /// Like [`Self::verify`], returning the matched key metadata as well.
+    pub async fn verify_key(&self, id: &str, secret: &str) -> Result<Option<VerifiedKey>, Error> {
+        self.verify_key_at(id, secret, now_ms()).await
+    }
+
+    /// Like [`Self::verify_key`], checking expiry against `now_ms`.
+    pub async fn verify_key_at(
+        &self,
+        id: &str,
+        secret: &str,
+        now_ms: i64,
+    ) -> Result<Option<VerifiedKey>, Error> {
         if validate_key_id(id).is_err() {
             return Ok(None);
         }
@@ -492,17 +653,28 @@ impl PrincipalStore {
         let Some((p, _)) = self.read(&index.principal).await? else {
             return Ok(None);
         };
-        let Some(hash) = p
-            .keys
-            .iter()
-            .find(|k| k.id == id)
-            .map(|k| k.secret_hash.clone())
-        else {
+        let Some(key) = p.keys.iter().find(|k| k.id == id) else {
             return Ok(None);
         };
+        // Reject expired keys before Argon2 so expired clients cannot burn CPU slots.
+        if key.is_expired_at(now_ms) {
+            tracing::debug!(
+                principal = %p.name,
+                key = id,
+                expires_ms = ?key.expires_ms,
+                "access key expired"
+            );
+            return Ok(None);
+        }
+        let hash = key.secret_hash.clone();
+        let expires_ms = key.expires_ms;
         let secret = secret.to_owned();
         let ok = argon2(move || verify_secret(&secret, &hash)).await?;
-        Ok(ok.then_some(p))
+        Ok(ok.then_some(VerifiedKey {
+            principal: p,
+            key_id: id.to_owned(),
+            expires_ms,
+        }))
     }
 
     /// Make sure an admin principal `name` exists with key `id`/`secret`
@@ -587,7 +759,7 @@ impl PrincipalStore {
                         self.store.delete(&Self::key_index(id)).await?;
                     }
                 }
-                None => match self.add_key(name, id, secret).await {
+                None => match self.add_key(name, id, secret, None).await {
                     Ok(()) | Err(Error::AlreadyExists(_)) => {} // a peer won; verify next round
                     Err(e) => return Err(e),
                 },

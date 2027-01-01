@@ -431,6 +431,8 @@ mod tests {
             kind,
             groups: groups.iter().map(|g| (*g).to_owned()).collect(),
             request_id: None,
+            key_id: None,
+            key_expires_ms: None,
         }
     }
 

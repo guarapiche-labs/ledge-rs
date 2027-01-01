@@ -27,9 +27,12 @@ use crate::api::AppState;
 use crate::error::ApiError;
 use crate::limits::Limits;
 use crate::oidc::Oidc;
-use crate::principals::PrincipalStore;
+use crate::principals::{EXPIRY_WARN_WINDOW_MS, PrincipalStore, now_ms};
 
 const KEY_CACHE_TTL: Duration = Duration::from_secs(60);
+const LAST_USED_INTERVAL: Duration = Duration::from_hours(1);
+const WARN_LOG_INTERVAL: Duration = Duration::from_hours(1);
+const MAX_TRACKED_KEYS: usize = 10_000;
 
 /// (access key id, BLAKE3 of secret) -> (verified at, principal).
 type KeyCache = HashMap<(String, [u8; 32]), (Instant, Principal)>;
@@ -47,6 +50,10 @@ pub struct Principal {
     pub groups: Vec<String>,
     /// The request this principal made (`x-request-id`), for audit events.
     pub request_id: Option<String>,
+    /// Access key id for `service` principals (absent for OIDC/anonymous).
+    pub key_id: Option<String>,
+    /// Optional access key expiry, Unix ms (for `service` principals).
+    pub key_expires_ms: Option<i64>,
 }
 
 impl Principal {
@@ -59,6 +66,8 @@ impl Principal {
             kind: "anonymous",
             groups: Vec::new(),
             request_id: None,
+            key_id: None,
+            key_expires_ms: None,
         }
     }
 }
@@ -75,6 +84,9 @@ pub struct Authenticator {
     /// Role bindings (ADR 0008).
     pub access: Access,
     cache: Mutex<KeyCache>,
+    last_used_writes: Mutex<HashMap<String, Instant>>,
+    expiry_warn_logs: Mutex<HashMap<String, Instant>>,
+    last_used_interval: Duration,
     limits: Option<Arc<Limits>>,
 }
 
@@ -88,8 +100,18 @@ impl Authenticator {
             oidc,
             admins,
             cache: Mutex::default(),
+            last_used_writes: Mutex::default(),
+            expiry_warn_logs: Mutex::default(),
+            last_used_interval: LAST_USED_INTERVAL,
             limits: None,
         }
+    }
+
+    /// Override the minimum interval between `last_used` storage writes per key per pod.
+    #[must_use]
+    pub fn with_last_used_interval(mut self, interval: Duration) -> Self {
+        self.last_used_interval = interval;
+        self
     }
 
     /// Enforce request limits (design 0014). Without this, there are none.
@@ -153,6 +175,73 @@ impl Authenticator {
     /// Forget cached verifications of these keys (after revocation).
     pub fn forget_keys(&self, ids: &[String]) {
         self.cache().retain(|(id, _), _| !ids.contains(id));
+        self.last_used_writes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|id, _| !ids.contains(id));
+        self.expiry_warn_logs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|id, _| !ids.contains(id));
+    }
+
+    fn claim_throttle(
+        map: &Mutex<HashMap<String, Instant>>,
+        key_id: &str,
+        interval: Duration,
+    ) -> bool {
+        let mut guard = map
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let due = guard
+            .get(key_id)
+            .is_none_or(|last| last.elapsed() >= interval);
+        if due {
+            if guard.len() >= MAX_TRACKED_KEYS {
+                guard.retain(|_, last| last.elapsed() < interval);
+                if guard.len() >= MAX_TRACKED_KEYS {
+                    guard.clear();
+                }
+            }
+            guard.insert(key_id.to_owned(), Instant::now());
+        }
+        due
+    }
+
+    /// Persist `last_used` (throttled per key per pod) and warn when a key in
+    /// use expires within 14 days (metric + throttled log).
+    async fn note_key_use(&self, p: &Principal, key_id: &str, expires_ms: Option<i64>) {
+        let now = now_ms();
+        if Self::claim_throttle(&self.last_used_writes, key_id, self.last_used_interval)
+            && let Err(e) = self.principals.record_last_used(key_id, now).await
+        {
+            tracing::warn!(
+                principal = %p.name,
+                key = key_id,
+                "failed to record access key last_used: {e}"
+            );
+        }
+        if let Some(exp) = expires_ms
+            && now < exp
+            && exp.saturating_sub(now) <= EXPIRY_WARN_WINDOW_MS
+        {
+            metrics::counter!(
+                "ledge_auth_expiring_key_uses_total",
+                "principal" => p.name.clone(),
+                "key" => key_id.to_owned(),
+            )
+            .increment(1);
+            if Self::claim_throttle(&self.expiry_warn_logs, key_id, WARN_LOG_INTERVAL) {
+                let remaining_seconds = exp.saturating_sub(now) / 1_000;
+                tracing::warn!(
+                    principal = %p.name,
+                    key = key_id,
+                    expires_ms = exp,
+                    remaining_seconds,
+                    "service principal access key expires within 14 days"
+                );
+            }
+        }
     }
 
     /// Check access-key credentials. With `cheap`, only the cache is
@@ -168,31 +257,51 @@ impl Authenticator {
             .ok_or_else(|| ApiError::unauthenticated("malformed basic credentials"))?;
         let digest = *blake3::hash(secret.as_bytes()).as_bytes();
         let cache_key = (id.to_owned(), digest);
-        if let Some((at, p)) = self.cache().get(&cache_key).cloned()
+        let cached = self.cache().get(&cache_key).cloned();
+        if let Some((at, p)) = cached
             && at.elapsed() < KEY_CACHE_TTL
         {
+            if p.key_expires_ms.is_some_and(|exp| now_ms() >= exp) {
+                self.cache().remove(&cache_key);
+                tracing::debug!(
+                    principal = %p.name,
+                    key = id,
+                    expires_ms = ?p.key_expires_ms,
+                    "access key expired"
+                );
+                return Err(ApiError::unauthenticated("invalid access key"));
+            }
+            if !cheap {
+                self.note_key_use(&p, id, p.key_expires_ms).await;
+            }
             return Ok(Some(p));
         }
         if cheap {
             return Ok(None);
         }
-        let sp = self
+        let verified = self
             .principals
-            .verify(id, secret)
+            .verify_key(id, secret)
             .await?
             .ok_or_else(|| ApiError::unauthenticated("invalid access key"))?;
         let p = Principal {
-            name: sp.name,
-            admin: sp.admin,
+            name: verified.principal.name,
+            admin: verified.principal.admin,
             kind: "service",
             groups: Vec::new(),
             request_id: None,
+            key_id: Some(verified.key_id.clone()),
+            key_expires_ms: verified.expires_ms,
         };
-        let mut cache = self.cache();
-        if cache.len() > 10_000 {
-            cache.clear();
+        {
+            let mut cache = self.cache();
+            if cache.len() > MAX_TRACKED_KEYS {
+                cache.clear();
+            }
+            cache.insert(cache_key, (Instant::now(), p.clone()));
         }
-        cache.insert(cache_key, (Instant::now(), p.clone()));
+        self.note_key_use(&p, &verified.key_id, verified.expires_ms)
+            .await;
         Ok(Some(p))
     }
 
@@ -216,6 +325,8 @@ impl Authenticator {
             kind: "oidc",
             groups: id.groups,
             request_id: None,
+            key_id: None,
+            key_expires_ms: None,
         }))
     }
 
@@ -308,5 +419,60 @@ pub fn require_admin(p: &Principal) -> Result<(), ApiError> {
         Ok(())
     } else {
         Err(ApiError::forbidden(format!("{} is not an admin", p.name)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn expiring_key_metric_counts_only_keys_within_14_days() {
+        let store: Arc<dyn object_store::ObjectStore> =
+            Arc::new(object_store::memory::InMemory::new());
+        let principals = PrincipalStore::new(store, "lake");
+        principals.create("svc", false).await.unwrap();
+        let permanent = principals.create_key("svc").await.unwrap();
+        let far = principals
+            .create_key_expiring("svc", Some(now_ms() + 30 * 86_400_000))
+            .await
+            .unwrap();
+        let soon = principals
+            .create_key_expiring("svc", Some(now_ms() + 3 * 86_400_000))
+            .await
+            .unwrap();
+
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let auth = Authenticator::new(principals, None, HashSet::new());
+        let basic = |id: &str, secret: &str| {
+            format!(
+                "Basic {}",
+                base64::engine::general_purpose::STANDARD.encode(format!("{id}:{secret}"))
+            )
+        };
+        auth.authenticate(Some(&basic(&permanent.access_key_id, &permanent.secret)))
+            .await
+            .unwrap();
+        auth.authenticate(Some(&basic(&far.access_key_id, &far.secret)))
+            .await
+            .unwrap();
+        auth.authenticate(Some(&basic(&soon.access_key_id, &soon.secret)))
+            .await
+            .unwrap();
+        // Second call hits KeyCache and still increments the counter.
+        auth.authenticate(Some(&basic(&soon.access_key_id, &soon.secret)))
+            .await
+            .unwrap();
+
+        let out = handle.render();
+        let want = format!(
+            "ledge_auth_expiring_key_uses_total{{principal=\"svc\",key=\"{}\"}} 2",
+            soon.access_key_id
+        );
+        assert!(out.contains(&want), "missing {want} in\n{out}");
+        assert!(!out.contains(&permanent.access_key_id), "{out}");
+        assert!(!out.contains(&far.access_key_id), "{out}");
     }
 }
