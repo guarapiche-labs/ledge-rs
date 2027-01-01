@@ -97,6 +97,8 @@ pub fn router_with_routing(
             "/repos/{repo}/branches/{branch}",
             get(get_branch).delete(delete_branch),
         )
+        .route("/repos/{repo}/deleted-branches", get(deleted_branches))
+        .route("/repos/{repo}/deleted-branches/{id}", delete(purge_deleted))
         .route(
             "/repos/{repo}/branches/{branch}/objects/{*path}",
             put(put_object).delete(delete_object),
@@ -392,7 +394,8 @@ use principals::{
 };
 use probes::{get_audit, readyz, signing_keys, whoami};
 use refs::{
-    create_branch, create_tag, delete_branch, delete_tag, get_branch, list_branches, list_tags,
+    create_branch, create_tag, delete_branch, delete_tag, deleted_branches, get_branch,
+    list_branches, list_tags, purge_deleted,
 };
 use repos::{create_repo, delete_repo, get_repo, get_settings, list_repos, put_settings};
 

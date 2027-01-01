@@ -84,6 +84,8 @@ Metadata methods return shallowly immutable `dict` subclasses with typed attribu
 
 ::: ledgers.CommitInfo
     options: {heading_level: 3, show_root_heading: true}
+::: ledgers.DeletedBranch
+    options: {heading_level: 3, show_root_heading: true}
 ::: ledgers.ObjectStat
     options: {heading_level: 3, show_root_heading: true}
 ::: ledgers.Change

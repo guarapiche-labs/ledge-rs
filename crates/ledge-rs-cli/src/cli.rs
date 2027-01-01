@@ -311,6 +311,31 @@ pub(crate) struct BranchArgs {
     /// Delete the branch instead.
     #[arg(short = 'd', long, requires = "name")]
     pub(crate) delete: bool,
+    /// List what can still be recovered: deleted branches and tags, and heads
+    /// left by `reset --hard`.
+    #[arg(long, conflicts_with_all = ["name", "delete"])]
+    pub(crate) deleted: bool,
+    /// Bring back a deleted branch, at its last commit.
+    #[arg(long, value_name = "NAME", conflicts_with_all = ["name", "delete", "deleted"])]
+    pub(crate) restore: Option<String>,
+    /// Stop keeping a deleted branch before its window ends (its ID in
+    /// `--deleted`), so that `ledge gc` may delete its data.
+    #[arg(long, value_name = "ID", conflicts_with_all = ["name", "delete", "deleted", "restore"])]
+    pub(crate) purge: Option<String>,
+    /// How many days branches deleted from now on stay recoverable (0: not
+    /// at all).
+    #[arg(long, value_name = "DAYS", conflicts_with_all = ["name", "delete", "deleted", "restore", "purge"])]
+    pub(crate) recovery_window: Option<u32>,
+}
+
+impl BranchArgs {
+    /// Whether one of the recovery options (design 0024) was given.
+    pub(crate) fn is_recovery(&self) -> bool {
+        self.deleted
+            || self.restore.is_some()
+            || self.purge.is_some()
+            || self.recovery_window.is_some()
+    }
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]

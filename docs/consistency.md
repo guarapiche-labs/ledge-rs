@@ -47,7 +47,11 @@ If two `commit` calls on one branch overlap, the later one can publish the earli
 
 Garbage collection (`ledge gc`, `Repository.gc`) deletes data that no branch or tag can reach, once it's older than the grace period (24 h by default). **A deleted branch, or any commit no longer on a branch, stays recoverable by its commit ID as long as GC hasn't deleted any of its data. Once GC deletes any of it, the commit is retired and gone completely** ([design 0016](design/0016-collected-commits.md)). Creating a branch or tag from it, resetting to it, merging it or reverting it fails with [`commit-collected`](errors.md#commit-collected) (HTTP 410), and so does reading its files. There are no half-built branches.
 
-**The limit:** the grace period counts from when data was *uploaded*, not from when a branch was *deleted*. A branch deleted today whose files are older than the grace period can be retired by the next GC run. Recover deleted branches before GC runs, or run GC less often. A recovery window for deleted branches is planned ([#279](https://github.com/guarapiche-labs/ledge-rs/issues/279)).
+**The recovery window:** a deleted branch or tag, and the commit that `reset --hard` moves away from, stay recoverable for **at least 7 days** (`ledge branch --recovery-window DAYS`), whatever the age of their data ([design 0024](design/0024-recovery-window.md)). `ledge branch --deleted` lists them, and `ledge branch --restore NAME` brings a branch back. Uncommitted changes of a deleted branch are not kept.
+
+**The limits:**
+- Other commits that nothing reaches have only the grace period, which counts from when data was *uploaded*. An example is a commit made while its branch was being deleted.
+- Garbage collection by a ledge version without the recovery window ignores it. If anything runs `ledge gc` directly on the storage, upgrade it along with the server.
 
 ### A busy branch has a throughput limit
 

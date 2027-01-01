@@ -549,6 +549,12 @@
           "type": "string",
           "pattern": "^[0-9]+(ms|s|m|h|d)$"
         },
+        "recoveryWindowDays": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3650,
+          "description": "Days a deleted branch or tag stays recoverable, in new repositories"
+        },
         "repositories": {
           "type": "array",
           "items": {

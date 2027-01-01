@@ -14,6 +14,7 @@ import datetime as dt
 from typing import Any, Literal, TypeVar
 
 ChangeKind = Literal["added", "removed", "changed"]
+DeletedKind = Literal["delete", "delete-tag", "reset-hard"]
 SignatureProblemKind = Literal["signature-invalid", "commit-unsigned"]
 
 _R = TypeVar("_R", bound="_Record")
@@ -198,6 +199,64 @@ class CommitInfo(_Record):
 
     def __repr__(self) -> str:
         return f"CommitInfo(id={self.id!r}, message={self.message!r}, committer={self.committer!r})"
+
+
+class DeletedBranch(_Record):
+    """A commit left behind, as returned by `deleted_branches`: by a deleted branch
+    (`kind` is `"delete"`), a deleted tag (`"delete-tag"`) or a hard reset
+    (`"reset-hard"`). `name` is the branch or tag.
+
+    It is kept at least until `expires_at`. Both times are UTC-aware `datetime`s
+    (with `time_ms` and `expires_ms` kept as Unix milliseconds in the underlying
+    dict); `author` is set only when it differs from `committer`.
+    """
+
+    __slots__ = ()
+
+    @property
+    def id(self) -> str:
+        return self["id"]
+
+    @property
+    def kind(self) -> DeletedKind:
+        return self["kind"]
+
+    @property
+    def name(self) -> str:
+        return self["name"]
+
+    @property
+    def commit(self) -> str:
+        return self["commit"]
+
+    @property
+    def time_ms(self) -> int:
+        return self["time_ms"]
+
+    @property
+    def deleted_at(self) -> dt.datetime:
+        """When the commit was left behind, as a UTC-aware `datetime`."""
+        return _utc_from_millis(self["time_ms"])
+
+    @property
+    def expires_ms(self) -> int:
+        return self["expires_ms"]
+
+    @property
+    def expires_at(self) -> dt.datetime:
+        """When `gc` may start deleting its data, as a UTC-aware `datetime`."""
+        return _utc_from_millis(self["expires_ms"])
+
+    @property
+    def committer(self) -> str:
+        return self["committer"]
+
+    @property
+    def author(self) -> str | None:
+        return self["author"]
+
+    def __repr__(self) -> str:
+        return f"DeletedBranch(kind={self.kind!r}, name={self.name!r}, commit={self.commit!r})"
 
 
 class GcReport(_Record):

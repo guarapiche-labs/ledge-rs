@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::recovery::TombstoneKind;
 use super::{
     FORMAT, MAX_ATTEMPTS, MERGE_ATTEMPTS, MergeStrategy, Repository, ResetScope, backoff,
     new_token, now_ms, staging_key, validate_path,
@@ -110,15 +111,24 @@ impl Repository {
     }
 
     /// Point `branch` at the commit `to` resolves to and discard its
-    /// uncommitted changes (git `reset --hard`). Returns that commit.
+    /// uncommitted changes (git `reset --hard`). Returns that commit. The
+    /// commit it moves away from stays recoverable for the recovery window
+    /// (design 0024).
     pub async fn reset_hard(&self, branch: &str, to: &str) -> Result<CommitId> {
         self.ensure_unprotected(branch).await?;
         let (target, named) = self.resolve_named(to).await?;
         if !named {
             self.ensure_not_retired(target).await?;
         }
+        let mut retained = None;
         for _ in 0..MAX_ATTEMPTS {
             let (s, v) = self.branch(branch).await?;
+            if s.commit != target && retained != Some(s.commit) {
+                // Before the branch moves away from it (design 0024).
+                self.retain(TombstoneKind::ResetHard, branch, s.commit)
+                    .await?;
+                retained = Some(s.commit);
+            }
             let next = BranchState {
                 commit: target,
                 staging: new_token(),

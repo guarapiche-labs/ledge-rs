@@ -310,6 +310,33 @@ async fn compare_is_paginated() {
 }
 
 #[tokio::test]
+async fn settings_change_together_or_not_at_all() {
+    let s = Server::start().await;
+    s.post("/api/v1/repos", json!({"name": "repo"})).await;
+    let put = |body: Value| {
+        s.json(
+            reqwest::Method::PUT,
+            "/api/v1/repos/repo/settings",
+            Some(body),
+        )
+    };
+    let initial = json!({"protected_branches": ["main"], "recovery_window_days": 7});
+    for bad in [
+        json!({}),
+        json!({"recovery_window_days": 3651}),
+        json!({"recovery_window_days": -1}),
+        json!({"recovery_window_days": 1, "protected_branches": ["a b"]}),
+        json!({"recovery_window_days": 3651, "protected_branches": []}),
+    ] {
+        let (st, p) = put(bad.clone()).await;
+        assert!(st.is_client_error(), "{bad}: {st} {p}");
+        assert_eq!(s.get("/api/v1/repos/repo/settings").await.1, initial);
+    }
+    let both = json!({"protected_branches": [], "recovery_window_days": 0});
+    assert_eq!(put(both.clone()).await, (StatusCode::OK, both));
+}
+
+#[tokio::test]
 async fn errors_are_problem_json() {
     let s = Server::start().await;
     s.post("/api/v1/repos", json!({"name": "repo"})).await;

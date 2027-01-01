@@ -3,9 +3,10 @@
 //! ref expressions (`main~2`, tags, commit ids and prefixes) to commits,
 //! refusing retired commits (design 0016).
 
+use super::recovery::TombstoneKind;
 use super::{
-    MIN_PREFIX, Repository, Resolved, branch_key, from_json, new_token, parse_ref_expr,
-    retired_key, tag_key, to_json, validate_name,
+    MAX_ATTEMPTS, MIN_PREFIX, Repository, Resolved, branch_key, from_json, new_token,
+    parse_ref_expr, retired_key, tag_key, to_json, validate_name,
 };
 use crate::error::{Error, Result};
 use crate::id::CommitId;
@@ -106,13 +107,31 @@ impl Repository {
         Ok(self.cas_branch(name, &back, &version).await?.is_some())
     }
 
-    /// Delete a branch. Its uncommitted changes are discarded.
+    /// Delete a branch. Its uncommitted changes are discarded. Its last
+    /// commit stays recoverable for the recovery window
+    /// ([`Repository::deleted_branches`], design 0024).
     pub async fn delete_branch(&self, name: &str) -> Result<()> {
         self.ensure_unprotected(name).await?;
         if name == self.inner.config.default_branch {
             return Err(Error::invalid("branch to delete (default branch)", name));
         }
-        let (state, _) = self.branch(name).await?;
+        // The tombstone is stored before the ref goes (design 0024). If the
+        // branch moved while it was written, its new head needs one too.
+        let mut state = self.branch(name).await?.0;
+        let mut attempts = 0;
+        loop {
+            self.retain(TombstoneKind::Delete, name, state.commit)
+                .await?;
+            let now = self.branch(name).await?.0;
+            if now.commit == state.commit {
+                break;
+            }
+            state = now;
+            attempts += 1;
+            if attempts == MAX_ATTEMPTS {
+                return Err(Error::ConcurrentUpdate(name.into()));
+            }
+        }
         self.inner.store.delete(&branch_key(name)).await?;
         self.emit(
             format!("branch:{name}"),
@@ -139,7 +158,8 @@ impl Repository {
         Ok(names)
     }
 
-    /// Delete a tag.
+    /// Delete a tag. Its commit stays recoverable for the recovery window
+    /// (design 0024).
     pub async fn delete_tag(&self, name: &str) -> Result<()> {
         validate_name("tag name", name)?;
         let key = tag_key(name);
@@ -147,6 +167,10 @@ impl Repository {
             return Err(Error::NotFound(format!("tag {name}")));
         };
         let before = from_json::<TagState>(&bytes, &key).ok().map(|t| t.commit);
+        if let Some(commit) = before {
+            // Before the ref goes (design 0024).
+            self.retain(TombstoneKind::DeleteTag, name, commit).await?;
+        }
         self.inner.store.delete(&key).await?;
         self.emit(format!("tag:{name}"), "delete", before, None, None);
         Ok(())

@@ -1,5 +1,5 @@
 //! Repositories: create, list, inspect and delete, and their settings (branch
-//! protection).
+//! protection, the recovery window).
 
 use super::{
     ApiError, ApiResult, AppState, Arc, Deserialize, Extension, Json, Path, Principal, Repository,
@@ -123,7 +123,18 @@ pub(crate) async fn delete_repo(
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Settings {
-    protected_branches: Vec<String>,
+    /// Protected-branch patterns. Left out: unchanged.
+    protected_branches: Option<Vec<String>>,
+    /// Days a deleted branch or tag stays recoverable (0: not at all; at most
+    /// 3650). Left out: unchanged.
+    recovery_window_days: Option<u32>,
+}
+
+async fn settings_json(r: &Repository) -> ApiResult<Value> {
+    Ok(json!({
+        "protected_branches": r.protected_branches().await?,
+        "recovery_window_days": r.recovery_window().await?,
+    }))
 }
 
 #[utoipa::path(
@@ -142,9 +153,7 @@ pub(crate) async fn get_settings(
 ) -> ApiResult<Json<Value>> {
     need(&s, &p, &repo, Role::Reader).await?;
     let r = s.catalog.get(&repo).await?;
-    Ok(Json(
-        json!({"protected_branches": r.protected_branches().await?}),
-    ))
+    Ok(Json(settings_json(&r).await?))
 }
 
 #[utoipa::path(
@@ -152,7 +161,7 @@ pub(crate) async fn get_settings(
     path = "/api/v1/repos/{repo}/settings",
     tag = "repositories",
     operation_id = "put_settings",
-    summary = "Replace repository settings (`admin`)",
+    summary = "Change repository settings (`admin`)",
     params(("repo" = String, Path, description = "Repository name")),
     request_body = Settings,
     responses((status = 200, description = "The new settings", body = crate::openapi::Settings))
@@ -165,11 +174,17 @@ pub(crate) async fn put_settings(
 ) -> ApiResult<Response> {
     need(&s, &p, &repo, Role::Admin).await?;
     let r = s.catalog.get(&repo).await?;
-    r.set_protected_branches(b.protected_branches).await?;
-    let protected = r.protected_branches().await?;
+    if b.protected_branches.is_none() && b.recovery_window_days.is_none() {
+        return Err(ApiError::invalid(
+            "settings: give protected_branches, recovery_window_days or both",
+        ));
+    }
+    r.change_settings(b.protected_branches, b.recovery_window_days)
+        .await?;
+    let settings = settings_json(&r).await?;
     Ok(crate::audit::with_admin_notice(
-        Json(json!({"protected_branches": protected})),
+        Json(settings.clone()),
         repo,
-        Some(json!({"protected_branches": protected})),
+        Some(settings),
     ))
 }

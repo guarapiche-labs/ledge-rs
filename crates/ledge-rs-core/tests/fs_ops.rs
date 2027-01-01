@@ -406,6 +406,7 @@ async fn gc_keeps_copied_data() {
 #[tokio::test]
 async fn copy_from_collected_commit_fails() {
     let r = repo_with(TreeConfig::default()).await;
+    r.set_recovery_window(0).await.unwrap(); // gc may collect at once
     r.create_branch("tmp", "main").await.unwrap();
     r.put("tmp", "f", b("gone")).await.unwrap();
     let orphan = r.commit("tmp", "f", BTreeMap::new()).await.unwrap();

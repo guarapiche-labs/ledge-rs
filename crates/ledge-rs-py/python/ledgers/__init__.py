@@ -23,6 +23,7 @@ from ledgers._ledgers import (
 from ledgers._records import (
     Change,
     CommitInfo,
+    DeletedBranch,
     FsckProblem,
     FsckReport,
     GcReport,
@@ -41,6 +42,7 @@ __all__ = [
     "CommitInfo",
     "ConcurrentUpdateError",
     "ConflictError",
+    "DeletedBranch",
     "DirtyBranchError",
     "FsckProblem",
     "FsckReport",

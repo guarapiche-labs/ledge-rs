@@ -26,7 +26,7 @@ helm install ledge "$here/../helm/ledge" --wait --timeout 5m \
   --set storage=s3://ledge/ledge \
   --set s3.endpoint=http://rustfs:9000 --set s3.allowHttp=true --set s3.existingSecret=s3-creds \
   --set auth.bootstrapAdmin.existingSecret=ledge-admin \
-  --set gc.enabled=true --set 'gc.repositories={e2e}' --set gc.grace=0s \
+  --set gc.enabled=true --set 'gc.repositories={e2e}' --set gc.grace=0s --set gc.recoveryWindowDays=0 \
   --set fsck.enabled=true --set 'fsck.repositories={e2e}' --set fsck.sample=1 \
   --set signing.existingSecret=ledge-signing \
   --set 'auth.oidc.issuers={https://kubernetes.default.svc.cluster.local}' \

@@ -238,6 +238,10 @@ gc:
   schedule: "17 3 * * *"
   grace: 24h
   repositories: []
+  # Days a deleted branch or tag stays recoverable, whatever `grace` says, for
+  # repositories created from now on (design 0024). 0: not at all. Existing
+  # ones: `ledge branch --recovery-window DAYS`. Applies without the CronJob.
+  recoveryWindowDays: 7
 
 # Integrity-check CronJob (design 0007): one container per repository, run
 # as the bootstrap admin through the server, which exports

@@ -1,6 +1,6 @@
 # A recovery window for deleted branches and tags
 
-- **Status:** Accepted (PR #378). Not implemented yet
+- **Status:** Implemented (#279). See [As built](#as-built) for the details that differ from the text
 - **Date:** 2026-12-25
 - **Crates:** `ledge-rs-core` (`delete_branch`, `reset_hard`, GC, a listing); `ledge-rs-server` (routes, the setting); `ledge-rs-client`, `ledge-rs-cli`, `ledge-rs-py` (the listing and restore); `deploy/helm/ledge` (the setting)
 - **Issue:** [#279](https://github.com/guarapiche-labs/ledge-rs/issues/279); follows [design 0016](0016-collected-commits.md), decision 1
@@ -94,6 +94,14 @@ A GC run by an older version ignores tombstones and may retire their commits and
 - **Purge** ends retention: delete, purge, GC, then the data is gone and the commit is retired.
 - **Listing:** newest first, with both kinds, and with expired tombstones gone after GC.
 - **Conformance:** list and purge on both backends; RBAC rows for the new routes (`tests/access.rs`).
+
+## As built
+
+- **Changing the window needs `admin`,** not `maintainer` (Gian, 2026-12-26, #279): it is part of the existing `PUT /repos/{repo}/settings`, which needs `admin`. Both fields of that request are now optional, and both change in one compare-and-swap. The CLI sets it with `ledge branch --recovery-window DAYS`. At most 3650 days.
+- **`delete_branch` reads the branch again after its tombstone.** If the branch moved meanwhile, its new head gets a tombstone too, before the ref is deleted. A commit that lands between that second read and the delete is still missed: object stores have no conditional delete that every backend supports.
+- **An older ledge that rewrites `repo.json`** (changing protected branches) drops `recovery_window_days`, and the window is 7 again.
+- **A damaged tombstone** is skipped by GC and reported by `fsck`. GC doesn't count it in its report: `GcReport` would need a new public field, and `fsck` has its own alert.
+- **`expires_ms` is compared with the time at which the GC run started,** once per run, so every snapshot of a run agrees on which tombstones count.
 
 ## Alternatives considered
 

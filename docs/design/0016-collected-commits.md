@@ -88,7 +88,7 @@ A new error, **`commit-collected`**: "the commit was garbage-collected: some of 
 
 ## Decisions (Gian, 2026-12-23)
 
-1. **A recovery window for deleted branches: yes, as a v0.2 follow-up ([#279](https://github.com/guarapiche-labs/ledge-rs/issues/279)), not part of this fix.** The grace period protects recent *uploads*, not recently *deleted branches*: a branch deleted a minute ago whose data is a week old can be retired by the next GC run. `delete_branch` (and `reset_hard`) will leave a tombstone (`_ledge/gc/retained/…`, with an expiry) that GC treats as a root until it expires.
+1. **A recovery window for deleted branches: yes, as a v0.2 follow-up ([#279](https://github.com/guarapiche-labs/ledge-rs/issues/279)), not part of this fix.** The grace period protects recent *uploads*, not recently *deleted branches*: a branch deleted a minute ago whose data is a week old can be retired by the next GC run. `delete_branch` (and `reset_hard`) will leave a tombstone (`_ledge/gc/retained/…`, with an expiry) that GC treats as a root until it expires. Implemented: [design 0024](0024-recovery-window.md).
 2. **Retired commits are not marked in `log` or the UI.** History from a branch only shows reachable commits, so it would rarely matter.
 
 ## Alternatives considered

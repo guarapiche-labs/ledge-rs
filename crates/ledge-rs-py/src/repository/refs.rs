@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use pyo3::prelude::*;
 
 use super::Repository;
-use crate::block;
+use crate::{block, records};
 
 #[pymethods]
 impl Repository {
@@ -17,6 +17,34 @@ impl Repository {
     /// Replace the protected-branch patterns (`*` and `?` globs).
     fn set_protected_branches(&self, py: Python<'_>, patterns: Vec<String>) -> PyResult<()> {
         block(py, self.inner.set_protected_branches(patterns))
+    }
+
+    /// Days a deleted branch or tag, or a head left by a hard reset, stays
+    /// recoverable. 0: not at all.
+    fn recovery_window(&self, py: Python<'_>) -> PyResult<u32> {
+        block(py, self.inner.recovery_window())
+    }
+
+    /// Change how many days branches deleted from now on stay recoverable
+    /// (0: not at all, at most 3650).
+    fn set_recovery_window(&self, py: Python<'_>, days: u32) -> PyResult<()> {
+        block(py, self.inner.set_recovery_window(days))
+    }
+
+    /// What can still be recovered, newest first: deleted branches and tags,
+    /// and heads left by a hard reset, each a `DeletedBranch`. Bring one back
+    /// with `create_branch(name, commit)`.
+    fn deleted_branches<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyAny>>> {
+        block(py, self.inner.deleted_branches())?
+            .into_iter()
+            .map(|t| records::deleted_branch(py, t))
+            .collect()
+    }
+
+    /// Stop keeping a deleted branch (its `id` in `deleted_branches`) before
+    /// its window ends, so the next `gc` may delete its data.
+    fn purge_deleted(&self, py: Python<'_>, id: &str) -> PyResult<()> {
+        block(py, self.inner.purge_deleted(id))
     }
 
     /// Branch names, sorted.

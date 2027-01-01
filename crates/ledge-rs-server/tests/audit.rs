@@ -103,6 +103,30 @@ async fn api_requests_and_ref_moves_are_audited() {
     assert_eq!(got.text().await.unwrap(), "a\n");
     http.get(format!("{base}/healthz")).send().await.unwrap();
 
+    // delete the branch, then purge it (design 0024)
+    let api = format!("{base}/api/v1/repos/lake");
+    let ok = |r: reqwest::Response| r.error_for_status().unwrap();
+    ok(http
+        .delete(format!("{api}/branches/run"))
+        .send()
+        .await
+        .unwrap());
+    let deleted: Value = ok(http
+        .get(format!("{api}/deleted-branches"))
+        .send()
+        .await
+        .unwrap())
+    .json()
+    .await
+    .unwrap();
+    let id = deleted[0]["id"].as_str().unwrap();
+    ok(http
+        .delete(format!("{api}/deleted-branches/{id}"))
+        .header("x-request-id", "rid-purge")
+        .send()
+        .await
+        .unwrap());
+
     let events = buf.events();
     for e in &events {
         assert_eq!(e["v"], 1);
@@ -136,6 +160,14 @@ async fn api_requests_and_ref_moves_are_audited() {
             .any(|e| e["op"] == "create" && e["ref"] == "branch:run")
     );
 
+    let purge = refs
+        .iter()
+        .find(|e| e["op"] == "purge")
+        .expect("purge event");
+    assert_eq!(purge["ref"], "branch:run");
+    assert_eq!(purge["before"], commit["after"]);
+    assert_eq!(purge["context"]["request_id"], "rid-purge");
+
     // every request, reads included, with route template and principal; no probes
     let requests = of("request");
     let read = requests
@@ -154,7 +186,7 @@ async fn api_requests_and_ref_moves_are_audited() {
     assert_eq!(read["status"], 200);
     assert_eq!(read["principal"]["name"], "anonymous");
     assert!(requests.iter().all(|e| e["path"] != "/healthz"));
-    assert_eq!(requests.len(), 6);
+    assert_eq!(requests.len(), 9);
 
     // admin changes
     let admin: Vec<_> = of("admin")

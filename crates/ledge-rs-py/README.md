@@ -125,6 +125,7 @@ repo = ledgers.Repository.connect(
 - `log(ref, path="customers.csv")` lists the commits that changed one file; `stat`, `list(ref, prefix, recursive=False, detail=True)`, `copy`, `move` and `delete(..., recursive=True)` work on files and directories without copying bytes.
 - `get(ref, path, start, end)` reads a byte range; `reset`, `reset_hard` and `revert` undo work like their git namesakes.
 - `fsck()` checks integrity; `verify_signatures()` checks signed commits; `gc(dry_run=False)` removes unreferenced data.
+- `deleted_branches()` lists what can still be recovered: deleted branches and tags stay for 7 days (`set_recovery_window(days)`). Bring one back with `create_branch(name, commit)`.
 
 ## pandas, Polars, PyArrow, DuckDB: `ledge://`
 

@@ -386,6 +386,7 @@ fn gc_is_a_dry_run_unless_asked() {
     r.ok(&["branch", "tmp"]);
     r.put("tmp", "junk", "x");
     r.ok(&["commit", "tmp", "-m", "junk"]);
+    r.ok(&["branch", "--recovery-window", "0"]); // gc may collect it at once
     r.ok(&["branch", "-d", "tmp"]);
     let dry: serde_json::Value =
         serde_json::from_str(&r.ok(&["--json", "gc", "--grace", "0s"])).unwrap();

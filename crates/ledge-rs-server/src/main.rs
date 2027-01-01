@@ -132,6 +132,11 @@ struct Args {
     /// Changed paths per batch; a larger merge is published alone.
     #[arg(long, env = "LEDGE_MERGE_BATCH_MAX_PATHS", default_value_t = 100_000)]
     merge_batch_max_paths: usize,
+    /// Days a deleted branch or tag stays recoverable, for repositories
+    /// created from now on (design 0024; 0: not at all). Existing ones keep
+    /// theirs: change it with `ledge branch --recovery-window`.
+    #[arg(long, env = "LEDGE_RECOVERY_WINDOW_DAYS", default_value_t = 7, value_parser = clap::value_parser!(u32).range(0..=3650))]
+    recovery_window_days: u32,
     /// DNS name of all replicas (a headless Service): merges are routed to
     /// the replica that owns their branch (design 0019). Needs `--pod-ip`.
     #[arg(long, env = "LEDGE_PEERS")]
@@ -454,6 +459,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .with_signing(signer, trusted)
             .with_cache(ledge_rs_core::Cache::new(args.cache_mib << 20))
             .with_observer(observer, args.audit_max_paths)
+            .with_recovery_window(args.recovery_window_days)
             .with_merge_queue(
                 merge_queue_options(&args)?,
                 Some(Arc::new(observability::QueueMetrics::default())),

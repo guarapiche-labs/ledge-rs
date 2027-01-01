@@ -55,6 +55,51 @@ fn protection_patterns_are_listed_added_once_and_removed() {
 }
 
 #[test]
+fn a_deleted_branch_is_listed_restored_and_purged() {
+    let r = Repo::new();
+    let make = |content: &str| {
+        r.put("run", "out.csv", content);
+        r.ok(&["commit", "run", "-m", content]);
+        r.ok(&["branch", "-d", "run"]);
+    };
+    r.ok(&["branch", "run"]);
+    make("first");
+    r.ok(&["branch", "run"]);
+    make("second");
+    let gc = r.ok(&["gc", "--grace", "0s", "--delete"]);
+    assert!(gc.contains("deleted 0 data objects"), "{gc}");
+
+    let list = r.ok(&["branch", "--deleted"]);
+    assert_eq!(list.lines().count(), 2, "{list}");
+    for line in list.lines() {
+        assert!(line.contains("  delete      "), "{line}");
+        assert!(line.ends_with("  run  kept 6d 23h more"), "{line}");
+    }
+    let json: serde_json::Value =
+        serde_json::from_str(&r.ok(&["--json", "branch", "--deleted"])).unwrap();
+    let id = json[0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        (&json[0]["kind"], &json[0]["name"]),
+        (&"delete".into(), &"run".into())
+    );
+
+    // The newest one comes back.
+    let restored = r.ok(&["branch", "--restore", "run"]);
+    assert!(
+        restored.starts_with("Restored branch run at "),
+        "{restored}"
+    );
+    assert_eq!(r.ok(&["cat", "run", "out.csv"]), "second");
+    let none = r.cmd(&["branch", "--restore", "nope"]).failure();
+    assert!(stderr(&none).contains("deleted branch nope"));
+
+    assert_eq!(r.ok(&["branch", "--purge", &id]), format!("Purged {id}\n"));
+    assert_eq!(r.ok(&["branch", "--deleted"]).lines().count(), 1);
+    r.cmd(&["branch", "--purge", &id]).failure();
+    r.cmd(&["branch", "--deleted", "run"]).failure();
+}
+
+#[test]
 fn fsck_and_gc_as_text() {
     let r = Repo::new();
     r.put("main", "a.csv", "1\n");
@@ -80,6 +125,7 @@ fn fsck_and_gc_as_text() {
     r.ok(&["branch", "tmp"]);
     r.put("tmp", "junk", "x");
     r.ok(&["commit", "tmp", "-m", "junk"]);
+    r.ok(&["branch", "--recovery-window", "0"]); // gc may collect it at once
     r.ok(&["branch", "-d", "tmp"]);
     let dry = r.ok(&["gc", "--grace", "0s"]);
     assert!(dry.contains("would delete 1 data objects"), "{dry}");

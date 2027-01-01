@@ -220,6 +220,27 @@ pub struct RepoInfo {
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     pub protected_branches: Vec<String>,
+    /// Days a deleted branch or tag, or a head left by a hard reset, stays
+    /// recoverable. 0: not at all.
+    pub recovery_window_days: u32,
+}
+
+/// A commit that a deleted branch, a deleted tag or a hard reset left behind.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeletedBranch {
+    pub id: String,
+    /// `delete`, `reset-hard` or `delete-tag`.
+    pub kind: String,
+    /// The branch, or the tag.
+    pub name: String,
+    /// Create a branch from it to bring it back.
+    pub commit: String,
+    pub time_ms: i64,
+    /// Kept at least until then.
+    pub expires_ms: i64,
+    pub committer: String,
+    pub author: Option<String>,
 }
 
 /// A branch or tag and the commit it points to.
@@ -292,7 +313,8 @@ pub struct Count {
 pub struct FsckProblem {
     /// `ref-corrupt`, `ref-dangling`, `commit-missing`, `commit-corrupt`,
     /// `commit-invalid`, `node-missing`, `node-corrupt`, `node-invalid`,
-    /// `staged-corrupt`, `data-missing`, `data-size` or `data-checksum`.
+    /// `staged-corrupt`, `data-missing`, `data-size`, `data-checksum`
+    /// or `tombstone-corrupt`.
     pub kind: String,
     /// Storage key of the damaged or missing object.
     pub key: String,
@@ -409,7 +431,7 @@ pub struct AuditLogPage {
         crate::api::bindings::list_access, crate::api::bindings::grant_access, crate::api::bindings::revoke_access,
         crate::api::repos::list_repos, crate::api::repos::create_repo, crate::api::repos::get_repo, crate::api::repos::delete_repo,
         crate::api::repos::get_settings, crate::api::repos::put_settings,
-        crate::api::refs::list_branches, crate::api::refs::create_branch, crate::api::refs::get_branch, crate::api::refs::delete_branch,
+        crate::api::refs::list_branches, crate::api::refs::create_branch, crate::api::refs::get_branch, crate::api::refs::delete_branch, crate::api::refs::deleted_branches, crate::api::refs::purge_deleted,
         crate::api::objects::put_object, crate::api::objects::delete_object, crate::api::objects::delete_prefix,
         crate::api::objects::copy, crate::api::objects::move_paths, crate::api::history::status,
         crate::api::commits::commit, crate::api::commits::merge, crate::api::commits::reset, crate::api::commits::revert,

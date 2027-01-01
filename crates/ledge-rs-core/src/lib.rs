@@ -53,10 +53,10 @@ pub use model::{BranchState, Commit, RepoConfig};
 pub use range::ByteRange;
 pub use ref_store::RefStore;
 pub use repo::{
-    AheadBehind, CopyOptions, DataCheck, FsckOptions, FsckProblem, FsckReport, GcOptions, GcReport,
-    HistoryPage, Listing, MergeOptions, MergeQueueOptions, MergeStrategy, ObjectOptions, Page,
-    ProblemKind, QueueObserver, QueueRejection, RepoOptions, Repository, ResetScope,
-    SignatureProblem, SignatureReport,
+    AheadBehind, CopyOptions, DEFAULT_RECOVERY_WINDOW_DAYS, DataCheck, FsckOptions, FsckProblem,
+    FsckReport, GcOptions, GcReport, HistoryPage, Listing, MergeOptions, MergeQueueOptions,
+    MergeStrategy, ObjectOptions, Page, ProblemKind, QueueObserver, QueueRejection, RepoOptions,
+    Repository, ResetScope, SignatureProblem, SignatureReport, Tombstone, TombstoneKind,
 };
 pub use signing::{CommitSignature, PublicKey, SigningKey, TrustedKeys, Verification};
 pub use store::{Stats, Store};

@@ -33,6 +33,7 @@ The full guide is [docs/deploying.md](https://github.com/guarapiche-labs/ledge-r
 | `routing.enabled` | `true` | With several replicas, route each branch's merges to one replica (a headless `-peers` Service) |
 | `replicaCount`, `autoscaling.*`, `podDisruptionBudget.*` | 2, off, `minAvailable: 1` | Replicas are interchangeable |
 | `gc.*`, `fsck.*` | off | CronJobs for garbage collection and integrity checks |
+| `gc.recoveryWindowDays` | `7` | Days a deleted branch or tag stays recoverable, in new repositories (0: not at all) |
 | `monitoring.serviceMonitor`, `.prometheusRule`, `.dashboard` | off | Prometheus Operator resources and a Grafana dashboard |
 | `ingress.*` | off | Expose the API and the web UI (`/ui`) |
 

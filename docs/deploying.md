@@ -35,6 +35,7 @@ Until the first release, install from a checkout: `helm install ledge deploy/hel
 | `replicaCount`, `autoscaling.*`, `podDisruptionBudget.*` | 2, off, minAvailable 1 | |
 | `ingress.*` | off | Expose `/api/v1` |
 | `gc.enabled`, `gc.repositories`, `gc.schedule`, `gc.grace` | off | Nightly garbage collection per repository |
+| `gc.recoveryWindowDays` | 7 | Days a deleted branch or tag, or a head left by `reset --hard`, stays recoverable, for repositories created from now on. Existing ones: `ledge branch --recovery-window DAYS` ([undo a delete](backup-restore.md#a-branch-was-moved-or-deleted-by-mistake)) |
 | `fsck.enabled`, `fsck.repositories`, `fsck.schedule`, `fsck.sample` | off | Nightly integrity check per repository (below) |
 | `mergeQueue.*` | 256 merges and 1,000,000 paths waiting per branch, 30 s, batches of 32 merges or 100,000 paths | [Merge queue](#merge-throughput) limits |
 | `routing.enabled` | on (with more than one replica) | Route each branch's merges to one replica ([routing](#merge-throughput)) |
