@@ -18,6 +18,21 @@ def read(name: str) -> str:
     return (WORKFLOWS / name).read_text()
 
 
+def release_job(name: str) -> str:
+    """The text of one job in release.yml."""
+    text = read("release.yml").split(f"\n  {name}:\n", 1)[1]
+    return re.split(r"(?m)^  \S", text, maxsplit=1)[0]
+
+
+def job_if(name: str) -> str:
+    return re.search(r"(?m)^    if: (.*)$", release_job(name)).group(1)
+
+
+def job_needs(name: str) -> set[str]:
+    listed = re.search(r"(?m)^    needs: \[(.*)\]$", release_job(name)).group(1)
+    return {n.strip() for n in listed.split(",")}
+
+
 class ReleaseTriggers(unittest.TestCase):
     def test_release_please_dispatches_the_publishing_workflows(self):
         wf = read("release-please.yml")
@@ -30,16 +45,29 @@ class ReleaseTriggers(unittest.TestCase):
             self.assertIn("workflow_dispatch", read(target), f"{target} must accept dispatches")
 
     def test_publishing_depends_on_the_ref_not_the_event(self):
-        release = read("release.yml")
-        publish = re.search(r"(?m)^  PUBLISH: (.*)$", release).group(1)
-        self.assertIn("github.ref_type == 'tag'", publish)
-        self.assertNotIn("event_name", publish)
-        pypi = release.split("\n  pypi:", 1)[1].split("\n  ", 1)[0]
-        self.assertNotIn("event_name == 'push'", pypi)
+        for name in ("crates", "pypi"):
+            condition = job_if(name)
+            self.assertIn("github.ref_type == 'tag'", condition, name)
+            self.assertIn("startsWith(github.ref_name, 'v')", condition, name)
+            self.assertNotIn("event_name", condition, name)
         k8s = read("k8s.yml")
         job = k8s.split("\n  publish:", 1)[1].split("\n    needs:", 1)[0]
         self.assertIn("workflow_dispatch", job)
         self.assertIn("refs/tags/v", job)
+
+    def test_nothing_is_published_before_everything_is_built(self):
+        # 0.1.4 was tagged, and then one crate didn't compile.
+        self.assertEqual(job_needs("crates"), {"package", "wheels", "sdist"})
+        self.assertEqual(job_needs("pypi"), {"crates"})
+
+    def test_the_release_pr_builds_everything_and_can_publish_nothing(self):
+        for name in ("package", "wheels", "sdist", "ready"):
+            self.assertIn("startsWith(github.head_ref, 'release-please--')", job_if(name), name)
+            self.assertNotIn("id-token", release_job(name), name)
+        # Without `always()`, a failed build would skip this job, and a
+        # skipped check counts as passed.
+        self.assertIn("always()", job_if("ready"))
+        self.assertEqual(job_needs("ready"), job_needs("crates"))
 
 
 if __name__ == "__main__":
