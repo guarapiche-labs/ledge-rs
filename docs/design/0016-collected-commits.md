@@ -1,6 +1,6 @@
 # Collected commits: no branch from a commit whose data GC deleted
 
-- **Status:** Implemented (#262)
+- **Status:** Implemented (#262, updated for #385)
 - **Date:** 2026-12-23
 - **Crates:** `ledge-rs-core` (GC, ref writes, errors); `ledge-rs-server`, `ledge-rs-client`, `ledge-rs-py`, `ledge-rs-cli` (the new error)
 
@@ -16,25 +16,45 @@ This blocks v0.1.0.
 
 ### Retired commits
 
-A commit whose data GC has started deleting is **retired**. Retirement is permanent and recorded as an empty marker object:
+A commit whose data GC has started deleting is **retired**. Each commit has at most one marker object, which is **never deleted**:
 
 ```
-_ledge/gc/retired/<xx>/<commit-id>      (written with put-if-absent; never deleted)
+_ledge/gc/retired/<xx>/<commit-id>
 ```
 
-- **Placement:** under `_ledge/gc/`, the operational prefix that ADR 0010 lets minor releases change without a format bump. One object per commit means checking is one `HEAD`, retiring never contends, and the set never needs rewriting. The two-hex-character shard mirrors `_ledge/commits/`.
-- **Scope:** only **unreachable** commits are ever retired. A commit reachable from a branch or tag keeps all its data, so it is never a candidate.
+Since #385, a marker moves through a small compare-and-swap state machine so a commit spared by a racing branch revival isn't left permanently unusable, while overlapping GC runs stay safe:
+
+| State | Stored body | `is_retired` | Meaning |
+| --- | --- | --- | --- |
+| **Absent** | (no object) | `false` | Never claimed by GC. |
+| **Claiming** | `{"state":"claiming","run":"<ulid>"}` | `true` | A GC run claimed this commit before re-reading refs. |
+| **Released** | `{"state":"released"}` | `false` | The claiming run's re-read saw a ref keeping all of the commit's data alive, so it released the claim. A later GC may re-claim it (`Released → Claiming`). |
+| **Retired** | empty (0 bytes; `{"state":"retired"}` also accepted on read) | `true` | Terminal state: the commit is permanently retired before any of its data is deleted. |
+
+- **Placement:** under `_ledge/gc/`, the operational prefix that ADR 0010 lets minor releases change without a format bump. One object per commit means checking is one `GET` (same single request as `HEAD` on 404), claiming rarely contends, and the set never needs rewriting. The two-hex-character shard mirrors `_ledge/commits/`.
+- **Why empty bytes for `Retired`:** it stays identical to pre-#385 markers and lets GC Step 1 skip already-retired commits from `list_meta` (`size == 0`) with zero `GET` requests.
+- **Scope:** only **unreachable** commits are ever claimed. A commit reachable from a branch or tag keeps all its data, so it is never a candidate.
 
 ### GC: retire exactly the commits that lose data
 
 A run keeps its current structure (list candidates, mark from the refs, re-mark while the refs move, delete). Steps 3–5 are new.
 
-1. **List** the data objects and staging tokens (as today), and the commits (`_ledge/commits/`, which is new).
+1. **List** the data objects and staging tokens (as today), the commits (`_ledge/commits/`, which is new), and `_ledge/gc/retired/` via `list_meta`, treating only 0-byte markers (`Retired`) as already retired.
 2. **Mark** everything live from the refs, re-marking until a snapshot of the refs is stable (as today). Compute **doomed**: the unreferenced data objects older than the grace period (as today).
 3. **Find the commits that lose data.** For each listed commit that is neither reachable nor already retired, read its tree's leaves, **skipping leaves already marked live** (they only hold live addresses). If any entry's address is in *doomed*, that commit is **condemned**.
    - Data addresses are unique per upload and never deduplicated (design 0001). Only a metadata-only copy re-references an old address, and it validates after writing (design 0006). So the condemned set is exactly the set of commits that would lose data.
-4. **Retire** every condemned commit: write its marker (put-if-absent) **before deleting anything**.
-5. **Re-read the refs.** If they changed, re-mark from the new refs (marks only grow), and drop from *doomed* any address that became live. A ref pointing at a condemned commit means a writer raced with this run. Its data then stays (it's live again), and that writer's re-check (below) undoes its ref. The marker stays: retirement is permanent, and the writer's operation fails.
+4. **Claim** every condemned commit **before deleting anything** (recording the returned version token for each claim this run owns):
+   - Try `put_if_absent_version` with `Claiming { run }`.
+   - If a marker already exists, `GET` and decode it:
+     - `Retired` → already permanent (`Permanent`).
+     - `Released` → compare-and-swap `Released → Claiming { run }`.
+     - `Claiming { .. }` → another GC run overlaps on this commit; **escalate** it via compare-and-swap to permanent `Retired` (0 bytes).
+   - Retry on CAS conflicts.
+5. **Re-read the refs.** If they changed, re-mark from the new refs (marks only grow), drop from *doomed* any address that became live, and re-check which condemned commits still lose data in *doomed*.
+   - **Finalize or release** each owned claim via compare-and-swap (never deleting the marker):
+     - If the commit still loses data: CAS `Claiming { run } → Retired` (0 bytes). (A CAS conflict means another run already escalated it to `Retired`.)
+     - If all of the commit's data was spared: CAS `Claiming { run } → Released`. (A CAS conflict means another run escalated it to `Retired`, so it stays retired.)
+     - `Permanent` markers stay `Retired` and are counted in `commits_retired`.
 6. **Delete** the remaining doomed objects (as today).
 
 A dry run computes and reports the condemned commits without writing markers.
@@ -54,11 +74,17 @@ Every operation that points a ref at a commit that a caller named (rather than o
 
    The audit event is emitted only after the re-check passes, so a backed-out operation leaves no audit entry.
 
-**Why it's safe.** GC writes the marker (step 4) *before* re-reading the refs (step 5), and deletes only after that (step 6). A writer writes its ref (step 2) *before* re-checking the marker (step 3). For any interleaving, either GC's re-read sees the ref, and the data is kept (and the writer may still back out because of the marker, which is safe), or the writer's re-check sees the marker and backs out. A ref can therefore never stay on a commit whose data was deleted.
+**Why it's safe (including overlapping GC runs).** GC claims or escalates the marker (step 4) *before* re-reading the refs (step 5), and deletes only after that (step 6). A writer writes its ref (step 2) *before* re-checking the marker (step 3).
+- *Single GC run:* either GC's re-read misses the ref (so the marker is finalized to `Retired` and the writer's re-check backs out), or GC's re-read sees the ref (so the data is kept and the claim transitions to `Released`; if the writer already saw `Claiming`, it safely backs out, leaving the commit recoverable; if it sees `Released`, it succeeds with all data intact).
+- *Overlapping GC runs A and B:* markers are never deleted, so A cannot let a writer slip past B via a missing marker. If B sees `Claiming(A)` at version `v1`, B escalates it via CAS `v1 → Retired`:
+  - If B's escalation wins, A's CAS to `Released` fails, the marker stays `Retired`, and any racing writer backs out.
+  - If A released `v1 → Released` (`v2`) before B's escalation executed, B's CAS on `v1` fails and B retries step 4 (`Released → Claiming(B)`) **before** B's step 5 ref re-read. Since A only released after seeing a ref keeping the commit's data alive, B's subsequent step 5 sees that ref too and spares the data.
+
+**Conservative fallbacks (safe, no data loss).** Two edge cases can leave a commit whose data survived marked unusable: (a) if an overlapping GC run escalates `Claiming` to `Retired` after a racing writer already revived the branch, the commit stays permanently `Retired` while its data remains intact; and (b) a hard process crash after writing `Claiming` leaves that marker in place until a later GC run condemns and finalizes it. For transient errors before step 6 (a failed claim, snapshot, or rescan), GC makes a best-effort pass releasing any `Claiming` markers it owns back to `Released` before returning the error.
 
 **The one narrow window.** If another writer moves the same branch between our write and our re-check (milliseconds), the back-out's compare-and-swap fails, and the branch is left as the other writer made it. The operation still fails with the new error, and `ledge fsck` reports any `data-missing`. For this to happen, a whole GC delete phase must fall between resolving the commit and writing the ref, *and* another writer must move the same branch within milliseconds of that write.
 
-**Cost.** One `HEAD` after every such write, and one before when the commit came from an ID. `main~3` is an ancestor of a reachable commit, so it counts as named.
+**Cost.** One `GET` after every such write, and one before when the commit came from an ID (same single request as `HEAD` when absent). `main~3` is an ancestor of a reachable commit, so it counts as named.
 
 ### Reads at a retired commit
 
@@ -75,7 +101,7 @@ A new error, **`commit-collected`**: "the commit was garbage-collected: some of 
 ### Compatibility
 
 - **No format change.** Markers live under `_ledge/gc/` (ADR 0010, operational state). Commits, nodes and refs are unchanged.
-- **Mixed versions:** a GC run by a version without this change deletes data without retiring commits, which is today's behavior. Run GC only from upgraded versions (noted in the release notes). Older readers ignore the markers.
+- **Mixed versions:** a GC run by a version without this change deletes data without retiring commits, which is today's behavior. Run GC only from upgraded versions (noted in the release notes). Older readers ignore the markers. Older writers that only check marker existence treat `Claiming` and `Released` markers as retired (safely conservative).
 - **Recovery:** branches you deleted but can still recover by commit ID keep working exactly as long as the guarantee says.
 
 ### Tests
@@ -107,5 +133,6 @@ No lakeFS material is involved. Inputs:
 | Issue [#262](https://github.com/guarapiche-labs/ledge-rs/issues/262) and its reproduction test (from a distributed-systems review, 2026-12-22) | 2026-12-23 | The problem, options A, B and C |
 | Gian's direction on #262 | 2026-12-22 | The guarantee |
 | `crates/ledge-rs-core/src/repo/gc.rs`, design 0001 ("Garbage collection"), design 0006 (metadata-only copies), ADR 0010 | 2026-12-23 | GC's existing steps, unique data addresses, what `_ledge/gc/` may hold |
+| Issue [#385](https://github.com/guarapiche-labs/ledge-rs/issues/385) and its overlapping-GC review comment | 2026-12-31 | Claim/escalate/finalize/release marker state machine without deleting markers |
 
 - [x] I did not consult lakeFS source code (any version) for this design.
