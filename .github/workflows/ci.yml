@@ -41,7 +41,7 @@ jobs:
       # brand files (#71), release tools (#260), action pins (#285), the
       # coverage summary, and the check that the engines import only the
       # standard library. The engines themselves still run on plain python3.
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
         with:
           install_args: uv
           cache: false
@@ -84,7 +84,7 @@ jobs:
           if [ -n "$code" ]; then echo "code=true"; else echo "code=false"; fi >> "$GITHUB_OUTPUT"
           echo "non-docs changes:"; echo "${code:-  (none)}"
       # Tools and their versions come from mise.toml and mise.lock (#221).
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
         if: steps.changes.outputs.code == 'true'
         with:
           install_args: cargo-deny actionlint shellcheck
@@ -134,7 +134,7 @@ jobs:
           toolchain: stable
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
         with:
           install_args: uv
       # Object stores start in the background while fmt and clippy run.
@@ -210,7 +210,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: coverage
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
         with:
           install_args: uv aqua:taiki-e/cargo-llvm-cov
       # The workspace with all features, and the lean CLI build, whose code
