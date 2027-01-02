@@ -10,7 +10,7 @@ use ledge_rs_core::{Repo, RepoOptions, Repository, TreeConfig};
 use ledge_rs_tables::arrow::array::{Int64Array, RecordBatch, StringArray};
 use ledge_rs_tables::arrow::compute::concat_batches;
 use ledge_rs_tables::arrow::datatypes::{DataType, Field, Schema, SchemaRef};
-use ledge_rs_tables::stream::{BATCH_ROWS, TableStream, open};
+use ledge_rs_tables::stream::{BATCH_ROWS, TableStream, open, open_with_limit};
 use ledge_rs_tables::write::{WriteOptions, write_all};
 use ledge_rs_tables::{Error, Format};
 use object_store::memory::InMemory;
@@ -192,4 +192,121 @@ async fn a_last_line_without_newline_is_read() {
         .await
         .unwrap();
     assert_eq!(collect(t).await.num_rows(), 2);
+}
+
+#[tokio::test]
+async fn open_with_limit_parquet_skips_later_row_groups() {
+    let rows = 10_000;
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Int64, false),
+        Field::new("blob", DataType::Utf8, false),
+    ]));
+    let blob: String = "x".repeat(200);
+    let b = RecordBatch::try_new(
+        schema.clone(),
+        vec![
+            Arc::new(Int64Array::from_iter_values(0..rows)),
+            Arc::new(StringArray::from_iter_values(
+                (0..rows).map(|i| format!("{i}{blob}")),
+            )),
+        ],
+    )
+    .unwrap();
+    let opts = WriteOptions {
+        compression: ledge_rs_tables::write::Compression::None,
+        row_group_size: Some(1_000),
+        ..WriteOptions::default()
+    };
+    let (bytes, _) = write_all(Format::Parquet, &schema, std::slice::from_ref(&b), &opts).unwrap();
+    let size = bytes.len() as u64;
+    let store = ledge_rs_core::Store::new(Arc::new(InMemory::new()), "");
+    let r = Repository::create_on(
+        store.clone(),
+        "main",
+        TreeConfig::default(),
+        RepoOptions::default(),
+    )
+    .await
+    .unwrap();
+    r.set_protected_branches(vec![]).await.unwrap();
+    r.put("main", "t.parquet", Bytes::from(bytes))
+        .await
+        .unwrap();
+    let commit = r.commit("main", "t", BTreeMap::new()).await.unwrap();
+    let repo: Arc<dyn Repo> = Arc::new(r);
+
+    // limit = 0: schema only, zero row-group bytes read (only footer).
+    let before = store.stats().bytes_read;
+    let t0 = open_with_limit(
+        repo.clone(),
+        &commit.to_string(),
+        "t.parquet",
+        Format::Parquet,
+        None,
+        Some(0),
+    )
+    .await
+    .unwrap();
+    assert_eq!(t0.schema, schema);
+    let batches0: Vec<RecordBatch> = t0.batches.try_collect().await.unwrap();
+    assert_eq!(batches0, []);
+    let read0 = store.stats().bytes_read - before;
+    assert!(
+        read0 < size / 10,
+        "read {read0} of {size} bytes for limit=0"
+    );
+
+    // limit = 5: stops in the first row group.
+    let before = store.stats().bytes_read;
+    let t5 = open_with_limit(
+        repo.clone(),
+        &commit.to_string(),
+        "t.parquet",
+        Format::Parquet,
+        None,
+        Some(5),
+    )
+    .await
+    .unwrap();
+    assert_eq!(collect(t5).await, b.slice(0, 5));
+    let read5 = store.stats().bytes_read - before;
+    assert!(read5 < size / 4, "read {read5} of {size} bytes for limit=5");
+
+    // limit > row count: returns all rows.
+    let tall = open_with_limit(
+        repo,
+        &commit.to_string(),
+        "t.parquet",
+        Format::Parquet,
+        None,
+        Some(50_000),
+    )
+    .await
+    .unwrap();
+    assert_eq!(collect(tall).await.num_rows(), 10_000);
+}
+
+#[tokio::test]
+async fn open_with_limit_csv() {
+    let (schema, b) = table(100);
+    let (bytes, _) = write_all(
+        Format::Csv,
+        &schema,
+        std::slice::from_ref(&b),
+        &WriteOptions::default(),
+    )
+    .unwrap();
+    let (repo, commit) = repo_with("t.csv", bytes).await;
+
+    let t0 = open_with_limit(repo.clone(), &commit, "t.csv", Format::Csv, None, Some(0))
+        .await
+        .unwrap();
+    assert_eq!(t0.schema.fields().len(), 3);
+    let batches0: Vec<RecordBatch> = t0.batches.try_collect().await.unwrap();
+    assert_eq!(batches0, []);
+
+    let t2 = open_with_limit(repo, &commit, "t.csv", Format::Csv, None, Some(2))
+        .await
+        .unwrap();
+    assert_eq!(collect(t2).await, b.slice(0, 2));
 }

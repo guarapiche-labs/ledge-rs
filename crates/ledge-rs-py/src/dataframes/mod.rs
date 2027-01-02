@@ -30,7 +30,7 @@ pub(crate) mod encode;
 mod reader;
 
 pub(crate) use encode::TableError;
-pub(crate) use reader::{TableReader, read_table};
+pub(crate) use reader::{TableReader, read_parquet_tables, read_table};
 
 /// The Parquet footer's `created_by`: fixed, with no version, so upgrading
 /// ledge never turns unchanged data into a change (#300, decision 4).

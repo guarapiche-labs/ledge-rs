@@ -20,6 +20,8 @@ struct RecordConstructors {
     fsck_report: Py<PyAny>,
     signature_problem: Py<PyAny>,
     signature_report: Py<PyAny>,
+    located_file: Py<PyAny>,
+    locations: Py<PyAny>,
 }
 
 static RECORDS: PyOnceLock<RecordConstructors> = PyOnceLock::new();
@@ -40,6 +42,8 @@ fn constructors(py: Python<'_>) -> PyResult<&'static RecordConstructors> {
             fsck_report: get("FsckReport")?,
             signature_problem: get("SignatureProblem")?,
             signature_report: get("SignatureReport")?,
+            located_file: get("LocatedFile")?,
+            locations: get("Locations")?,
         })
     })
 }
@@ -177,4 +181,36 @@ pub(crate) fn signature_report(
     d.set_item("trusted_keys", r.trusted_keys)?;
     d.set_item("problems", problems)?;
     ctors.signature_report.bind(py).call1((d,))
+}
+
+pub(crate) struct LocatedItem {
+    pub(crate) path: String,
+    pub(crate) size: u64,
+    pub(crate) checksum: String,
+    pub(crate) url: String,
+}
+
+pub(crate) fn locations<'py>(
+    py: Python<'py>,
+    commit: &str,
+    expires_at_ms: Option<i64>,
+    files: Vec<LocatedItem>,
+    missing: Vec<String>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let ctors = constructors(py)?;
+    let py_files = PyList::empty(py);
+    for f in files {
+        let fd = PyDict::new(py);
+        fd.set_item("path", f.path)?;
+        fd.set_item("size", f.size)?;
+        fd.set_item("checksum", f.checksum)?;
+        fd.set_item("url", f.url)?;
+        py_files.append(ctors.located_file.bind(py).call1((fd,))?)?;
+    }
+    let d = PyDict::new(py);
+    d.set_item("commit", commit)?;
+    d.set_item("expires_at_ms", expires_at_ms)?;
+    d.set_item("files", py_files)?;
+    d.set_item("missing", missing)?;
+    ctors.locations.bind(py).call1((d,))
 }

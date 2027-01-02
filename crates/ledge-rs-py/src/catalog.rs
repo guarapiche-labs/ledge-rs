@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use ledge_rs_client::Client;
 use ledge_rs_core as core;
-use ledge_rs_core::Repo;
 use object_store::ObjectStore;
 use object_store::memory::InMemory;
 use pyo3::exceptions::{PyFileNotFoundError, PyKeyError};
@@ -14,11 +13,14 @@ use pyo3::types::{PyIterator, PyList};
 
 use crate::block;
 use crate::errors::LedgeError;
-use crate::repository::Repository;
+use crate::repository::{EmbeddedDirect, RepoBackend, Repository};
 use crate::stores::{azure_store, client, s3_store};
 
 enum CatalogInner {
-    Embedded(Arc<core::Catalog>),
+    Embedded {
+        catalog: Arc<core::Catalog>,
+        direct: EmbeddedDirect,
+    },
     Remote(Client),
 }
 
@@ -40,11 +42,13 @@ impl Catalog {
         root: &str,
         committer: &str,
         location: String,
+        direct: EmbeddedDirect,
     ) -> Self {
         Self {
-            inner: CatalogInner::Embedded(Arc::new(
-                core::Catalog::new(store, root).with_committer(committer),
-            )),
+            inner: CatalogInner::Embedded {
+                catalog: Arc::new(core::Catalog::new(store, root).with_committer(committer)),
+                direct,
+            },
             location,
         }
     }
@@ -56,7 +60,13 @@ impl Catalog {
     #[staticmethod]
     #[pyo3(signature = (*, committer = "ledgers"))]
     fn in_memory(committer: &str) -> Self {
-        Self::embedded(Arc::new(InMemory::new()), "", committer, "memory".into())
+        Self::embedded(
+            Arc::new(InMemory::new()),
+            "",
+            committer,
+            "memory".into(),
+            EmbeddedDirect::InMemory,
+        )
     }
 
     /// A catalog in a local directory (created if missing).
@@ -65,11 +75,13 @@ impl Catalog {
     #[allow(clippy::needless_pass_by_value)] // PyO3 extracts an owned PathBuf
     fn local(path: std::path::PathBuf, committer: &str) -> PyResult<Self> {
         let store = core::LocalStore::arc(&path).map_err(|e| LedgeError::new_err(e.to_string()))?;
+        let root = std::fs::canonicalize(&path).unwrap_or(path);
         Ok(Self::embedded(
             store,
             "",
             committer,
-            format!("file://{}", path.display()),
+            format!("file://{}", root.display()),
+            EmbeddedDirect::Local { root },
         ))
     }
 
@@ -93,7 +105,7 @@ impl Catalog {
         allow_http: bool,
         committer: &str,
     ) -> PyResult<Self> {
-        let store = s3_store(
+        let s3 = s3_store(
             bucket,
             endpoint,
             region,
@@ -102,10 +114,14 @@ impl Catalog {
             allow_http,
         )?;
         Ok(Self::embedded(
-            store,
+            s3.clone(),
             prefix,
             committer,
             format!("s3://{bucket}/{prefix}"),
+            EmbeddedDirect::Cloud {
+                signer: s3,
+                plain_base: format!("s3://{bucket}"),
+            },
         ))
     }
 
@@ -126,12 +142,16 @@ impl Catalog {
         use_emulator: bool,
         committer: &str,
     ) -> PyResult<Self> {
-        let store = azure_store(container, account, access_key, use_emulator)?;
+        let az = azure_store(container, account, access_key, use_emulator)?;
         Ok(Self::embedded(
-            store,
+            az.clone(),
             prefix,
             committer,
             format!("az://{container}/{prefix}"),
+            EmbeddedDirect::Cloud {
+                signer: az,
+                plain_base: format!("az://{container}"),
+            },
         ))
     }
 
@@ -163,7 +183,7 @@ impl Catalog {
     /// Repository names, sorted.
     fn repos(&self, py: Python<'_>) -> PyResult<Vec<String>> {
         match &self.inner {
-            CatalogInner::Embedded(c) => block(py, c.list()),
+            CatalogInner::Embedded { catalog, .. } => block(py, catalog.list()),
             CatalogInner::Remote(c) => block(py, c.list_repos()),
         }
     }
@@ -176,26 +196,38 @@ impl Catalog {
         name: &str,
         default_branch: &str,
     ) -> PyResult<Repository> {
-        let inner: Arc<dyn Repo> = match &self.inner {
-            CatalogInner::Embedded(c) => Arc::new(block(py, c.create(name, default_branch))?),
-            CatalogInner::Remote(c) => Arc::new(block(py, c.create_repo(name, default_branch))?),
+        let backend = match &self.inner {
+            CatalogInner::Embedded { catalog, direct } => RepoBackend::Embedded {
+                repo: Arc::new(block(py, catalog.create(name, default_branch))?),
+                direct: direct.clone(),
+            },
+            CatalogInner::Remote(c) => RepoBackend::Remote {
+                repo: Arc::new(block(py, c.create_repo(name, default_branch))?),
+                direct_mode: c.direct_reads(),
+            },
         };
-        Ok(self.wrap(inner, name))
+        Ok(self.wrap(backend, name))
     }
 
     /// Open repository `name`.
     fn repo(&self, py: Python<'_>, name: &str) -> PyResult<Repository> {
-        let inner: Arc<dyn Repo> = match &self.inner {
-            CatalogInner::Embedded(c) => Arc::new(block(py, c.get(name))?),
-            CatalogInner::Remote(c) => Arc::new(block(py, c.repo(name))?),
+        let backend = match &self.inner {
+            CatalogInner::Embedded { catalog, direct } => RepoBackend::Embedded {
+                repo: Arc::new(block(py, catalog.get(name))?),
+                direct: direct.clone(),
+            },
+            CatalogInner::Remote(c) => RepoBackend::Remote {
+                repo: Arc::new(block(py, c.repo(name))?),
+                direct_mode: c.direct_reads(),
+            },
         };
-        Ok(self.wrap(inner, name))
+        Ok(self.wrap(backend, name))
     }
 
     /// Delete repository `name` and all its data. Irreversible.
     fn delete_repo(&self, py: Python<'_>, name: &str) -> PyResult<()> {
         match &self.inner {
-            CatalogInner::Embedded(c) => block(py, c.delete(name)).map(|_| ()),
+            CatalogInner::Embedded { catalog, .. } => block(py, catalog.delete(name)).map(|_| ()),
             CatalogInner::Remote(c) => block(py, c.delete_repo(name)),
         }
     }
@@ -234,9 +266,14 @@ impl Catalog {
 }
 
 impl Catalog {
-    fn wrap(&self, inner: Arc<dyn Repo>, name: &str) -> Repository {
+    fn wrap(&self, backend: RepoBackend, name: &str) -> Repository {
+        let inner: Arc<dyn core::Repo> = match &backend {
+            RepoBackend::Embedded { repo, .. } => repo.clone(),
+            RepoBackend::Remote { repo, .. } => repo.clone(),
+        };
         Repository {
             inner,
+            backend,
             location: format!("{}/{name}", self.location.trim_end_matches('/')),
         }
     }

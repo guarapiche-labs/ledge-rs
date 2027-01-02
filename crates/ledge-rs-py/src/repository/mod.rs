@@ -8,10 +8,12 @@
 
 use std::sync::Arc;
 
+use ledge_rs_client::{DirectReadMode, RemoteRepository};
 use ledge_rs_core as core;
 use ledge_rs_core::Repo;
 use object_store::ObjectStore;
 use object_store::memory::InMemory;
+use object_store::signer::Signer;
 use pyo3::prelude::*;
 
 use crate::block;
@@ -20,6 +22,7 @@ use crate::stores::{azure_store, client, s3_store};
 
 mod commits;
 pub(crate) mod iterators;
+mod locations;
 mod maintenance;
 mod objects;
 mod refs;
@@ -49,6 +52,32 @@ fn change_kind(c: &core::Change) -> &'static str {
     }
 }
 
+/// Direct-read metadata for an embedded repository.
+#[derive(Clone)]
+pub(crate) enum EmbeddedDirect {
+    InMemory,
+    Local {
+        root: std::path::PathBuf,
+    },
+    Cloud {
+        signer: Arc<dyn Signer>,
+        plain_base: String,
+    },
+}
+
+/// Concrete backend backing a Python `Repository`, retained for direct-read
+/// URL resolution (`Repository.locations`, `scan_parquet`, `scan_duckdb`).
+pub(crate) enum RepoBackend {
+    Embedded {
+        repo: Arc<core::Repository>,
+        direct: EmbeddedDirect,
+    },
+    Remote {
+        repo: Arc<RemoteRepository>,
+        direct_mode: DirectReadMode,
+    },
+}
+
 /// A ledge repository: Git-style branches, commits and merges over object storage.
 ///
 /// Embedded (`in_memory`, `local`, `s3`, `azure`) or served by ledge-server (`connect`);
@@ -56,11 +85,13 @@ fn change_kind(c: &core::Change) -> &'static str {
 #[pyclass(frozen, module = "ledgers")]
 pub(crate) struct Repository {
     pub(crate) inner: Arc<dyn Repo>,
+    pub(crate) backend: RepoBackend,
     /// "embedded" or the server URL.
     pub(crate) location: String,
 }
 
 impl Repository {
+    #[allow(clippy::too_many_arguments)]
     fn embedded(
         py: Python<'_>,
         store: Arc<dyn ObjectStore>,
@@ -69,6 +100,7 @@ impl Repository {
         default_branch: &str,
         committer: &str,
         location: String,
+        direct: EmbeddedDirect,
     ) -> PyResult<Self> {
         let opts = core::RepoOptions {
             committer: committer.to_owned(),
@@ -88,8 +120,10 @@ impl Repository {
         } else {
             block(py, core::Repository::open(store, prefix, opts))?
         };
+        let repo = Arc::new(repo);
         Ok(Self {
-            inner: Arc::new(repo),
+            inner: repo.clone(),
+            backend: RepoBackend::Embedded { repo, direct },
             location,
         })
     }
@@ -109,6 +143,7 @@ impl Repository {
             default_branch,
             committer,
             "memory".into(),
+            EmbeddedDirect::InMemory,
         )
     }
 
@@ -127,7 +162,8 @@ impl Repository {
         committer: &str,
     ) -> PyResult<Self> {
         let store = core::LocalStore::arc(&path).map_err(|e| LedgeError::new_err(e.to_string()))?;
-        let location = format!("file://{}", path.display());
+        let root = std::fs::canonicalize(&path).unwrap_or(path);
+        let location = format!("file://{}", root.display());
         Self::embedded(
             py,
             store,
@@ -136,6 +172,7 @@ impl Repository {
             default_branch,
             committer,
             location,
+            EmbeddedDirect::Local { root },
         )
     }
 
@@ -162,7 +199,7 @@ impl Repository {
         default_branch: &str,
         committer: &str,
     ) -> PyResult<Self> {
-        let store = s3_store(
+        let s3 = s3_store(
             bucket,
             endpoint,
             region,
@@ -173,12 +210,16 @@ impl Repository {
         let location = format!("s3://{bucket}/{prefix}");
         Self::embedded(
             py,
-            store,
+            s3.clone(),
             prefix,
             create,
             default_branch,
             committer,
             location,
+            EmbeddedDirect::Cloud {
+                signer: s3,
+                plain_base: format!("s3://{bucket}"),
+            },
         )
     }
 
@@ -207,16 +248,20 @@ impl Repository {
         default_branch: &str,
         committer: &str,
     ) -> PyResult<Self> {
-        let store = azure_store(container, account, access_key, use_emulator)?;
+        let az = azure_store(container, account, access_key, use_emulator)?;
         let location = format!("az://{container}/{prefix}");
         Self::embedded(
             py,
-            store,
+            az.clone(),
             prefix,
             create,
             default_branch,
             committer,
             location,
+            EmbeddedDirect::Cloud {
+                signer: az,
+                plain_base: format!("az://{container}"),
+            },
         )
     }
 
@@ -250,13 +295,19 @@ impl Repository {
         direct: Option<&str>,
     ) -> PyResult<Self> {
         let client = client(url, token, token_file, access_key_id, secret, direct)?;
+        let direct_mode = client.direct_reads();
         let remote = if create {
             block(py, client.create_repo(repo, default_branch))?
         } else {
             block(py, client.repo(repo))?
         };
+        let remote = Arc::new(remote);
         Ok(Self {
-            inner: Arc::new(remote),
+            inner: remote.clone(),
+            backend: RepoBackend::Remote {
+                repo: remote,
+                direct_mode,
+            },
             location: url.to_owned(),
         })
     }

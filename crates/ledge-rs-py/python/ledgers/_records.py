@@ -431,3 +431,70 @@ class SignatureReport(_Record):
             f"SignatureReport(commits={self.commits}, signed={self.signed}, "
             f"verified={self.verified}, problems={len(self.problems)})"
         )
+
+
+class LocatedFile(_Record):
+    """One direct-read location returned by `Repository.locations` (design 0028).
+
+    `url` may contain a presigned bearer credential; `repr()` and `str()` redact it.
+    """
+
+    __slots__ = ()
+
+    @property
+    def path(self) -> str:
+        return self["path"]
+
+    @property
+    def size(self) -> int:
+        return self["size"]
+
+    @property
+    def checksum(self) -> str:
+        return self["checksum"]
+
+    @property
+    def url(self) -> str:
+        return self["url"]
+
+    def __repr__(self) -> str:
+        return f"LocatedFile(path={self.path!r}, size={self.size}, url='<redacted>')"
+
+
+class Locations(_Record):
+    """The result of `Repository.locations`: a commit-consistent batch of direct-read URLs.
+
+    `expires_at` is a UTC-aware `datetime` for presigned URLs, or `None` for
+    plain bucket URIs and `file://` paths (with `expires_at_ms` kept in the
+    underlying dict as Unix milliseconds or `None`).
+    """
+
+    __slots__ = ()
+
+    @property
+    def commit(self) -> str:
+        return self["commit"]
+
+    @property
+    def expires_at_ms(self) -> int | None:
+        return self["expires_at_ms"]
+
+    @property
+    def expires_at(self) -> dt.datetime | None:
+        """When the signed URLs expire as a UTC-aware `datetime`, or `None`."""
+        ms = self["expires_at_ms"]
+        return None if ms is None else _utc_from_millis(ms)
+
+    @property
+    def files(self) -> list[LocatedFile]:
+        return self["files"]
+
+    @property
+    def missing(self) -> list[str]:
+        return self["missing"]
+
+    def __repr__(self) -> str:
+        return (
+            f"Locations(commit={self.commit!r}, files={len(self.files)}, "
+            f"missing={len(self.missing)})"
+        )
