@@ -49,7 +49,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # helm, kubeconform and uv at the versions in mise.toml / mise.lock (#221)
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
         with:
           install_args: helm kubeconform uv
       - name: Lint and validate rendered manifests
@@ -171,7 +171,7 @@ jobs:
           cache-from: type=gha,scope=e2e-${{ github.event_name != 'pull_request' && 'ci' || 'e2e' }}
           cache-to: type=gha,scope=e2e-${{ github.event_name != 'pull_request' && 'ci' || 'e2e' }},mode=max
       # kind, kubectl and helm at the versions in mise.toml / mise.lock (#221)
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
         with:
           install_args: kind kubectl helm
       - name: Create the kind cluster
@@ -261,7 +261,7 @@ jobs:
           got=$(docker buildx imagetools inspect "$REF" --format '{{ json (index .Image "linux/amd64").Config.Labels }}' | jq -r '."org.opencontainers.image.licenses"')
           echo "license label: $got"
           test "$got" = "MIT OR Apache-2.0"
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
         if: startsWith(github.ref, 'refs/tags/v')
         with:
           install_args: helm oras
