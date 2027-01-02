@@ -162,6 +162,11 @@ pub(crate) fn to_py(e: core::Error) -> PyErr {
         core::Error::Unauthenticated(_) => AuthenticationError::new_err(msg),
         core::Error::Forbidden(_) => std_error(|t| &t.permission_denied, msg),
         core::Error::CommitCollected(_) => std_error(|t| &t.commit_collected, msg),
+        core::Error::Remote {
+            kind, ref detail, ..
+        } if kind == "direct-reads-unavailable" => {
+            LedgeError::new_err(format!("direct-reads-unavailable: {detail}"))
+        }
         _ => LedgeError::new_err(msg),
     }
 }

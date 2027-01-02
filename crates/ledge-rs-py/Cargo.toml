@@ -34,6 +34,7 @@ object_store = { version = "0.14", features = ["aws", "azure"] }
 # `multiple-pymethods`: `Repository`'s methods live in several files (src/repository/).
 pyo3 = { workspace = true, features = ["chrono", "multiple-pymethods"] }
 tokio = { version = "1", features = ["rt-multi-thread"] }
+url = "2"
 
 [lints]
 workspace = true

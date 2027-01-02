@@ -92,6 +92,10 @@ Metadata methods return shallowly immutable `dict` subclasses with typed attribu
     options: {heading_level: 3, show_root_heading: true}
 ::: ledgers.ListEntry
     options: {heading_level: 3, show_root_heading: true}
+::: ledgers.Locations
+    options: {heading_level: 3, show_root_heading: true}
+::: ledgers.LocatedFile
+    options: {heading_level: 3, show_root_heading: true}
 ::: ledgers.FsckReport
     options: {heading_level: 3, show_root_heading: true}
 ::: ledgers.FsckProblem

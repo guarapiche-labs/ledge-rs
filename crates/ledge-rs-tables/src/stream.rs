@@ -61,10 +61,25 @@ pub async fn open(
     format: Format,
     columns: Option<&[String]>,
 ) -> Result<TableStream> {
+    open_with_limit(repo, reference, path, format, columns, None).await
+}
+
+/// Like [`open`], stopping after at most `limit` rows when given.
+///
+/// With `limit = Some(0)`, only the schema is resolved (for Parquet, only the
+/// footer is read, with no row-group column chunks fetched).
+pub async fn open_with_limit(
+    repo: Arc<dyn Repo>,
+    reference: &str,
+    path: &str,
+    format: Format,
+    columns: Option<&[String]>,
+    limit: Option<usize>,
+) -> Result<TableStream> {
     match format {
-        Format::Parquet => open_parquet(repo, reference, path, columns).await,
+        Format::Parquet => open_parquet(repo, reference, path, columns, limit).await,
         Format::Csv | Format::Tsv | Format::Json => {
-            open_text(repo, reference, path, format, columns).await
+            open_text(repo, reference, path, format, columns, limit).await
         }
     }
 }
@@ -153,6 +168,7 @@ async fn open_parquet(
     reference: &str,
     path: &str,
     columns: Option<&[String]>,
+    limit: Option<usize>,
 ) -> Result<TableStream> {
     let entry = repo
         .stat(reference, path)
@@ -191,6 +207,15 @@ async fn open_parquet(
             (Arc::new(full.project(&want)?), Some(order))
         }
     };
+    if limit == Some(0) {
+        return Ok(TableStream {
+            schema,
+            batches: futures::stream::empty().boxed(),
+        });
+    }
+    if let Some(n) = limit {
+        b = b.with_limit(n);
+    }
     let batches = b
         .build()
         .map_err(read)?
@@ -235,6 +260,7 @@ struct TextState {
     buf: Bytes,
     eof: bool,
     dec: Decoder,
+    remaining: Option<usize>,
 }
 
 /// Read ahead enough rows to infer the schema, like `read` does. Returns
@@ -268,12 +294,29 @@ async fn read_ahead(input: &mut ByteStream) -> Result<(Bytes, Bytes, bool)> {
     Ok((prefix, sample, eof))
 }
 
+/// Trim `batch` to fit within `*remaining`, updating `*remaining`.
+fn cap_batch(b: RecordBatch, remaining: Option<&mut usize>) -> RecordBatch {
+    match remaining {
+        Some(rem) if b.num_rows() > *rem => {
+            let sliced = b.slice(0, *rem);
+            *rem = 0;
+            sliced
+        }
+        Some(rem) => {
+            *rem -= b.num_rows();
+            b
+        }
+        None => b,
+    }
+}
+
 async fn open_text(
     repo: Arc<dyn Repo>,
     reference: &str,
     path: &str,
     format: Format,
     columns: Option<&[String]>,
+    limit: Option<usize>,
 ) -> Result<TableStream> {
     let (_, mut input) = repo
         .read_stream(reference, path)
@@ -327,13 +370,23 @@ async fn open_text(
         }
         Format::Parquet => unreachable!("Parquet is read by ranges"),
     };
+    if limit == Some(0) {
+        return Ok(TableStream {
+            schema,
+            batches: futures::stream::empty().boxed(),
+        });
+    }
     let state = TextState {
         input,
         buf: prefix,
         eof,
         dec,
+        remaining: limit,
     };
     let batches = futures::stream::try_unfold(state, |mut st| async move {
+        if st.remaining == Some(0) {
+            return Ok(None);
+        }
         loop {
             // Decode until the decoder stops taking bytes: its batch is full,
             // or the input ended (`decode(&[])` at the end finishes the last
@@ -354,7 +407,9 @@ async fn open_text(
                 }
             }
             match st.dec.flush()? {
-                Some(b) if b.num_rows() > 0 => return Ok(Some((b, st))),
+                Some(b) if b.num_rows() > 0 => {
+                    return Ok(Some((cap_batch(b, st.remaining.as_mut()), st)));
+                }
                 _ if st.eof && st.buf.is_empty() => return Ok(None),
                 _ => {} // e.g. an empty chunk: keep reading
             }

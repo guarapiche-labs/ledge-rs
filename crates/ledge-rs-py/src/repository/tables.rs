@@ -97,6 +97,82 @@ impl Repository {
         dataframes::read_table(py, self.inner.clone(), reference, path, columns)
     }
 
+    /// Internal: open one or more Parquet files at `reference` as a streaming
+    /// `TableReader` with optional column projection and row limit.
+    #[pyo3(name = "_open_parquet_stream", signature = (reference, paths, *, columns = None, limit = None))]
+    fn open_parquet_stream(
+        &self,
+        py: Python<'_>,
+        reference: &str,
+        paths: Vec<String>,
+        columns: Option<Vec<String>>,
+        limit: Option<usize>,
+    ) -> PyResult<TableReader> {
+        dataframes::read_parquet_tables(py, self.inner.clone(), reference, paths, columns, limit)
+    }
+
+    /// Lazily scan one Parquet file or all Parquet files under a prefix at
+    /// `reference` as a `polars.LazyFrame`.
+    ///
+    /// Resolves `reference` once so multi-file scans read a single consistent
+    /// snapshot even if the branch moves before `collect()`. When direct reads
+    /// are available (embedded `local`/`s3`/`azure`, or a `ledge-server` with
+    /// direct reads enabled), passes the resolved URLs directly to
+    /// `polars.scan_parquet(..., glob=False, hive_partitioning=False)` for
+    /// native Rust projection, predicate pushdown, and HTTP `Range` row-group
+    /// pruning.
+    ///
+    /// When direct reads are unavailable (`in_memory`, a server without direct
+    /// reads, or `direct="never"`), falls back to a Polars IO plugin backed by
+    /// `ledge-rs-tables` streaming reads, pushing column projection and row
+    /// limits down to Rust (`storage_options` only applies to direct-read URLs).
+    /// With `plain=True`, requests plain bucket URIs (`s3://…` / `az://…`) and
+    /// never falls back silently if disabled.
+    #[pyo3(signature = (reference, path_or_prefix, *, plain = false, storage_options = None))]
+    fn scan_parquet(
+        slf: &Bound<'_, Self>,
+        py: Python<'_>,
+        reference: &str,
+        path_or_prefix: &str,
+        plain: bool,
+        storage_options: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        let scan = py.import("ledgers._scan")?;
+        let kwargs = pyo3::types::PyDict::new(py);
+        kwargs.set_item("plain", plain)?;
+        kwargs.set_item("storage_options", storage_options)?;
+        Ok(scan
+            .getattr("scan_parquet")?
+            .call((slf, reference, path_or_prefix), Some(&kwargs))?
+            .unbind())
+    }
+
+    /// Lazily scan one Parquet file or all Parquet files under a prefix at
+    /// `reference` as a `duckdb.DuckDBPyRelation`.
+    ///
+    /// Resolves `reference` once for snapshot isolation. Uses direct-read URLs
+    /// via `connection.read_parquet(urls)` when available (defaulting to the
+    /// `duckdb` module), and falls back to `connection.from_arrow(...)` over
+    /// `ledge-rs-tables` streaming reads otherwise.
+    #[pyo3(signature = (reference, path_or_prefix, *, connection = None, plain = false))]
+    fn scan_duckdb(
+        slf: &Bound<'_, Self>,
+        py: Python<'_>,
+        reference: &str,
+        path_or_prefix: &str,
+        connection: Option<&Bound<'_, PyAny>>,
+        plain: bool,
+    ) -> PyResult<Py<PyAny>> {
+        let scan = py.import("ledgers._scan")?;
+        let kwargs = pyo3::types::PyDict::new(py);
+        kwargs.set_item("connection", connection)?;
+        kwargs.set_item("plain", plain)?;
+        Ok(scan
+            .getattr("scan_duckdb")?
+            .call((slf, reference, path_or_prefix), Some(&kwargs))?
+            .unbind())
+    }
+
     /// Row-level diff of a tabular file (CSV, TSV, Parquet, JSON lines)
     /// between the commits `left` and `right` point at: the rows only in
     /// `left` (`removed`) and only in `right` (`added`), as multisets.

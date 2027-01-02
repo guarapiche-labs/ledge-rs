@@ -58,6 +58,30 @@ print(repo.uncommitted("run-7"))         # []
 - **Memory:** tables stream in both directions, one batch at a time, with the GIL released. A 2 GB table writes and reads in well under 100 MB.
 - **Scope:** single files only. Delta Lake and Iceberg tables are delta-rs's job, through [`deltalake-ledge`](https://github.com/guarapiche-labs/ledge-rs/issues/271), and the catalogs' ([#272](https://github.com/guarapiche-labs/ledge-rs/issues/272), [#273](https://github.com/guarapiche-labs/ledge-rs/issues/273)).
 
+## Lazy Parquet scans (Polars and DuckDB)
+
+`scan_parquet` and `scan_duckdb` resolve a ref once for snapshot isolation, ask for direct-read URLs via `locations`, and hand those URLs straight to Polars' Rust reader or DuckDB's C++ reader with full projection pushdown, predicate pushdown, and range-based row-group pruning:
+
+```python
+import tempfile
+import polars as pl
+import ledgers
+
+with tempfile.TemporaryDirectory() as d:
+    repo = ledgers.Repository.local(d, create=True)  # or .s3(...), .azure(...), .connect(...)
+    repo.set_protected_branches([])
+    repo.write_table("main", "orders/part-0.parquet", pl.DataFrame({"order": [1, 2], "total": [5.0, 20.0]}))
+    repo.commit("main", "seed orders")
+
+    lf = repo.scan_parquet("main", "orders/")
+    summary = lf.filter(pl.col("total") > 10).select("order", "total").collect()
+    assert summary.to_dicts() == [{"order": 2, "total": 20.0}]
+```
+
+When direct reads are unavailable (`in_memory`, a server without direct reads, or `direct="never"`), `scan_parquet` falls back to a Polars IO plugin backed by `ledge-rs-tables` (pushing column projection and row limits into Rust), and `scan_duckdb` falls back to `from_arrow(...)`. Pass `plain=True` to opt in to plain bucket URIs (`s3://…` / `az://…`) when enabled on the server.
+
+`locations(reference, paths, *, plain=False)` exposes the underlying commit-consistent URL batch directly (chunked at 1,000 paths on remote servers). Signed URLs are redacted from `repr()` and `str()`.
+
 ## From a pipeline run to a merged branch
 
 A repository lives in a directory or bucket prefix. This one is in memory, so the example runs anywhere; `Repository.local("/data/lake", create=True)` or `Repository.s3("bucket", "lake", create=True)` work the same way.

@@ -1,6 +1,6 @@
 import os
-from collections.abc import Iterator
-from typing import BinaryIO, Literal, Protocol, overload
+from collections.abc import Iterable, Iterator, Mapping
+from typing import Any, BinaryIO, Literal, Protocol, overload
 
 from ledgers._records import (
     Change,
@@ -8,6 +8,7 @@ from ledgers._records import (
     FsckReport,
     GcReport,
     ListEntry,
+    Locations,
     ObjectStat,
     SignatureReport,
 )
@@ -127,10 +128,11 @@ class Rows:
     def __arrow_c_stream__(self, requested_schema: object | None = None) -> object: ...
 
 class TableReader:
-    """One tabular file, read at a commit: pass it to `polars.DataFrame(...)`,
-    `pyarrow.table(...)`, `duckdb.from_arrow(...)` or anything else that takes
-    an Arrow stream (`__arrow_c_stream__`). Its rows stream from storage as the
-    consumer reads them, so it can be consumed once."""
+    """One tabular file (or concatenated Parquet files), read at a commit: pass it
+    to `polars.DataFrame(...)`, `pyarrow.table(...)`, `duckdb.from_arrow(...)`
+    or anything else that takes an Arrow stream (`__arrow_c_stream__`). Its
+    rows stream from storage as the consumer reads them, so it can be consumed
+    once."""
 
     @property
     def columns(self) -> list[str]:
@@ -361,6 +363,63 @@ class Repository:
         as they are consumed. The format comes from the extension, as for
         `write_table`. With `columns`, only those columns, in that order; for
         Parquet, only their bytes are fetched (ranged reads)."""
+    def locations(self, reference: str, paths: Iterable[str], *, plain: bool = False) -> Locations:
+        """Resolve `paths` on `reference` to direct-read URLs in one snapshot
+        (design 0028).
+
+        On a remote repository, batches `POST /api/v1/repos/{repo}/refs/{ref}/locations`
+        in chunks of 1,000 paths, ensuring every batch resolves to the same commit
+        (raising `ConcurrentUpdateError` if a branch moves between batches). With
+        `plain=True`, asks for plain bucket URIs (`s3://…` / `az://…`) when enabled
+        on the server.
+
+        On an embedded repository, returns `file://` URIs for `local`, presigned
+        `GET` URLs (or plain bucket URIs when `plain=True`) for `s3`/`azure`, and
+        raises `LedgeError` (`direct-reads-unavailable`) for `in_memory`.
+
+        Returns a `Locations` record whose `files` (`list[LocatedFile]`) and
+        `missing` (`list[str]`) preserve input order. Presigned URLs are redacted
+        in `repr()` and `str()`."""
+    def scan_parquet(
+        self,
+        reference: str,
+        path_or_prefix: str,
+        *,
+        plain: bool = False,
+        storage_options: Mapping[str, Any] | None = None,
+    ) -> Any:
+        """Lazily scan one Parquet file or all Parquet files under a prefix at
+        `reference` as a `polars.LazyFrame`.
+
+        Resolves `reference` once so multi-file scans read a single consistent
+        snapshot even if the branch moves before `collect()`. When direct reads
+        are available (embedded `local`/`s3`/`azure`, or a `ledge-server` with
+        direct reads enabled), passes the resolved URLs directly to
+        `polars.scan_parquet(..., glob=False, hive_partitioning=False)` for
+        native Rust projection, predicate pushdown, and HTTP `Range` row-group
+        pruning.
+
+        When direct reads are unavailable (`in_memory`, a server without direct
+        reads, or `direct="never"`), falls back to a Polars IO plugin backed by
+        `ledge-rs-tables` streaming reads, pushing column projection and row
+        limits down to Rust (`storage_options` only applies to direct-read URLs).
+        With `plain=True`, requests plain bucket URIs (`s3://…` / `az://…`) and
+        never falls back silently if disabled."""
+    def scan_duckdb(
+        self,
+        reference: str,
+        path_or_prefix: str,
+        *,
+        connection: Any | None = None,
+        plain: bool = False,
+    ) -> Any:
+        """Lazily scan one Parquet file or all Parquet files under a prefix at
+        `reference` as a `duckdb.DuckDBPyRelation`.
+
+        Resolves `reference` once for snapshot isolation. Uses direct-read URLs
+        via `connection.read_parquet(urls)` when available (defaulting to the
+        `duckdb` module), and falls back to `connection.from_arrow(...)` over
+        `ledge-rs-tables` streaming reads otherwise."""
     def stat(self, reference: str, path: str) -> ObjectStat | None:
         """Metadata of `path` on `reference` as an `ObjectStat`, or `None`."""
     def reset(self, branch: str, *, prefix: str | None = None, path: str | None = None) -> None:

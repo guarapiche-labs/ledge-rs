@@ -2566,6 +2566,7 @@ dependencies = [
  "object_store",
  "pyo3",
  "tokio",
+ "url",
 ]
 
 [[package]]
