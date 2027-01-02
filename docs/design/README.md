@@ -34,3 +34,4 @@ The **Sources** section is required. It is how ledge-rs shows that its behavior 
 | [0026](0026-staging-compaction.md) | Staging compaction: sealed tokens folded into sorted segments, so commits don't pay one GET per staged file (#39) | Accepted; not implemented yet |
 | [0027](0027-gc-checkpoints.md) | GC checkpoints: a run costs what changed, not all of history (#269, F7) | Accepted; part 1 implemented |
 | [0028](0028-direct-reads.md) | Direct reads: clients of the server fetch data from the bucket with signed URLs (#42) | Implemented (#42) |
+| [0030](0030-python-async.md) | Async Python API (`ledgers.aio`): `AsyncRepository` and `AsyncCatalog` over Tokio (#57) | Draft, for review |
